@@ -2,8 +2,8 @@
 
 ## 1.1.14
 
-- The cursor is now PURE's menu-bar pointer: PURE's own MenuCursor art, a soft pink-to-red rounded triangle about 21 pt tall, upright, with a faint 0.5 pt rim and a soft shadow. No name label. `OPEN_COMPUTER_USE_CURSOR_STYLE` brings back `system`, `glass` or `classic`.
-- States follow PURE's menu bar: the pink glow when hovering, the menu bar's breathing glow while a call waits, a press to 0.88 with a thin fading ring on click, a slim blinking caret when typing, one soft brighten when a step is done, and the menu bar's 4 pt red dot for about 1.5 s when it failed. A tiny mono numeral tells agents apart, only while two or more are on screen.
+- The cursor is now PURE's menu-bar pointer: PURE's MenuCursor art rebuilt as a vector (traced outline, gradient stops and edge light sampled from the art), about 21 pt, upright, crisp at 2x and 3x, with only a soft shadow behind it. No outline, no name label. `OPEN_COMPUTER_USE_CURSOR_STYLE` brings back `system`, `glass` or `classic`.
+- States follow PURE's menu bar: the pink glow when hovering, the menu bar's breathing glow while a call waits, a press to 0.88 with a 1.25 pt pink ring fading over 350 ms on click, a pink caret right of the arrow blinking at 1 Hz when typing, the glow at full then fading when a step is done, and the menu bar's 4 pt red dot for about 1.5 s when it failed. A tiny mono numeral tells agents apart, only while two or more are on screen.
 - Test runs keep cursor and glow windows fully transparent, so running the suite never draws over the desktop.
 - Smoother motion at the display's full refresh rate: the cursor moves inside a still overlay instead of moving a window each frame, frames are timed to when they reach the screen, and App Nap cannot throttle it while it animates.
 - Window-bound `get_app_state` and `query` calls from different agents run at the same time instead of queuing behind each other. `OPEN_COMPUTER_USE_PARALLEL_NATIVE_READS=0` turns this off.

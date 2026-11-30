@@ -76,27 +76,54 @@ final class PureCursorTests: XCTestCase {
         XCTAssertLessThan(reference.rgba(7, 9).g, reference.rgba(38, 32).g - 80, "fixture sanity: the tip is the deep end")
     }
 
-    func testNoOutlineOnlyAFaintRimAndSoftShadow() throws {
-        XCTAssertLessThanOrEqual(PureCursorArt.rimWidth, 0.5)
-        XCTAssertLessThanOrEqual(PureCursorArt.rimAlpha, 0.25)
-        // On a white page the cursor never darkens anything by more than the faint rim and soft shadow
-        // allow, compared with PURE's own art on the same page.
-        let white = CGColor(gray: 1, alpha: 1)
-        let drawn = try bitmap(width: 54, height: 54, background: white) { context in
+    /// Nothing but a soft dark shadow sits behind the arrow: no white copy, no rim, no outline.
+    func testNoGhostOrOutlineAroundTheArrow() throws {
+        XCTAssertEqual(PureCursorArt.shadowAlpha, 0.25, accuracy: 0.001)
+        XCTAssertEqual(PureCursorArt.shadowBlur, 3, accuracy: 0.001)
+        XCTAssertEqual(PureCursorArt.shadowOffsetY, 1, accuracy: 0.001)
+        let reference = try reference()
+        let grey = CGColor(srgbRed: 128 / 255, green: 128 / 255, blue: 128 / 255, alpha: 1)
+        let drawn = try bitmap(width: 54, height: 54, background: grey) { context in
             PureCursorArt.drawArrow(in: CGRect(x: 0, y: 0, width: 54, height: 54), context: context,
                                     pixelsPerPoint: 54 / PureCursorArt.side)
         }
-        let source = try XCTUnwrap(CGImageSourceCreateWithURL(Self.fixture as CFURL, nil))
-        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        let original = try bitmap(width: 54, height: 54, background: white) {
-            $0.draw(image, in: CGRect(x: 0, y: 0, width: 54, height: 54))
-        }
-        var worst = 1.0
-        for y in 0..<54 { for x in 0..<54 {
-            let a = drawn.rgba(x, y), b = original.rgba(x, y)
-            worst = min(worst, (a.r + a.g + a.b) / max(1, b.r + b.g + b.b))
+        let ppp = 54 / Double(PureCursorArt.side)
+        // Distance (px) from each pixel to the art's opaque area, by brute force over this small image.
+        var opaque: [(Int, Int)] = []
+        for y in 0..<54 { for x in 0..<54 where reference.rgba(x, y).a > 128 { opaque.append((x, y)) } }
+        var checked = 0
+        for y in 27..<54 { for x in 27..<54 where reference.rgba(x, y).a < 5 {
+            let distance = opaque.map { hypot(Double($0.0 - x), Double($0.1 - y)) }.min() ?? 99
+            guard distance >= 1.5 else { continue }
+            let p = drawn.rgba(x, y), value = (p.r + p.g + p.b) / 3
+            XCTAssertLessThanOrEqual(value, 134, "no light ghost outside the arrow at (\(x), \(y))")
+            XCTAssertGreaterThanOrEqual(value, 128 * 0.75 - 6, "no dark outline at (\(x), \(y))")
+            if distance >= 3 * ppp {
+                XCTAssertEqual(value, 128, accuracy: 6, "beyond the shadow the page is untouched at (\(x), \(y))")
+            }
+            checked += 1
         } }
-        XCTAssertGreaterThan(worst, 0.68, "a thick dark outline reads as a cartoon")
+        XCTAssertGreaterThan(checked, 100)
+    }
+
+    /// The arrow is a vector rasterized at the device's pixel size: one-pixel edges at 2x and 3x.
+    func testEdgesAreCrispAtTwoAndThreeX() throws {
+        for scale in [2.0, 3.0] {
+            let px = Int((PureCursorArt.side * scale).rounded())
+            let drawn = try bitmap(width: px, height: px) { context in
+                PureCursorArt.drawArrow(in: CGRect(x: 0, y: 0, width: px, height: px), context: context,
+                                        pixelsPerPoint: CGFloat(scale), shadow: false)
+            }
+            // Rows through the middle cross the left edge once: at most two partly covered pixels there.
+            for row in stride(from: px / 4, to: px / 2, by: 2) {
+                var partial = 0, x = 0
+                while x < px, drawn.rgba(x, row).a < 245 {
+                    if drawn.rgba(x, row).a > 10 { partial += 1 }
+                    x += 1
+                }
+                XCTAssertLessThanOrEqual(partial, 2, "soft edge at \(scale)x, row \(row)")
+            }
+        }
     }
 
     func testCursorIsTwentyToTwentyTwoPointsTall() throws {
@@ -104,19 +131,21 @@ final class PureCursorTests: XCTestCase {
         XCTAssertLessThanOrEqual(PureCursorArt.side * 0.94, 22)
     }
 
-    func testClickPressesWithinOneHundredSixtyMillisecondsAndRingStaysFaint() {
+    func testClickPressesWithinOneHundredSixtyMillisecondsAndRingIsThePointersPink() {
         XCTAssertLessThanOrEqual(visualCursorClickPulseDuration(speed: 1), 0.16)
         XCTAssertEqual(PureCursorLook.pressScale(press: 0), 1)
         XCTAssertEqual(PureCursorLook.pressScale(press: 1), 0.88, accuracy: 0.001)
+        XCTAssertEqual(PureCursorLook.ringDuration, 0.35, accuracy: 0.001)
+        XCTAssertEqual(PureCursorLook.ringWidth, 1.25)
+        XCTAssertEqual(PureCursorLook.ringColor, PureCursorLook.glowColor, "the pointer's pink")
+        XCTAssertEqual(PureCursorLook.ring(progress: 0).alpha, 0.55, accuracy: 0.001)
+        XCTAssertEqual(PureCursorLook.ring(progress: 1).alpha, 0, accuracy: 0.001)
         var last: CGFloat = 0
         for step in 0...10 {
             let ring = PureCursorLook.ring(progress: CGFloat(step) / 10)
             XCTAssertGreaterThanOrEqual(ring.radius, last, "the ring only grows")
-            XCTAssertLessThanOrEqual(ring.alpha, 0.4)
             last = ring.radius
         }
-        XCTAssertEqual(PureCursorLook.ring(progress: 1).alpha, 0, accuracy: 0.001, "and fades out")
-        XCTAssertEqual(PureCursorLook.ringWidth, 1)
     }
 
     func testHoverAndWaitingUseTheMenuBarGlow() {
@@ -139,20 +168,35 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(glows.max()!, 0.95, accuracy: 0.01)
     }
 
-    func testTypingCaretIsSlimAndBlinks() {
+    func testTypingCaretSitsRightOfTheArrowAndBlinksAtOneHertz() {
         XCTAssertEqual(PureCursorLook.caretWidth, 1.5)
-        XCTAssertTrue(PureCursorLook.caretVisible(at: 0.1))
-        XCTAssertFalse(PureCursorLook.caretVisible(at: PureCursorLook.blinkPeriod * 0.8))
-        XCTAssertTrue(PureCursorLook.caretVisible(at: PureCursorLook.blinkPeriod + 0.1))
+        XCTAssertEqual(PureCursorLook.caretHeight, 11)
+        XCTAssertEqual(PureCursorLook.caretColor, PureCursorLook.glowColor)
+        XCTAssertEqual(PureCursorLook.blinkPeriod, 1)
+        XCTAssertTrue(PureCursorLook.caretVisible(at: 0.25))
+        XCTAssertFalse(PureCursorLook.caretVisible(at: 0.75))
+        XCTAssertTrue(PureCursorLook.caretVisible(at: 1.25))
+        // Like an I-beam beside a pointer: right of the arrow's lower right, never left of the tip.
+        let art = CGRect(x: 0, y: 0, width: PureCursorArt.side, height: PureCursorArt.side)
+        let caret = PureCursorLook.caretRect(art: art, size: 1)
+        let tipX = art.minX + PureCursorArt.tipFraction.x * art.width
+        XCTAssertGreaterThan(caret.minX, tipX + art.width * 0.6)
+        XCTAssertLessThan(caret.midY, art.midY, "in the lower half")
+        XCTAssertFalse(PureCursorArt.outline(in: art).contains(CGPoint(x: caret.midX, y: caret.midY)), "beside, not on, the arrow")
+        XCTAssertEqual(caret.width, 1.5, accuracy: 0.001)
+        XCTAssertEqual(caret.height, 11, accuracy: 0.001)
     }
 
-    func testDoneBrightensOnceThenReturnsToNormal() {
+    func testDoneGlowsAtFullThenFades() {
         XCTAssertEqual(CursorStatus.done.lifetime, PureCursorLook.doneDuration)
-        XCTAssertEqual(PureCursorLook.doneBrighten(at: 0), 0, accuracy: 0.01)
-        let peak = stride(from: 0.0, to: PureCursorLook.doneDuration, by: 0.01).map(PureCursorLook.doneBrighten).max()!
-        XCTAssertGreaterThan(peak, 0.15)
-        XCTAssertLessThanOrEqual(peak, 0.35)
-        XCTAssertEqual(PureCursorLook.doneBrighten(at: PureCursorLook.doneDuration), 0, accuracy: 0.01)
+        XCTAssertEqual(PureCursorLook.doneDuration, 0.65, accuracy: 0.001)
+        XCTAssertEqual(PureCursorLook.doneGlow(at: 0.05), PureCursorLook.fullGlowAlpha, accuracy: 0.001)
+        XCTAssertEqual(PureCursorLook.doneGlow(at: 0.24), PureCursorLook.fullGlowAlpha, accuracy: 0.001, "full for 250 ms")
+        let mid = PureCursorLook.doneGlow(at: 0.45)
+        XCTAssertGreaterThan(mid, 0.1)
+        XCTAssertLessThan(mid, PureCursorLook.fullGlowAlpha)
+        XCTAssertEqual(PureCursorLook.doneGlow(at: 0.65), 0, accuracy: 0.001, "faded over 400 ms")
+        XCTAssertEqual(PureCursorLook.fullGlowAlpha, 0.95, accuracy: 0.001)
     }
 
     func testFailedShowsTheMenuBarProblemDot() {

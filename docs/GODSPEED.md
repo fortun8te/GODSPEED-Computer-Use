@@ -364,17 +364,17 @@ How the cursor moves:
 - When a target window moves mid-flight, the cursor bends toward the new spot without a corner. Across offset displays it banks through the shared edges, over any number of displays. A display behind a real gap makes it reappear there instead.
 - The name tag sits beside the arrow, just right of its tip. Next to a display's right or bottom edge it moves to the other side.
 
-What the cursor shows (PURE's menu-bar pointer: its MenuCursor art, about 21 pt, faint 0.5 pt rim, soft shadow; no label):
+What the cursor shows (PURE's menu-bar pointer: its MenuCursor art rebuilt as a vector, about 21 pt, crisp at any scale, a soft shadow only; no outline or label):
 
 | State | Shown as |
 |---|---|
 | Moving | The arrow glides, upright. |
 | Hovering | PURE's pink glow until the next move. |
-| Clicking | The arrow presses to 0.88 and back within 160 ms; a thin 1 pt ring grows from the tip and fades (at most 38%). |
-| Typing | A slim 1.5 pt caret beside the tip, blinking. |
+| Clicking | The arrow presses to 0.88 and back within 160 ms; a 1.25 pt ring in the pointer's pink grows from the tip and fades from 55% over 350 ms. |
+| Typing | A pink 1.5 x 11 pt caret just right of the arrow's lower right, blinking at 1 Hz. |
 | Scrolling, dragging | A thin pale chevron in the scroll direction; a thin dashed circle while dragging. |
 | Waiting | The glow breathes like PURE's menu bar live state (1.6 s) while a call reads, waits or checks with nothing to move (after 0.3 s). |
-| Done | One soft brighten of the arrow (0.45 s) after a successful action, once its click has played. |
+| Done | The pink glow at full for 250 ms, then fading over 400 ms, after a successful action once its click has played. |
 | Failed | The menu bar's 4 pt red dot at the top right for about 1.5 s. Reads that find nothing do not count. |
 | Several agents | A tiny mono numeral on 60% black, only while two or more agents' cursors are on screen. |
 

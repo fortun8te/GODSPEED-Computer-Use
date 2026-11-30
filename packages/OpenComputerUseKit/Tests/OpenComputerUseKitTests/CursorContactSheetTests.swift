@@ -9,6 +9,15 @@ final class CursorContactSheetTests: XCTestCase {
     private typealias Row = (name: String, press: CGFloat, ripple: CursorClickRipple?, indicator: CursorInteractionIndicator?,
                              status: CursorStatusFrame?, agent: Int?)
 
+    /// PURE's original MenuCursor art, for the comparison column.
+    private static let pureArt: CGImage? = {
+        var url = URL(fileURLWithPath: #filePath)
+        url.deleteLastPathComponent()
+        guard let source = CGImageSourceCreateWithURL(url.appendingPathComponent("Fixtures/pure-menu-cursor@3x.png") as CFURL, nil)
+        else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }()
+
     func testContactSheet() throws {
         guard let out = ProcessInfo.processInfo.environment["CURSOR_SHEET"] else {
             throw XCTSkip("set CURSOR_SHEET to a PNG path to write the contact sheet")
@@ -21,7 +30,8 @@ final class CursorContactSheetTests: XCTestCase {
             ("typing", 0, nil, CursorInteractionIndicator(feedback: .typing), nil, nil),
             ("waiting, glow up", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 1.6), nil),
             ("waiting, glow down", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 0.8), nil),
-            ("done", 0, nil, nil, CursorStatusFrame(kind: .done, age: PureCursorLook.doneDuration / 2), nil),
+            ("done, full glow", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.15), nil),
+            ("done, fading", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.42), nil),
             ("failed", 0, nil, nil, CursorStatusFrame(kind: .failed, age: 0.5), nil),
             ("second agent", 0, nil, nil, nil, 2),
         ]
@@ -47,7 +57,11 @@ final class CursorContactSheetTests: XCTestCase {
         }
         let saved = SoftwareCursorGlyphRenderer.style
         SoftwareCursorGlyphRenderer.style = .pure
-        defer { SoftwareCursorGlyphRenderer.style = saved }
+        SoftwareCursorGlyphRenderer.caretClock = { 0.25 }  // the caret's "on" half
+        defer {
+            SoftwareCursorGlyphRenderer.style = saved
+            SoftwareCursorGlyphRenderer.caretClock = { CACurrentMediaTime() }
+        }
         for (r, row) in rows.enumerated() {
             let y = sheetH - cellH * CGFloat(r + 2)
             label(row.name, at: CGPoint(x: 8, y: y + 18))
@@ -63,7 +77,7 @@ final class CursorContactSheetTests: XCTestCase {
                 }
                 if column == 3 {
                     // PURE's own art at the same size, idle, for comparison.
-                    if r == 0, let art = PureCursorArt.image {
+                    if r == 0, let art = Self.pureArt {
                         let tip = CGPoint(x: cell.midX - 4, y: cell.midY + 10)
                         context.interpolationQuality = .high
                         context.draw(art, in: PureCursorArt.rect(tip: tip, unit: 1))

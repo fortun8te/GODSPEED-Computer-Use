@@ -317,6 +317,8 @@ enum SoftwareCursorGlyphRenderer {
     // MARK: PURE pointer
 
     static let alertColor = PureCursorLook.problemDotColor
+    /// The caret's blink clock; the state sheet test pins it to an "on" moment.
+    nonisolated(unsafe) static var caretClock: () -> CFTimeInterval = { CACurrentMediaTime() }
 
     private static func tipPoint(in bounds: CGRect) -> (tip: CGPoint, unit: CGFloat) {
         let unit = bounds.width / SoftwareCursorGlyphMetrics.windowSize.width
@@ -341,7 +343,7 @@ enum SoftwareCursorGlyphRenderer {
             context.strokeEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
             context.restoreGState()
         }
-        var glow: CGFloat = 0, opacity: CGFloat = 1, brighten: CGFloat = 0
+        var glow: CGFloat = 0, opacity: CGFloat = 1
         if let status {
             let appear = CGFloat(min(1, status.age / 0.18))
             switch status.kind {
@@ -350,18 +352,17 @@ enum SoftwareCursorGlyphRenderer {
                 let breath = PureCursorLook.breath(at: status.age)
                 glow = breath.glowAlpha * appear
                 opacity = 1 - (1 - breath.opacity) * appear
-            case .done: brighten = PureCursorLook.doneBrighten(at: status.age)
+            case .done: glow = PureCursorLook.doneGlow(at: status.age)
             case .failed: break
             }
         }
         let art = PureCursorArt.rect(tip: tip, unit: size, scale: PureCursorLook.pressScale(press: press))
         PureCursorArt.drawArrow(in: art, context: context, pixelsPerPoint: art.width / PureCursorArt.side,
-                                opacity: opacity, glowAlpha: glow, brighten: brighten)
-        if typing, PureCursorLook.caretVisible(at: CACurrentMediaTime()) {
+                                opacity: opacity, glowAlpha: glow)
+        if typing, PureCursorLook.caretVisible(at: caretClock()) {
             let c = PureCursorLook.caretColor
-            let caret = CGRect(x: tip.x - 4.5 * size, y: tip.y - (PureCursorLook.caretHeight - 3) * size,
-                               width: PureCursorLook.caretWidth * size, height: PureCursorLook.caretHeight * size)
-            context.setFillColor(CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: 0.95))
+            let caret = PureCursorLook.caretRect(art: PureCursorArt.rect(tip: tip, unit: size), size: size)
+            context.setFillColor(CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: 1))
             context.addPath(CGPath(roundedRect: caret, cornerWidth: caret.width / 2, cornerHeight: caret.width / 2, transform: nil))
             context.fillPath()
         }

@@ -96,6 +96,17 @@ final class CursorStatusTests: XCTestCase {
         XCTAssertNil(SoftwareCursorOverlay.statusForTesting)
     }
 
+    func testClickRingOutlivesThePressAndEndsAfterAbout350Milliseconds() {
+        showCursor()
+        SoftwareCursorOverlay.pulseClick(at: point, clickCount: 1, mouseButton: .left, in: nil)
+        SoftwareCursorOverlay.waitUntilIdleForTesting()
+        let started = Date()
+        XCTAssertNotNil(SoftwareCursorOverlay.clickRingProgressForTesting, "the ring is still growing after the press")
+        while SoftwareCursorOverlay.clickRingProgressForTesting != nil, Date().timeIntervalSince(started) < 1 { spin(0.01) }
+        XCTAssertNil(SoftwareCursorOverlay.clickRingProgressForTesting)
+        XCTAssertLessThan(Date().timeIntervalSince(started), PureCursorLook.ringDuration + 0.1)
+    }
+
     func testCallOutcomes() {
         XCTAssertEqual(CursorCallSignal.outcome(tool: "click", isError: false), .done)
         XCTAssertEqual(CursorCallSignal.outcome(tool: "batch", isError: false), .done)

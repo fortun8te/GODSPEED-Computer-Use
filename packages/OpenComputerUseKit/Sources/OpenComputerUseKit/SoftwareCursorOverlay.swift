@@ -1114,6 +1114,11 @@ final class CursorStage {
     private var activeSettings = VisualCursorSettings(environment: [:])
 
     private var feedbackTimer: Timer?
+    /// PURE's click ring plays on its own clock (longer than the press): start, secondary, strength.
+    private var clickRing: (start: CFTimeInterval, secondary: Bool, strength: CGFloat)?
+    var clickRingProgressForTesting: CGFloat? {
+        clickRing.map { CGFloat((CACurrentMediaTime() - $0.start) / PureCursorLook.ringDuration) }
+    }
     /// The status beside the arrow and when it began.
     private var status: (kind: CursorStatus, start: CFTimeInterval)?
     /// Tool calls of this agent that have started and not ended.
@@ -1467,6 +1472,7 @@ final class CursorStage {
         endFade()
         clearFeedback()
         status = nil
+        clickRing = nil
         cursorView?.status = nil
         thinkingTimer?.invalidate()
         thinkingTimer = nil
@@ -1801,6 +1807,9 @@ final class CursorStage {
         // Multi-click beats stay readable without holding up later actions.
         let requested = min(max(clickCount, 1), 3)
         let beats = duration / sqrt(Double(requested)) < 0.04 ? 1 : requested
+        if SoftwareCursorGlyphRenderer.style == .pure, !reducesMotion {
+            clickRing = (now, button == .right, button == .right ? 0.82 : 1)
+        }
         pulse = ActivePulse(
             point: point,
             startTime: now,
@@ -1856,6 +1865,7 @@ final class CursorStage {
         guard panel?.isVisible == true, displayedTipPosition != nil else { return false }
         return glide != nil || pulse != nil || releaseTail != nil || !pose.isAtRest || statusAnimates
             || (SoftwareCursorGlyphRenderer.style == .pure && interactionIndicator?.feedback == .typing)
+            || clickRing != nil
     }
 
     /// Waiting turns, and one-shot marks fade; a hover ring only animates while it appears.
@@ -1944,10 +1954,19 @@ final class CursorStage {
         } else if let tail = releaseTail {
             if let sample = tail.sample(at: now) { (press, ripple) = sample } else { releaseTail = nil }
         }
+        if let ring = clickRing {
+            let progress = CGFloat((now - ring.start) / PureCursorLook.ringDuration)
+            if progress >= 1 {
+                clickRing = nil
+            } else {
+                ripple = CursorClickRipple(progress: progress, strength: ring.strength, reducesMotion: false, isSecondary: ring.secondary)
+            }
+        }
         if !activeSettings.feedbackEnabled {
             press = 0
             ripple = nil
             releaseTail = nil
+            clickRing = nil
         }
 
         if !SoftwareCursorGlyphRenderer.rotates(lensEnabled: activeSettings.lensEnabled) {
@@ -2104,6 +2123,7 @@ final class CursorStage {
         cancelPendingHide()
         clearFeedback()
         status = nil
+        clickRing = nil
         cursorView?.status = nil
         windowActivity.hide()
         stopWatch()
@@ -2626,6 +2646,7 @@ enum SoftwareCursorOverlay {
     static func callEnded(outcome: CursorStatus?) { current.callEnded(outcome: outcome) }
     static func showHover() { current.showHover() }
     static var statusForTesting: CursorStatus? { current.statusForTesting }
+    static var clickRingProgressForTesting: CGFloat? { current.clickRingProgressForTesting }
 
     static func presentDeliveredDrag(_ frame: CursorDeliveredDragFrame) {
         current.presentDeliveredDrag(frame)
