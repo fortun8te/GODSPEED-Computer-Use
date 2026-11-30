@@ -30,12 +30,12 @@ final class CursorContactSheetTests: XCTestCase {
             ("click, wave", 0.5, CursorClickRipple(progress: 0.32, strength: 1, reducesMotion: false), nil, nil, nil),
             ("click, wave out", 0, CursorClickRipple(progress: 0.6, strength: 1, reducesMotion: false), nil, nil, nil),
             ("typing (I-beam)", 0, nil, CursorInteractionIndicator(feedback: .typing), nil, nil),
-            ("waiting, morphing", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 0.12), nil),
-            ("waiting, orbit", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 0.8), nil),
-            ("done, morphing", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.1), nil),
+            ("waiting, easing in", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 0.12), nil),
+            ("waiting, dots", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 0.8), nil),
+            ("done, popping in", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.1), nil),
             ("done, tick drawing", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.22), nil),
             ("done, tick", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.45), nil),
-            ("done, back", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.85), nil),
+            ("done, fading", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.85), nil),
             ("failed, shake", 0, nil, nil, CursorStatusFrame(kind: .failed, age: 0.03), nil),
             ("failed", 0, nil, nil, CursorStatusFrame(kind: .failed, age: 0.6), nil),
             ("dragging (lifted)", 0, nil, CursorInteractionIndicator(feedback: .drag), nil, nil),
@@ -107,6 +107,70 @@ final class CursorContactSheetTests: XCTestCase {
         let image = try XCTUnwrap(context.makeImage())
         let rep = NSBitmapImageRep(cgImage: image)
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: out))
+    }
+
+    /// Every transition as ten frames in time, on a light and a dark page (CURSOR_STRIPS=path.png), to check that each
+    /// morph is smooth: no frame where something pops, smears or vanishes.
+    func testMotionStrips() throws {
+        guard let out = ProcessInfo.processInfo.environment["CURSOR_STRIPS"] else {
+            throw XCTSkip("set CURSOR_STRIPS to a PNG path to write the motion strips")
+        }
+        SoftwareCursorGlyphRenderer.keyLabel = PureCursorLook.keyLabel("cmd+c")
+        typealias Frame = (press: CGFloat, ripple: CursorClickRipple?, status: CursorStatusFrame?, typing: CGFloat)
+        let steps = 10
+        let strips: [(String, (CGFloat) -> Frame)] = [
+            ("click", { t in (t < 0.25 ? t / 0.25 : max(0, 1 - (t - 0.25) / 0.2), CursorClickRipple(progress: t, strength: 1, reducesMotion: false), nil, 0) }),
+            ("typing in", { t in (0, nil, nil, t) }),
+            ("hover", { t in (0, nil, CursorStatusFrame(kind: .hovering, age: Double(t) * 0.3), 0) }),
+            ("waiting", { t in (0, nil, CursorStatusFrame(kind: .thinking, age: Double(t) * 1.2), 0) }),
+            ("done", { t in (0, nil, CursorStatusFrame(kind: .done, age: Double(t) * PureCursorLook.doneDuration), 0) }),
+            ("key ⌘C", { t in (0, nil, CursorStatusFrame(kind: .pressing, age: Double(t) * PureCursorLook.keyDuration), 0) }),
+            ("failed", { t in (0, nil, CursorStatusFrame(kind: .failed, age: Double(t) * 0.6), 0) }),
+        ]
+        let scale: CGFloat = 2, cellW: CGFloat = 76, cellH: CGFloat = 48, labelW: CGFloat = 80
+        let rows = strips.count * 2
+        let width = Int((labelW + cellW * CGFloat(steps)) * scale), height = Int(cellH * CGFloat(rows) * scale)
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        context.setFillColor(CGColor(gray: 0.5, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .pure
+        SoftwareCursorGlyphRenderer.caretClock = { 0.25 }
+        defer { SoftwareCursorGlyphRenderer.style = saved; SoftwareCursorGlyphRenderer.caretClock = { CACurrentMediaTime() } }
+        let total = cellH * CGFloat(rows)
+        for (index, strip) in strips.enumerated() {
+            for (k, light) in [true, false].enumerated() {
+                let y = total - cellH * CGFloat(index * 2 + k + 1)
+                NSAttributedString(string: strip.0 + (light ? "" : " (dark)"), attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .medium),
+                                                                                           .foregroundColor: NSColor.white]).draw(at: CGPoint(x: 6, y: y + 18))
+                for step in 0..<steps {
+                    let t = CGFloat(step) / CGFloat(steps - 1)
+                    let cell = CGRect(x: labelW + CGFloat(step) * cellW, y: y, width: cellW, height: cellH)
+                    context.saveGState()
+                    context.clip(to: cell.insetBy(dx: 0.5, dy: 0.5))
+                    context.setFillColor(CGColor(gray: light ? 0.98 : 0.11, alpha: 1)); context.fill(cell)
+                    let f = strip.1(t)
+                    let tip = CGPoint(x: cell.minX + 22, y: cell.midY + 12)
+                    let glyph = CGRect(x: tip.x - SoftwareCursorGlyphMetrics.tipAnchor.x, y: tip.y - SoftwareCursorGlyphMetrics.tipAnchor.y,
+                                       width: SoftwareCursorGlyphMetrics.windowSize.width, height: SoftwareCursorGlyphMetrics.windowSize.height)
+                    SoftwareCursorGlyphRenderer.draw(
+                        in: glyph, context: context,
+                        state: SoftwareCursorGlyphRenderState(rotation: 0, cursorBodyOffset: .zero, fogOffset: .zero,
+                                                              fogOpacity: 0, fogScale: 1, clickProgress: f.press),
+                        ripple: f.ripple, indicator: f.typing > 0 ? CursorInteractionIndicator(feedback: .typing) : nil,
+                        typingBlend: f.typing, status: f.status, agentNumber: nil)
+                    context.restoreGState()
+                }
+            }
+        }
+        let image = try XCTUnwrap(context.makeImage())
+        try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: out))
     }
 
     /// A made-up web page: header, text lines, a link, a photo-like block and a button.

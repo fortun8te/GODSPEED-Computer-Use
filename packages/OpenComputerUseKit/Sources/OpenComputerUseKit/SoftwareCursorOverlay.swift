@@ -1334,6 +1334,15 @@ final class CursorStage {
         enqueue(.status(.pressing, settings: VisualCursorSupport.settings))
     }
 
+    /// A command with no pointer of its own (a menu item): its words in the state pill, like a key (30 Nov 2026:
+    /// "no hidden actions").
+    func showLabel(_ label: String) {
+        guard applyVisibilityPreference(), canPresentOverlay, SoftwareCursorOverlay.ownsCursor(),
+              VisualCursorSupport.settings.feedbackEnabled, isVisible else { return }
+        SoftwareCursorGlyphRenderer.keyLabel = label
+        enqueue(.status(.pressing, settings: VisualCursorSupport.settings))
+    }
+
     /// The cursor rests on a hovered control: a still ring around the tip until the next move.
     func showHover() {
         guard applyVisibilityPreference(), canPresentOverlay, SoftwareCursorOverlay.ownsCursor(),
@@ -2689,6 +2698,7 @@ enum SoftwareCursorOverlay {
     static func callEnded(outcome: CursorStatus?) { current.callEnded(outcome: outcome) }
     static func showHover() { current.showHover() }
     static func showKey(_ key: String) { current.showKey(key) }
+    static func showLabel(_ label: String) { current.showLabel(label) }
     static var statusForTesting: CursorStatus? { current.statusForTesting }
     static var clickRingProgressForTesting: CGFloat? { current.clickRingProgressForTesting }
 

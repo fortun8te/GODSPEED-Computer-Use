@@ -1430,6 +1430,8 @@ public final class ComputerUseService {
             throw ComputerUseError.stateUnavailable("element \(elementIndex) has no backing accessibility object")
         }
         try refuseDisabledControl(record, elementIndex: elementIndex)
+        // Shown like a press on the control (it acts on it), so nothing happens out of sight.
+        let actionTarget = visualCursorTarget(for: record, snapshot: snapshot)
 
         if rawAction.caseInsensitiveCompare(kAXRaiseAction as String) == .orderedSame {
             guard Self.requiredWindowID == nil else {
@@ -1445,10 +1447,13 @@ public final class ComputerUseService {
         }
 
         try requireUsableComputerUseSession()
+        moveVisualCursor(to: actionTarget)
         let result = AXUIElementPerformAction(element, rawAction as CFString)
         guard result == .success else {
+            settleVisualCursor(at: actionTarget)
             throw ComputerUseError.message("AXUIElementPerformAction failed with \(result.rawValue)")
         }
+        pulseVisualCursor(at: actionTarget, clickCount: 1, mouseButton: .left)
 
         pauseBeforeReadBack(0.15, windowID: snapshot.targetWindowID, window: snapshot.windowElement)
         return try actionResult(for: query)
@@ -1736,6 +1741,8 @@ public final class ComputerUseService {
         guard let action = matchingAction(requested: "AXScrollToVisible", record: record) else {
             throw ComputerUseError.backgroundUnsupported("This control exposes no AXScrollToVisible action. Try scroll with until_visible.")
         }
+        // The cursor goes to the control first, so the scroll that brings it into view is seen.
+        settleVisualCursor(at: visualCursorTarget(for: record, snapshot: snapshot))
         let result = AXUIElementPerformAction(element, action as CFString)
         guard result == .success else {
             throw ComputerUseError.stateUnavailable("AXScrollToVisible returned \(result.rawValue). Check the window before retrying.")
@@ -2636,6 +2643,11 @@ public final class ComputerUseService {
             return try pressKey(app: query, key: key)
         }
         try requireUsableComputerUseSession()
+        // A menu command moves no pointer: its path shows in the cursor's state pill ("File › Save").
+        if VisualCursorSupport.isEnabled {
+            let label = String(titles.suffix(2).joined(separator: " › ").prefix(28))
+            VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.showLabel(label) }
+        }
         let app = try AppDiscovery.resolveRunning(query)
         // Finder's selection commands are disabled in a background Finder's menus; its scripting does them.
         if NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier == "com.apple.finder",
@@ -2858,6 +2870,8 @@ public final class ComputerUseService {
             return ToolCallResult(content: [.text(note)] + result.content, isError: result.isError)
         }
         let record = try lookupElement(snapshot: snapshot, index: elementIndex)
+        // The cursor goes to the text being selected, so the selection is seen happening.
+        settleVisualCursor(at: visualCursorTarget(for: record, snapshot: snapshot))
 
         if snapshot.mode == .fixture {
             guard let identifier = record.identifier, identifier == "fixture-input",
