@@ -311,7 +311,7 @@ enum PureCursorLook {
         let b = clamp(blend)
         let shrink = 1 - 0.4 * smooth(b)
         // A quick handover: the arrow is gone by 45%, the beam arrives from 35%, so they barely overlap.
-        return (shrink, shrink, 1 - smooth(b / 0.45), 0.72 + 0.28 * smooth(b), smooth((b - 0.3) / 0.7))
+        return (shrink, shrink, 1 - smooth(b / 0.45), 0.72 + 0.28 * smooth(b), smooth((b - 0.22) / 0.78))
     }
     /// The I-beam with its serifs, centred on the tip (y up), `size` points per point.
     static func beamPath(tip: CGPoint, size: CGFloat, scale: CGFloat = 1) -> CGPath {

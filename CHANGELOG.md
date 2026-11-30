@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.21
+
+- Parallel agents: each cursor keeps its own state pill label, so two agents pressing keys or menu commands at once no longer show each other's.
+- The agent's name tag is the same glass as the arrow and sits below the state pill instead of overlapping it.
+- Right click has its own dashed ring in the motion strips; typing crossfade closed so no frame is empty.
+
 ## 1.1.20
 
 - Liquid-glass cursor: PURE's arrow at the Mac pointer's size (about 18 pt), mostly see-through, light on the top, a faint prism inside the edge, a bright rim and a fine dark line so it reads on white.
