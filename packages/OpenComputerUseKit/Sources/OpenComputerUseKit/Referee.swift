@@ -103,6 +103,44 @@ enum Referee {
         }
     }
 
+    private static let readyLock = NSLock()
+    nonisolated(unsafe) private static var lastAnswer: TimeInterval?
+    /// A model that answered this recently is assumed still loaded (the helper unloads after 180 idle s).
+    static let warmWindow: TimeInterval = 120
+
+    /// True when the decision model can answer inside the hint timeout. A down helper or a cold model
+    /// cannot: between 22 and 30 Nov 2026, 13 of 21 hint requests waited the full 1.5 s for nothing.
+    /// Then the hint is skipped at once (and the model warmed for the next batch), so the batch reply is
+    /// not delayed and no window picture is captured for it. One loopback health read, at most every
+    /// `warmWindow` seconds while the model is answering.
+    static func helperReady(url: URL? = baseURL, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                            warm: (TimeInterval) -> Void = { warmInBackground(now: $0) },
+                            unreachable: (URL) -> Void = { HelperAutoStarter.shared.helperUnreachable($0) },
+                            health: (URL) -> [String: Any]? = { HelperHTTP.getJSON($0, timeout: 0.2) }) -> Bool {
+        guard let baseURL = url else { return false }
+        guard HelperAutoStarter.isLoopback(baseURL) else { return true }
+        let recent = readyLock.withLock { lastAnswer.map { now - $0 < warmWindow } ?? false }
+        if recent { return true }
+        guard let status = health(baseURL.appendingPathComponent("health")) else {
+            unreachable(baseURL)
+            return false
+        }
+        // Helpers that do not report their loaded models are asked as before.
+        guard let loaded = status["loaded"] as? [String] else { return true }
+        if loaded.contains("d1") { return true }
+        warm(now)
+        return false
+    }
+
+    static func noteAnswered(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        readyLock.withLock { lastAnswer = now }
+    }
+
+    static func resetReadinessForTesting() {
+        readyLock.withLock { lastAnswer = nil }
+        warmLock.withLock { lastWarm = nil }
+    }
+
     // Completion hints are experimental. Without independent calibration, use
     // deterministic checks for task completion and keep the model for recovery.
     static var allowsCompletionHints: Bool {
@@ -134,6 +172,7 @@ enum Referee {
             if wait == timeout { HelperAutoStarter.shared.helperUnreachable(baseURL) }
             return nil
         }
+        if object[HelperHTTP.busyResponseKey] == nil { noteAnswered() }
         return verdict(from: object)
     }
 

@@ -1795,7 +1795,7 @@ extension ComputerUseToolDispatcher {
         // Explicit checks and interrupted steps already have a concrete recovery result.
         // Reserve the optional referee for successful batches with no declared outcome check.
         if changedSomething, mayUseReferee, !failed, !stoppedForTime,
-           stuckLine == nil, let observation, !observation.isError {
+           stuckLine == nil, let observation, !observation.isError, Referee.helperReady() {
             let state = LeanOutput.stateText(of: observation) ?? observation.textContent
             let changes = previousShown.flatMap { AXStateDiff.diff(previous: $0, current: state) }
             let view = RefereeView.prepare(state: state, goal: goal, doneWhen: lastStepText,

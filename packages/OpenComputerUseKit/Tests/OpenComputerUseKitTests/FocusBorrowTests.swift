@@ -539,7 +539,7 @@ final class FocusBorrowTests: XCTestCase {
 
     // MARK: - Workflows that needed focus borrowing (background first, then the typed reply)
 
-    private let needsBorrowing = "BACKGROUND_UNSUPPORTED: This needs focus borrowing: set OPEN_COMPUTER_USE_FOCUS_BORROW=1 or allow it in Settings"
+    private let needsBorrowing = "BACKGROUND_UNSUPPORTED: " + FocusBorrow.needsBorrowingMessage
 
     private func replyText(_ result: ToolCallResult) -> String {
         result.content.compactMap { $0.dictionary["type"] as? String == "text" ? $0.dictionary["text"] as? String : nil }
@@ -581,6 +581,9 @@ final class FocusBorrowTests: XCTestCase {
                                                    enabled: false, borrowed: false)
         guard case .backgroundUnsupported(let message) = error else { return XCTFail("expected BACKGROUND_UNSUPPORTED, got \(error)") }
         XCTAssertEqual(message, FocusBorrow.needsBorrowingMessage)
+        XCTAssertTrue(message.contains("no action was sent"))
+        XCTAssertTrue(message.contains("Do not bring the app forward"))
+        XCTAssertFalse(message.contains("FOCUS_BORROW"))
     }
 
     /// Typing into the Go to Folder editor (keys, modal path) that could not be found in the background.
@@ -598,7 +601,7 @@ final class FocusBorrowTests: XCTestCase {
         XCTAssertEqual(message, FocusBorrow.needsBorrowingMessage)
     }
 
-    /// A foreground batch that fails with borrowing off names the sentence; one that succeeds, or borrowing on, does not.
+    /// A foreground batch that fails with borrowing off explains the safe refusal; one that succeeds, or borrowing on, does not.
     func testForegroundBatchFailureNamesTheSentenceOnlyWhenOff() {
         XCTAssertEqual(FocusBorrow.foregroundBatchNote(foreground: true, failed: true, enabled: false), FocusBorrow.needsBorrowingMessage)
         XCTAssertNil(FocusBorrow.foregroundBatchNote(foreground: true, failed: false, enabled: false))
@@ -606,14 +609,16 @@ final class FocusBorrowTests: XCTestCase {
         XCTAssertNil(FocusBorrow.foregroundBatchNote(foreground: false, failed: true, enabled: false))
     }
 
-    /// With borrowing on, the same failures keep the ordinary refusal and the retry hint, and never the typed sentence.
-    func testBorrowingOnKeepsTheRetryHintInsteadOfTheSentence() {
+    /// Even when borrowing is enabled, an unborrowed failure never recommends bringing the app forward.
+    func testBorrowingOnDoesNotRecommendForegroundFallback() {
         let reply = FocusBorrow.dialogStepReply(backgroundMenuFailure(), opensDialog: true, appIsFrontmost: false, enabled: true)
         XCTAssertEqual(replyText(reply), "The menu item is disabled in the background.")
         let error = FocusBorrow.focusRequiredError("Focus an editable field.", enabled: true, borrowed: false)
         guard case .notSent(let text) = error else { return XCTFail("expected notSent, got \(error)") }
-        XCTAssertTrue(text.contains("foreground"))
-        XCTAssertFalse(text.contains("This needs focus borrowing"))
+        XCTAssertTrue(text.contains("This step needs focus but did not run."))
+        XCTAssertTrue(text.contains("Do not bring the app forward"))
+        XCTAssertFalse(text.contains("FOCUS_BORROW"))
+        XCTAssertFalse(text.contains("foreground\": true"))
     }
 
     /// The app already in front, a step that does not open a dialog, and a policy refusal keep their own reply.

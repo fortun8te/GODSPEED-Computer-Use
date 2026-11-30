@@ -1,0 +1,44 @@
+--- a/server_mlx.py
++++ b/server_mlx.py
+@@ -69,7 +69,7 @@
+     },
+ }
+ 
+-lock = threading.Lock()
++lock = threading.RLock()
+ models = {}      # name -> (model, processor)
+ last_used = {}   # name -> time.time()
+ 
+@@ -281,18 +281,24 @@
+             assert isinstance(body, dict)
+         except Exception:
+             return self.reply(400, {"error": "bad json"})
++        if self.path not in ("/decide", "/choose", "/locate"):
++            return self.reply(404, {"error": "not found"})
++        # The inference functions take this same reentrant lock. Admit only
++        # one request so timed-out clients cannot leave inference queued.
++        if not lock.acquire(blocking=False):
++            return self.reply(503, {"error": "local inference busy"})
+         try:
+             if self.path == "/decide":
+-                return self.reply(200, decide(body))
+-            if self.path == "/choose":
++                code, payload = 200, decide(body)
++            elif self.path == "/choose":
+                 code, payload = choose(body)
+-                return self.reply(code, payload)
+-            if self.path == "/locate":
++            else:
+                 code, payload = locate(body)
+-                return self.reply(code, payload)
+-            return self.reply(404, {"error": "not found"})
+-        except Exception as error:  # never crash the service on one bad request
+-            return self.reply(500, {"error": str(error)[:200]})
++        except Exception as error:
++            code, payload = 500, {"error": str(error)[:200]}
++        finally:
++            lock.release()
++        return self.reply(code, payload)
+ 
+ 
+ if __name__ == "__main__":

@@ -104,9 +104,12 @@ public final class ComputerUseToolDispatcher {
         telemetry?.add("dispatches")
         let browserAction = (arguments["action"] as? String).map { Self.canonicalBrowserAction($0.lowercased()) }
         let clicks = name == "click" || (name == "browser" && ["click", "press", "tap"].contains(browserAction ?? ""))
-        let result = try OperationJournal.recordStep(tool: name, arguments: arguments) {
-            try callNormalizedTool(name: name, arguments: arguments, ref: ref, log: log,
-                                   notesInResult: notesInResult, beforeNativeDispatch: beforeNativeDispatch)
+        // Action tools light a soft rim around the window they act on (AgentWindowGlow).
+        let result = try AgentWindowGlow.around(tool: name) {
+            try OperationJournal.recordStep(tool: name, arguments: arguments) {
+                try callNormalizedTool(name: name, arguments: arguments, ref: ref, log: log,
+                                       notesInResult: notesInResult, beforeNativeDispatch: beforeNativeDispatch)
+            }
         }
         if clicks {
             telemetry?.add("click_operations")
