@@ -1484,6 +1484,9 @@ public final class ComputerUseService {
         let visualTarget = visualCursorTarget(for: record, snapshot: snapshot)
         moveVisualCursor(to: visualTarget)
         settleVisualCursor(at: visualTarget)
+        if visualTarget != nil {
+            VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.showHover() }
+        }
         if let dwell, dwell > 0 {
             Thread.sleep(forTimeInterval: dwell)
         } else {

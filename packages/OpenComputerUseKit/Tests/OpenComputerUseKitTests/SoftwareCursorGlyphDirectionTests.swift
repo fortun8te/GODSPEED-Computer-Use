@@ -9,6 +9,80 @@ import XCTest
 /// away from the system cursor.
 final class SoftwareCursorGlyphDirectionTests: XCTestCase {
     private let tolerance: CGFloat = 15
+    private var savedStyle = SoftwareCursorGlyphRenderer.style
+
+    // The heading checks are about the leaning glass dart; PURE's pointer is checked below.
+    override func setUp() {
+        super.setUp()
+        savedStyle = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .glass
+    }
+
+    override func tearDown() {
+        SoftwareCursorGlyphRenderer.style = savedStyle
+        super.tearDown()
+    }
+
+    /// PURE's pointer: its logo arrow, upright, tip on the tip anchor, about 17 pt across.
+    func testPurePointerIsUprightWithItsTipOnTheAnchor() throws {
+        SoftwareCursorGlyphRenderer.style = .pure
+        let size = SoftwareCursorGlyphMetrics.windowSize
+        let (pixels, width, height) = try render(size: size)
+        var minX = Int.max, maxX = Int.min, minRow = Int.max, maxRow = Int.min
+        for row in 0..<height {
+            for x in 0..<width {
+                // The arrow (red body and dark rim) is opaque; its soft shadow is not.
+                guard pixels[(row * width + x) * 4 + 3] > 160 else { continue }
+                minX = min(minX, x); maxX = max(maxX, x); minRow = min(minRow, row); maxRow = max(maxRow, row)
+            }
+        }
+        XCTAssertNotEqual(minX, Int.max, "no arrow rendered")
+        let tip = SoftwareCursorGlyphMetrics.tipAnchor
+        let scale = SoftwareCursorGlyphRenderer.pointerScale
+        // Bitmap rows run top down; the drawing is y up.
+        XCTAssertEqual(CGFloat(minX), tip.x, accuracy: 2, "the arrow starts at the tip's x")
+        XCTAssertEqual(CGFloat(height) - CGFloat(minRow), tip.y, accuracy: 2, "the tip is the arrow's top")
+        // The outline spans 18.6 by 17.8 pt; the rounded corners take about 2 pt off each extent.
+        XCTAssertEqual(CGFloat(maxX - minX + 1), 16.6 * scale, accuracy: 2)
+        XCTAssertEqual(CGFloat(maxRow - minRow + 1), 16.4 * scale, accuracy: 2)
+        XCTAssertFalse(SoftwareCursorGlyphRenderer.rotates(lensEnabled: false), "a pointer never leans")
+    }
+
+    /// Done adds a green tick and failed a red cross; no state draws a text label.
+    func testDoneAndFailedBadges() throws {
+        SoftwareCursorGlyphRenderer.style = .pure
+        let size = SoftwareCursorGlyphMetrics.windowSize
+        func count(_ status: CursorStatusFrame?, _ match: (Int, Int, Int) -> Bool) throws -> Int {
+            let (pixels, width, height) = try render(size: size, status: status)
+            var n = 0
+            for i in stride(from: 0, to: width * height * 4, by: 4) where pixels[i + 3] > 200
+                && match(Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2])) { n += 1 }
+            return n
+        }
+        let green = { (r: Int, g: Int, b: Int) in g > r + 60 && g > b + 40 }
+        let red = { (r: Int, g: Int, b: Int) in r > g + 80 && r > b + 60 }
+        XCTAssertEqual(try count(nil, green), 0)
+        XCTAssertGreaterThan(try count(CursorStatusFrame(kind: .done, age: 0.3), green), 20)
+        XCTAssertGreaterThan(try count(CursorStatusFrame(kind: .failed, age: 0.3), red), try count(nil, red) + 20)
+    }
+
+    private func render(size: CGSize, status: CursorStatusFrame? = nil) throws -> ([UInt8], Int, Int) {
+        let width = Int(size.width), height = Int(size.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        SoftwareCursorGlyphRenderer.tint = nil
+        SoftwareCursorGlyphRenderer.backdrop = nil
+        SoftwareCursorGlyphRenderer.draw(
+            in: CGRect(origin: .zero, size: size), context: context,
+            state: SoftwareCursorGlyphRenderState(rotation: 0, cursorBodyOffset: .zero, fogOffset: .zero,
+                                                  fogOpacity: 0, fogScale: 1, clickProgress: 0),
+            status: status
+        )
+        return (pixels, width, height)
+    }
 
     func testFallbackMatchesReferenceArtworkHeading() throws {
         guard loadReferenceCursorWindowImage() != nil else {

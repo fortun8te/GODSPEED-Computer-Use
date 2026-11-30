@@ -62,6 +62,44 @@ final class AppAgentAdmissionTests: XCTestCase {
         })
     }
 
+    func testWindowBoundMacReadsShareAdmissionButAnythingElseStaysExclusive() {
+        func call(_ name: String, _ arguments: [String: Any]) -> [String: Any] {
+            ["method": "tools/call", "params": ["name": name, "arguments": arguments]]
+        }
+        let read = AppAgentAdmission.Mode.nativeRead(client: "a")
+        XCTAssertEqual(AppAgentNativeRead.mode(call("get_app_state", ["app": "Finder", "window_id": 42, "compact": true]), client: "a"), read)
+        XCTAssertEqual(AppAgentNativeRead.mode(call("query", ["app": "Finder", "text": "Save"]), client: "a"), read)
+        XCTAssertEqual(AppAgentNativeRead.mode(call("query", ["app": "Finder", "role": "button", "window_id": 7]), client: "a"), read)
+        // No window: the read may launch or activate the app.
+        XCTAssertNil(AppAgentNativeRead.mode(call("get_app_state", ["app": "Finder"]), client: "a"))
+        XCTAssertNil(AppAgentNativeRead.mode(call("get_app_state", ["app": "Finder", "window_id": true]), client: "a"))
+        XCTAssertNil(AppAgentNativeRead.mode(call("get_app_state", ["app": "Finder", "window_id": 0]), client: "a"))
+        // Moves windows, waits or asks a model.
+        XCTAssertNil(AppAgentNativeRead.mode(call("get_app_state", ["app": "Finder", "window_id": 42, "window_placement": "agent_display"]), client: "a"))
+        XCTAssertNil(AppAgentNativeRead.mode(call("get_app_state", ["app": "Finder", "window_id": 42, "settle_ms": 500]), client: "a"))
+        XCTAssertNil(AppAgentNativeRead.mode(call("get_app_state", ["app": "Finder", "window_id": 42, "visual_queries": ["x"]]), client: "a"))
+        // Aliased or unknown keys and actions stay exclusive.
+        XCTAssertNil(AppAgentNativeRead.mode(call("query", ["application": "Finder", "text": "Save"]), client: "a"))
+        XCTAssertNil(AppAgentNativeRead.mode(call("click", ["app": "Finder", "window_id": 42]), client: "a"))
+        XCTAssertNil(AppAgentNativeRead.mode(call("query", ["app": " ", "text": "Save"]), client: "a"))
+
+        let gate = AppAgentAdmission(environment: [:])
+        XCTAssertFalse(read.canChangeObservedState)
+        // Two agents read two apps at once; one agent still reads one thing at a time; desktop input waits.
+        XCTAssertNoThrow(try gate.withAdmission(.nativeRead(client: "a")) {
+            try gate.withAdmission(.nativeRead(client: "b"), timeout: 0) {
+                try gate.withAdmission(.browserRead(client: "c"), timeout: 0) {}
+            }
+            XCTAssertThrowsError(try gate.withAdmission(.nativeRead(client: "a"), timeout: 0) {})
+            XCTAssertThrowsError(try gate.withAdmission(.exclusive, timeout: 0) {})
+        })
+        // Switched off: native reads queue like any desktop call.
+        let off = AppAgentAdmission(environment: ["OPEN_COMPUTER_USE_PARALLEL_NATIVE_READS": "0"])
+        XCTAssertNoThrow(try off.withAdmission(.nativeRead(client: "a")) {
+            XCTAssertThrowsError(try off.withAdmission(.nativeRead(client: "b"), timeout: 0) {})
+        })
+    }
+
     func testAllowsThreeDistinctReadersAndOnlyOnePerClient() throws {
         let gate = AppAgentAdmission()
 

@@ -192,6 +192,7 @@ The MCP proxy uses known client names from initialization. Overlapping cursors w
 | `OPEN_COMPUTER_USE_CURSOR_LABEL` | on | Show the agent's name beside its cursor. |
 | `OPEN_COMPUTER_USE_CURSOR_FLOAT` | off | Draw above every window. |
 | `OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS` | 6 | Seconds before the idle cursor fades. |
+| `OPEN_COMPUTER_USE_CURSOR_STYLE` | pure | PURE's red logo arrow, every state on the arrow, no label. `system` draws the macOS arrow, `glass` the leaning glass dart, `classic` the original grey artwork. Env only. |
 | `OPEN_COMPUTER_USE_CURSOR_ASYNC` | on | Cursor work is queued and played by a display-synced frame clock; actions never wait for it. Env only. |
 
 Helpers (referee and vision):
@@ -363,6 +364,22 @@ How the cursor moves:
 - When a target window moves mid-flight, the cursor bends toward the new spot without a corner. Across offset displays it banks through the shared edges, over any number of displays. A display behind a real gap makes it reappear there instead.
 - The name tag sits beside the arrow, just right of its tip. Next to a display's right or bottom edge it moves to the other side.
 
+What the cursor shows (PURE's pointer: the red arrow from PURE's app icon, fine dark rim, soft shadow; no name label):
+
+| State | Shown as |
+|---|---|
+| Moving | The arrow glides, upright. |
+| Hovering | The arrow lifts slightly with a soft red glow until the next move. |
+| Clicking | The arrow presses in and a thin red ring grows from the tip. A dashed ring marks a secondary click. |
+| Typing | A blinking caret behind the arrow. |
+| Scrolling, dragging | A chevron in the scroll direction; a dashed circle while dragging. |
+| Waiting | A thin ring turns around the arrow while a call reads, waits or checks with nothing to move (after 0.3 s). |
+| Done | A green tick badge for about a second after a successful action, once its click has played. |
+| Failed | A red cross badge for about 1.5 s. Reads that find nothing do not count as failures. |
+| Several agents | A small dark number badge, only while two or more agents' cursors are on screen. |
+
+The overlay never takes focus or clicks. It is one still, click-through panel per display; only the arrow's layer moves, at the display's refresh rate.
+
 When many moves are queued before the next frame, Godspeed keeps the latest pending move for each agent. It preserves clicks and gestures in order. Each cursor can finish and fade on its own while other agents keep working.
 
 Vercel's agent-desktop scopes references to the observed window and keeps cursor travel out of the window interaction lock. [Snapshot guide](https://github.com/vercel-labs/agent-desktop/blob/e8934a5e95e1d212c74ead95cd3e4701c04eca31/apps/docs/content/docs/snapshots-and-refs.mdx) · [Cursor delivery](https://github.com/vercel-labs/agent-desktop/blob/e8934a5e95e1d212c74ead95cd3e4701c04eca31/crates/core/src/cursor_overlay/submit.rs)
@@ -418,6 +435,8 @@ If the Mac session changes mid-read, Godspeed stops issuing browser commands and
 Only one peek group can load pages at a time in the app agent. A waiting group leaves room for other browser reads. Use `cua.peekPages(urls)` or `browser peek` for up to six URLs with one 40-second budget. Up to three workers reuse their own temporary tabs, take the next URL as soon as ready, and check cleanup before returning. Idle helpers expire after one minute. Replies keep input order and show each URL's status, text, and cleanup result.
 
 The app agent accepts up to 32 connections and queues up to 32 admissions. Each connection can buffer up to 16 requests.
+
+Mac reads run side by side too. A `get_app_state` that names its `window_id` (with no `window_placement`, `settle_ms` or `visual_queries`) and any `query` take a reader slot instead of exclusive admission, so two agents can read two apps at once. These reads launch, activate and move nothing. One agent still has one read in flight, and desktop input still waits for running reads. Set `OPEN_COMPUTER_USE_PARALLEL_NATIVE_READS=0` to queue them like other desktop calls.
 
 Set `OPEN_COMPUTER_USE_PARALLEL_BROWSER_WRITES=1` in the app agent's launch environment to allow two or more clients to scroll or fill a named field in different tabs. Each call must name its tab ID. The current helper must have opened that tab. The same tab and the same client still run one write at a time.
 

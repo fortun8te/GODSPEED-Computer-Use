@@ -7,11 +7,15 @@ final class AppAgentAdmission: @unchecked Sendable {
         case browserRead(client: String)
         case browserPeek(client: String)
         case browserTabWrite(client: String, tabID: Int)
+        /// A pure accessibility read of a Mac window (window-bound `get_app_state`, `query`). It launches,
+        /// activates, moves and types nothing, so it can run beside other clients' reads.
+        case nativeRead(client: String)
         case exclusive
 
         var client: String? {
             switch self {
-            case .browserRead(let client), .browserPeek(let client), .browserTabWrite(let client, _): client
+            case .browserRead(let client), .browserPeek(let client), .browserTabWrite(let client, _),
+                 .nativeRead(let client): client
             case .exclusive: nil
             }
         }
@@ -30,8 +34,10 @@ final class AppAgentAdmission: @unchecked Sendable {
         /// action's evidence. Peeks create temporary tabs, so they still count
         /// as mutations even though their returned result is informational.
         var canChangeObservedState: Bool {
-            if case .browserRead = self { return false }
-            return true
+            switch self {
+            case .browserRead, .nativeRead: false
+            default: true
+            }
         }
     }
 
@@ -57,6 +63,8 @@ final class AppAgentAdmission: @unchecked Sendable {
     private let now: @Sendable () -> TimeInterval
     private let sharedLimit: Int
     let parallelTabWrites: Bool
+    /// OPEN_COMPUTER_USE_PARALLEL_NATIVE_READS (default on): window-bound Mac reads share the reader slots.
+    let parallelNativeReads: Bool
     private var active: [UUID: Mode] = [:]
     private var queued: [Ticket] = []
     private var writesWhileReaderWaiting = 0
@@ -69,6 +77,9 @@ final class AppAgentAdmission: @unchecked Sendable {
         sharedLimit = min(4, max(1, requested))
         parallelTabWrites = ["1", "true", "yes", "on"].contains(
             environment["OPEN_COMPUTER_USE_PARALLEL_BROWSER_WRITES"]?.lowercased() ?? ""
+        )
+        parallelNativeReads = !["0", "false", "no", "off"].contains(
+            environment["OPEN_COMPUTER_USE_PARALLEL_NATIVE_READS"]?.lowercased() ?? ""
         )
     }
 
@@ -139,7 +150,9 @@ final class AppAgentAdmission: @unchecked Sendable {
     }
 
     func withAdmission<T>(_ requested: Mode, timeout: TimeInterval = 45, _ body: () throws -> T) throws -> T {
-        let mode = requested.client == "" || (requested.tabWrite != nil && !parallelTabWrites) ? .exclusive : requested
+        let nativeOff: Bool = { if case .nativeRead = requested { return !parallelNativeReads }; return false }()
+        let mode = requested.client == "" || (requested.tabWrite != nil && !parallelTabWrites) || nativeOff
+            ? .exclusive : requested
         let ticket = Ticket(mode: mode)
         _ = try acquire(ticket, timeout: timeout)
         defer { release(ticket) }

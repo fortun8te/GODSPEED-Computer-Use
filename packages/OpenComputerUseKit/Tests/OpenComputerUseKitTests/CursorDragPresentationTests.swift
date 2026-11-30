@@ -146,15 +146,15 @@ final class CursorDragPresentationTests: XCTestCase {
             stage.presentDeliveredDrag(frame(11, later, 20))
             stage.presentDeliveredDrag(frame(10, point, 10))
             let panel = try XCTUnwrap(stage.overlayPanelForTesting)
-            XCTAssertEqual(panel.frame.minX + SoftwareCursorPanelMetrics.tipAnchor.x, later.x, accuracy: 1)
-            XCTAssertEqual(panel.frame.minY + SoftwareCursorPanelMetrics.tipAnchor.y, later.y, accuracy: 1)
+            XCTAssertEqual(stage.drawnTipForTesting!.x, later.x, accuracy: 1)
+            XCTAssertEqual(stage.drawnTipForTesting!.y, later.y, accuracy: 1)
             XCTAssertTrue(panel.ignoresMouseEvents)
             XCTAssertFalse(panel.canBecomeKey)
             XCTAssertFalse(panel.canBecomeMain)
             // Request 9 was created first but waited for the input lock: its real posted
             // event is now the latest, so creation order must not suppress its presentation.
             stage.presentDeliveredDrag(frame(9, point, 30))
-            XCTAssertEqual(panel.frame.minX + SoftwareCursorPanelMetrics.tipAnchor.x, point.x, accuracy: 1)
+            XCTAssertEqual(stage.drawnTipForTesting!.x, point.x, accuracy: 1)
         }
     }
 }

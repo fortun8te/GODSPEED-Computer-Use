@@ -185,6 +185,36 @@ public enum VisualCursorSupport {
     }
 }
 
+/// Tells an agent's cursor when one of its tool calls starts and ends, so it can show waiting, done and failed.
+/// Cosmetic only: it never delays or changes the call.
+enum CursorCallSignal {
+    /// Calls that never involve the desktop cursor.
+    static let quietTools: Set<String> = ["list_apps", "clipboard", "browser", "browser_batch", "teach"]
+    /// Calls that change something; a success shows a done check.
+    static let actionTools: Set<String> = [
+        "click", "type_text", "press_key", "set_value", "select_text", "scroll", "scroll_into_view", "drag",
+        "gesture", "perform_secondary_action", "press_menu", "batch", "handoff", "save_as",
+    ]
+
+    /// Returns whether the end must be signalled too.
+    static func begin(tool: String) -> Bool {
+        guard !quietTools.contains(tool), VisualCursorSupport.isEnabled,
+              VisualCursorSupport.settings.feedbackEnabled else { return false }
+        VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.callStarted() }
+        return true
+    }
+
+    static func end(tool: String, isError: Bool) {
+        let outcome = outcome(tool: tool, isError: isError)
+        VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.callEnded(outcome: outcome) }
+    }
+
+    static func outcome(tool: String, isError: Bool) -> CursorStatus? {
+        if isError { return tool == "get_app_state" || tool == "query" ? nil : .failed }
+        return actionTools.contains(tool) ? .done : nil
+    }
+}
+
 func visualCursorEnabled(environment: [String: String]) -> Bool {
     guard let rawValue = environment["OPEN_COMPUTER_USE_VISUAL_CURSOR"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
         return true
@@ -921,6 +951,9 @@ private final class CursorFrameClock: NSObject {
         if let view, linkedView !== view || link == nil {
             link?.invalidate()
             let link = view.displayLink(target: self, selector: #selector(displayLinkFired(_:)))
+            // Ask for the display's full rate (120 Hz on ProMotion); macOS otherwise may pace an overlay lower.
+            let maximum = Float(view.window?.screen?.maximumFramesPerSecond ?? NSScreen.main?.maximumFramesPerSecond ?? 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maximum), maximum: maximum, preferred: maximum)
             link.add(to: .main, forMode: .common)
             self.link = link
             linkedView = view
@@ -939,9 +972,23 @@ private final class CursorFrameClock: NSObject {
         }
         if !isRunning { lastTick = CACurrentMediaTime() }
         isRunning = true
+        // The app agent runs hidden, which lets App Nap throttle its timers and frame callbacks to a few
+        // per second. Hold a latency-critical activity only while the cursor animates.
+        if activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "Animating the agent cursor"
+            )
+        }
     }
 
+    private var activity: NSObjectProtocol?
+
     func stop() {
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
         isRunning = false
         link?.isPaused = true
         fallback?.invalidate()
@@ -955,13 +1002,19 @@ private final class CursorFrameClock: NSObject {
     }
 
     @objc private func displayLinkFired(_ link: CADisplayLink) {
-        fire()
+        // Sample the motion at the moment this frame reaches the screen, not when the callback happened to
+        // run: callbacks wander by a millisecond or more, presentation times do not, so steps stay even.
+        fire(presentedAt: link.targetTimestamp)
     }
 
-    private func fire() {
+    private var lastPresented: CFTimeInterval = 0
+
+    private func fire(presentedAt target: CFTimeInterval? = nil) {
         guard isRunning else { return }
         lastTick = CACurrentMediaTime()
-        onFrame(lastTick)
+        let time = max(target ?? lastTick, lastPresented)
+        lastPresented = time
+        onFrame(time)
     }
 }
 
@@ -1016,7 +1069,13 @@ final class CursorStage {
     init(client: String, fallbackName: String = "Agent") {
         self.client = client
         self.fallbackName = fallbackName
+        Self.createdCount += 1
+        order = Self.createdCount
     }
+
+    nonisolated(unsafe) private static var createdCount = 0
+    /// Creation order: agents on screen together are numbered by it.
+    let order: Int
 
     private let artwork = CursorArtwork.active
     private let renderBaseHeading = visualCursorRenderBaseHeading()
@@ -1055,6 +1114,11 @@ final class CursorStage {
     private var activeSettings = VisualCursorSettings(environment: [:])
 
     private var feedbackTimer: Timer?
+    /// The status beside the arrow and when it began.
+    private var status: (kind: CursorStatus, start: CFTimeInterval)?
+    /// Tool calls of this agent that have started and not ended.
+    private var callsInFlight = 0
+    private var thinkingTimer: Timer?
     private var fadeTimer: Timer?
     /// Checks the target window between actions, while no frame clock runs.
     private var watchTimer: Timer?
@@ -1062,6 +1126,21 @@ final class CursorStage {
     var hideTimer: Timer?
 
     private lazy var clock = CursorFrameClock { [weak self] time in self?.tick(at: time) }
+
+    /// The cursor's opacity. It lives on the cursor view's layer: changing a window's alpha is a synchronous
+    /// window-server call, which stalls a frame whenever the window server is busy.
+    private var cursorAlpha: CGFloat {
+        get { cursorView?.alphaValue ?? 0 }
+        set { if let cursorView, cursorView.alphaValue != newValue { cursorView.alphaValue = newValue } }
+    }
+
+    /// The arrow's colour. The real-arrow style stays black unless a colour was chosen; the automatic per-agent
+    /// tint then marks only the window glow, as a person's pointer would not change colour.
+    private func glyphTint(for settings: VisualCursorSettings) -> CursorColor? {
+        if let color = settings.color { return color }
+        guard settings.automaticTint, SoftwareCursorGlyphRenderer.rotates(lensEnabled: settings.lensEnabled) else { return nil }
+        return assignedTint
+    }
 
     private struct ActivePulse {
         let point: CGPoint
@@ -1103,6 +1182,8 @@ final class CursorStage {
         case beginFeedback(CursorInteractionFeedback, target: CGPoint?, window: CursorTargetWindow?, anchor: CursorRestingAnchor?, settings: VisualCursorSettings)
         case endFeedback(CursorInteractionFeedback, target: CGPoint?, window: CursorTargetWindow?, anchor: CursorRestingAnchor?, settings: VisualCursorSettings)
         case cancelFeedback(CursorInteractionFeedback)
+        /// A status mark (hover ring, done check, failed cross) that shows once the steps before it played.
+        case status(CursorStatus, settings: VisualCursorSettings)
 
         var isGlide: Bool { if case .glide = self { return true } else { return false } }
     }
@@ -1217,6 +1298,68 @@ final class CursorStage {
         enqueue(.cancelFeedback(feedback))
     }
 
+    /// A tool call of this agent began. If it runs on while the cursor has nothing to play (a read, a wait,
+    /// a check), the cursor shows that it is waiting. Nothing appears when the cursor is not on screen.
+    func callStarted() {
+        callsInFlight += 1
+        armThinking()
+    }
+
+    /// A tool call ended. `outcome` (done or failed) shows after the call's own cursor work has played, and
+    /// only when the cursor is on screen or about to be.
+    func callEnded(outcome: CursorStatus?) {
+        callsInFlight = max(0, callsInFlight - 1)
+        if callsInFlight == 0 {
+            thinkingTimer?.invalidate()
+            thinkingTimer = nil
+            if status?.kind == .thinking { setStatus(nil) }
+        }
+        guard let outcome, VisualCursorSupport.settings.feedbackEnabled, canPresentOverlay,
+              SoftwareCursorOverlay.ownsCursor(), isVisible || isBusy else { return }
+        enqueue(.status(outcome, settings: VisualCursorSupport.settings))
+    }
+
+    /// The cursor rests on a hovered control: a still ring around the tip until the next move.
+    func showHover() {
+        guard applyVisibilityPreference(), canPresentOverlay, SoftwareCursorOverlay.ownsCursor(),
+              VisualCursorSupport.settings.feedbackEnabled else { return }
+        enqueue(.status(.hovering, settings: VisualCursorSupport.settings))
+    }
+
+    var statusForTesting: CursorStatus? { status?.kind }
+
+    private func armThinking() {
+        thinkingTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.3, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                thinkingTimer = nil
+                startThinkingIfIdle()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        thinkingTimer = timer
+    }
+
+    private func startThinkingIfIdle() {
+        guard callsInFlight > 0, activeSettings.feedbackEnabled, isVisible, fadeTimer == nil else { return }
+        // Still moving or marking: look again shortly.
+        guard !isBusy, interactionIndicator == nil else { armThinking(); return }
+        setStatus(.thinking)
+    }
+
+    private func setStatus(_ kind: CursorStatus?, at now: CFTimeInterval = CACurrentMediaTime()) {
+        guard status?.kind != kind || kind?.lifetime != nil else { return }
+        status = kind.map { ($0, now) }
+        cursorView?.needsDisplay = true
+        guard kind != nil else { return }
+        if kind == .thinking { cancelPendingHide() }
+        if glide == nil, let tip = restingTipPosition ?? displayedTipPosition {
+            render(tip: tip, velocity: .zero, at: now)
+        }
+        startClock()
+    }
+
     /// Delivery is authoritative during a drag. Never replay a glide to a position that the
     /// real input passed earlier, or keep an old click animation in front of live progress.
     func presentDeliveredDrag(_ frame: CursorDeliveredDragFrame) {
@@ -1248,7 +1391,7 @@ final class CursorStage {
         adoptAnchor(anchor)
         lastAnchorFrame = anchor?.windowBounds
         guard configureOrdering(relativeTo: frame.target.window) else { return }
-        panel?.alphaValue = 1
+        cursorAlpha = 1
         let point = clampTipPosition(frame.target.point)
         restingTipPosition = point
         interactionIndicator = CursorInteractionIndicator(feedback: .drag)
@@ -1271,6 +1414,13 @@ final class CursorStage {
 
     /// The overlay window, exposed for tests that must observe presentation state.
     var overlayPanelForTesting: NSWindow? { panel }
+    /// Where the arrow's tip is drawn on screen (AppKit), from the moved cursor view inside the still panel.
+    var drawnTipForTesting: CGPoint? {
+        guard let panel, let cursorView else { return nil }
+        return CGPoint(x: panel.frame.minX + cursorView.frame.minX + artwork.geometry.tipAnchor.x,
+                       y: panel.frame.minY + cursorView.frame.minY + artwork.geometry.tipAnchor.y)
+    }
+    var overlayAlphaForTesting: CGFloat { cursorAlpha }
     var activityPanelForTesting: NSWindow? { windowActivity.panelForTesting }
 
     /// Runs the main run loop until queued cursor work has played (tests and the smoke suite).
@@ -1316,6 +1466,10 @@ final class CursorStage {
         releaseTail = nil
         endFade()
         clearFeedback()
+        status = nil
+        cursorView?.status = nil
+        thinkingTimer?.invalidate()
+        thinkingTimer = nil
         cancelPendingHide()
         stopWatch()
         clock.stop()
@@ -1331,7 +1485,7 @@ final class CursorStage {
         observationPhase = "hidden"
         writeObservationSnapshot(tipPosition: nil, rotation: nil)
         panel?.orderOut(nil)
-        panel?.alphaValue = 1
+        cursorAlpha = 1
     }
 
     // MARK: Timeline
@@ -1435,6 +1589,12 @@ final class CursorStage {
             guard interactionIndicator == CursorInteractionIndicator(feedback: feedback) else { return }
             clearFeedback()
             resumeIdle(at: now)
+        case let .status(kind, settings):
+            adopt(settings)
+            guard displayedTipPosition != nil, panel?.isVisible == true, fadeTimer == nil else { return }
+            setStatus(kind, at: now)
+            // A one-shot mark is seen before the cursor fades.
+            scheduleHide(after: max(activeSettings.idleHideDelay, (kind.lifetime ?? 0) + 0.3))
         }
     }
 
@@ -1450,7 +1610,7 @@ final class CursorStage {
         if settings.automaticTint && assignedTint == nil {
             assignedTint = SoftwareCursorOverlay.tintForCursor(client: client)
         }
-        cursorView?.tint = settings.color ?? (settings.automaticTint ? assignedTint : nil)
+        cursorView?.tint = glyphTint(for: settings)
         cursorView?.lensEnabled = settings.lensEnabled
         cursorView?.prefersReducedMotion = settings.reducedMotion
     }
@@ -1476,6 +1636,7 @@ final class CursorStage {
         keepsFeedback: Bool = false
     ) {
         if !keepsFeedback, interactionIndicator != CursorInteractionIndicator(feedback: .drag) { clearFeedback() }
+        clearStatus()
         prepareWindowIfNeeded()
         endFade()
         releaseTail = nil
@@ -1492,7 +1653,7 @@ final class CursorStage {
         let screenFrame = (screen(containing: target) ?? nearestScreen(to: target))?.frame
         let changesWindow = activeTargetWindow?.windowID != window?.windowID
         if changesWindow { panel?.orderOut(nil) }
-        let wasVisible = panel?.isVisible == true && (panel?.alphaValue ?? 0) > 0
+        let wasVisible = panel?.isVisible == true && cursorAlpha > 0
         let approachFrame = wasVisible ? nil : window.flatMap {
             windowApproachFrame(target: target, screenFrame: screenFrame, window: $0)
         }
@@ -1554,7 +1715,7 @@ final class CursorStage {
         if !visible {
             panel?.orderOut(nil)
             pose = CursorPoseDynamics()
-            panel?.alphaValue = duration > 0 ? 0 : 1
+            cursorAlpha = duration > 0 ? 0 : 1
             render(tip: duration > 0 ? start : target, velocity: CGVector(dx: 0, dy: 0), at: now)
         }
         guard configureOrdering(relativeTo: window) else { return }
@@ -1562,7 +1723,7 @@ final class CursorStage {
 
         guard let candidate, duration > 0, distance > 0.5 || hypot(velocity.dx, velocity.dy) > 30 else {
             glide = nil
-            panel?.alphaValue = 1
+            cursorAlpha = 1
             scheduleStandaloneMoveHide()
             render(tip: target, velocity: .zero, at: now)
             return
@@ -1574,7 +1735,7 @@ final class CursorStage {
 
     private func landGlide(_ landed: CursorGlide, at now: CFTimeInterval) {
         glide = nil
-        panel?.alphaValue = 1
+        cursorAlpha = 1
         scheduleStandaloneMoveHide()
         render(tip: landed.end, velocity: .zero, at: now)
     }
@@ -1617,6 +1778,7 @@ final class CursorStage {
         window: CursorTargetWindow?, anchor: CursorRestingAnchor?, now: CFTimeInterval
     ) {
         clearFeedback()
+        clearStatus()
         cancelPendingHide()
         // The pulse plays where the tip lands. If it still has to get there, glide first and put the
         // pulse back at the head of the queue.
@@ -1692,7 +1854,15 @@ final class CursorStage {
 
     private var needsFrames: Bool {
         guard panel?.isVisible == true, displayedTipPosition != nil else { return false }
-        return glide != nil || pulse != nil || releaseTail != nil || !pose.isAtRest
+        return glide != nil || pulse != nil || releaseTail != nil || !pose.isAtRest || statusAnimates
+            || (SoftwareCursorGlyphRenderer.style == .pure && interactionIndicator?.feedback == .typing)
+    }
+
+    /// Waiting turns, and one-shot marks fade; a hover ring only animates while it appears.
+    private var statusAnimates: Bool {
+        guard let status, activeSettings.feedbackEnabled else { return false }
+        return status.kind == .thinking || status.kind.lifetime != nil
+            || CACurrentMediaTime() - status.start < 0.2
     }
 
     private func startClock() {
@@ -1703,6 +1873,8 @@ final class CursorStage {
     }
 
     private func tick(at now: CFTimeInterval) {
+        let tickStart = CACurrentMediaTime()
+        defer { SoftwareCursorOverlay.tickCostObserverForTesting?(CACurrentMediaTime() - tickStart) }
         guard panel?.isVisible == true || glide != nil || pulse != nil || !timeline.isEmpty else {
             clock.stop()
             return
@@ -1721,6 +1893,9 @@ final class CursorStage {
         }
 
         advanceTimeline(at: now)
+        if let current = status, let lifetime = current.kind.lifetime, now - current.start >= lifetime {
+            clearStatus()
+        }
 
         guard fadeTimer == nil else { return }
         guard displayedTipPosition != nil else {
@@ -1729,7 +1904,7 @@ final class CursorStage {
         }
 
         if let glide {
-            panel?.alphaValue = glide.alpha(at: now)
+            cursorAlpha = glide.alpha(at: now)
             render(tip: glide.point(at: now), velocity: glide.velocity(at: now), angle: targetAngle(for: glide, at: now), at: now)
         } else {
             render(tip: restingTipPosition ?? displayedTipPosition!, velocity: CGVector(dx: 0, dy: 0), at: now)
@@ -1775,13 +1950,22 @@ final class CursorStage {
             releaseTail = nil
         }
 
+        if !SoftwareCursorGlyphRenderer.rotates(lensEnabled: activeSettings.lensEnabled) {
+            state = CursorVisualRenderState(
+                tipPosition: state.tipPosition, rotation: 0, cursorBodyOffset: .zero, fogOffset: .zero,
+                fogOpacity: 0, fogScale: 1
+            )
+        }
         let origin = artwork.geometry.origin(forTipPosition: state.tipPosition)
         // Whole-pixel steps on a 1x display and half-pixel on Retina keep the glyph crisp at rest
         // without making a slow glide visibly step.
         let display = screen(containing: state.tipPosition) ?? panel.screen
         let scale = display?.backingScaleFactor ?? 2
         let snapped = CGPoint(x: (origin.x * scale).rounded() / scale, y: (origin.y * scale).rounded() / scale)
-        if panel.frame.origin != snapped { panel.setFrameOrigin(snapped) }
+        // The panel jumps only when the tip changes display; every other frame moves just the view's layer.
+        if let host = display?.frame, panel.frame != host { panel.setFrame(host, display: false) }
+        let local = CGPoint(x: snapped.x - panel.frame.minX, y: snapped.y - panel.frame.minY)
+        if cursorView.frame.origin != local { cursorView.setFrameOrigin(local) }
         let badgeFrame = cursorView.bounds.insetBy(dx: 4, dy: 0)
         let labelViewport = display.map { screen in
             badgeFrame.intersection(screen.frame.insetBy(dx: 2, dy: 2).offsetBy(dx: -snapped.x, dy: -snapped.y))
@@ -1800,7 +1984,14 @@ final class CursorStage {
             || ripple != nil
             || cursorView.indicator != visibleIndicator
             || cursorView.lensEnabled != activeSettings.lensEnabled
-        let labelMoved = cursorView.labelViewport != labelViewport
+        let statusFrame = activeSettings.feedbackEnabled
+            ? status.map { CursorStatusFrame(kind: $0.kind, age: max(0, now - $0.start)) } : nil
+        let agentNumber = SoftwareCursorOverlay.agentNumber(for: self)
+        let statusChanged = statusFrame != nil || cursorView.status != nil || cursorView.agentNumber != agentNumber
+            || (SoftwareCursorGlyphRenderer.style == .pure && visibleIndicator?.feedback == .typing)
+        cursorView.status = statusFrame
+        cursorView.agentNumber = agentNumber
+        let labelMoved = cursorView.labelViewport != labelViewport || statusChanged
         cursorView.rotation = state.rotation
         cursorView.cursorBodyOffset = state.cursorBodyOffset
         cursorView.fogOffset = state.fogOffset
@@ -1819,12 +2010,12 @@ final class CursorStage {
             cursorView.setNeedsDisplay(SoftwareCursorPanelMetrics.glyphRect)
         }
         displayedTipPosition = state.tipPosition
-        if panel.isVisible, panel.alphaValue > 0, display?.frame.contains(state.tipPosition) == true {
+        if panel.isVisible, cursorAlpha > 0, display?.frame.contains(state.tipPosition) == true {
             lastDrawnTip = state.tipPosition
             lastDrawnWindow = activeTargetWindow?.windowID
         }
         tipVelocity = velocity
-        if panel.isVisible, panel.alphaValue > 0 {
+        if panel.isVisible, cursorAlpha > 0 {
             writeObservationSnapshot(tipPosition: state.tipPosition, rotation: state.rotation)
         }
         SoftwareCursorOverlay.frameObserverForTesting?(now, state, press)
@@ -1861,7 +2052,7 @@ final class CursorStage {
             MainActor.assumeIsolated {
                 hideTimer = nil
                 // Work still queued or playing owns the cursor; it schedules its own hide.
-                if isBusy {
+                if isBusy || status?.kind == .thinking {
                     scheduleHide(after: max(0.25, activeSettings.idleHideDelay))
                     return
                 }
@@ -1877,6 +2068,15 @@ final class CursorStage {
         hideTimer = nil
     }
 
+    private func clearStatus() {
+        guard status != nil else { return }
+        status = nil
+        cursorView?.status = nil
+        cursorView?.needsDisplay = true
+        // A call still running gets its waiting mark back once this motion has played.
+        if callsInFlight > 0, thinkingTimer == nil { armThinking() }
+    }
+
     private func clearFeedback() {
         feedbackTimer?.invalidate()
         feedbackTimer = nil
@@ -1890,7 +2090,7 @@ final class CursorStage {
         guard let fadeTimer else { return }
         fadeTimer.invalidate()
         self.fadeTimer = nil
-        panel?.alphaValue = 1
+        cursorAlpha = 1
     }
 
     private func hideOverlay() {
@@ -1903,6 +2103,8 @@ final class CursorStage {
         releaseTail = nil
         cancelPendingHide()
         clearFeedback()
+        status = nil
+        cursorView?.status = nil
         windowActivity.hide()
         stopWatch()
         clock.stop()
@@ -1922,7 +2124,7 @@ final class CursorStage {
                     finishHide(panel)
                     return
                 }
-                panel.alphaValue = 1 - t * t * (3 - 2 * t)
+                cursorAlpha = 1 - t * t * (3 - 2 * t)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -1933,7 +2135,7 @@ final class CursorStage {
         fadeTimer?.invalidate()
         fadeTimer = nil
         panel.orderOut(nil)
-        panel.alphaValue = 1
+        cursorAlpha = 1
         displayedTipPosition = nil
         restingTipPosition = nil
         activeTargetWindow = nil
@@ -2091,8 +2293,12 @@ final class CursorStage {
 
     private func prepareWindowIfNeeded() {
         guard panel == nil else { return }
+        // The panel covers the cursor's display and stays put; the cursor view moves inside it. Moving a
+        // window is a synchronous window-server call that stalled frames by 30 to 240 ms under load (measured
+        // 30 Nov 2026); moving a view is a layer change the render server applies on the next frame.
+        let hostFrame = NSScreen.main?.frame ?? CGRect(origin: .zero, size: artwork.geometry.windowSize)
         let panel = CursorPanel(
-            contentRect: CGRect(origin: .zero, size: artwork.geometry.windowSize),
+            contentRect: hostFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -2104,12 +2310,14 @@ final class CursorStage {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.animationBehavior = .none
+        let host = CursorHostView(frame: CGRect(origin: .zero, size: hostFrame.size))
+        panel.contentView = host
         let view = SoftwareCursorView(frame: CGRect(origin: .zero, size: artwork.geometry.windowSize))
-        panel.contentView = view
+        host.addSubview(view)
         self.panel = panel
         cursorView = view
         updateNameTag()
-        view.tint = activeSettings.color ?? (activeSettings.automaticTint ? assignedTint : nil)
+        view.tint = glyphTint(for: activeSettings)
         view.prefersReducedMotion = activeSettings.reducedMotion
     }
 
@@ -2384,6 +2592,41 @@ enum SoftwareCursorOverlay {
         current.cancelFeedback(feedback)
     }
 
+    /// The real cursor view drawn once with the given state, for the visual contact sheet test.
+    static func snapshotForTesting(
+        name: String?, status: CursorStatusFrame?, ripple: CursorClickRipple? = nil,
+        indicator: CursorInteractionIndicator? = nil, press: CGFloat = 0, agentNumber: Int? = nil, scale: CGFloat = 2
+    ) -> NSBitmapImageRep? {
+        let view = SoftwareCursorView(frame: CGRect(origin: .zero, size: SoftwareCursorPanelMetrics.size))
+        view.agentNumber = agentNumber
+        view.agentName = name
+        view.status = status
+        view.ripple = ripple
+        view.indicator = indicator
+        view.clickProgress = press
+        view.prefersReducedMotion = true
+        view.indicator = indicator
+        let size = view.bounds.size
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
+    /// This agent's number while more than one agent's cursor is on screen, else nil.
+    static func agentNumber(for stage: CursorStage) -> Int? {
+        let visible = stages.values.filter { $0.isVisible || $0 === stage }.sorted { $0.order < $1.order }
+        guard visible.count > 1, let index = visible.firstIndex(where: { $0 === stage }) else { return nil }
+        return index + 1
+    }
+
+    static func callStarted() { current.callStarted() }
+    static func callEnded(outcome: CursorStatus?) { current.callEnded(outcome: outcome) }
+    static func showHover() { current.showHover() }
+    static var statusForTesting: CursorStatus? { current.statusForTesting }
+
     static func presentDeliveredDrag(_ frame: CursorDeliveredDragFrame) {
         current.presentDeliveredDrag(frame)
     }
@@ -2392,9 +2635,15 @@ enum SoftwareCursorOverlay {
 
     /// Called with every frame a cursor draws (time, pose, click press). Tests only: records real overlay motion.
     static var frameObserverForTesting: ((CFTimeInterval, CursorVisualRenderState, CGFloat) -> Void)?
+    /// Main-thread seconds spent in one frame-clock tick, and in one cursor view draw (live motion test).
+    static var tickCostObserverForTesting: ((CFTimeInterval) -> Void)?
+    static var drawCostObserverForTesting: ((CFTimeInterval) -> Void)?
 
     static var hideTimer: Timer? { current.hideTimer }
     static var overlayPanelForTesting: NSWindow? { current.overlayPanelForTesting }
+    /// Where the current agent's arrow tip is drawn (AppKit global points), and the arrow's opacity.
+    static var drawnTipForTesting: CGPoint? { current.drawnTipForTesting }
+    static var overlayAlphaForTesting: CGFloat { current.overlayAlphaForTesting }
     static var activityPanelForTesting: NSWindow? { current.activityPanelForTesting }
     static var currentAgentNameForTesting: String? { current.currentAgentName }
 
@@ -2508,9 +2757,48 @@ func shouldReorderCursorPanel(
     forceReorder || activeTargetWindow != effectiveTargetWindow || panelIsVisible == false
 }
 
+/// Test runs draw real overlay windows. Under XCTest they are kept fully transparent so a test run never
+/// draws cursors over the user's work; `OPEN_COMPUTER_USE_SHOW_TEST_OVERLAYS=1` shows them for debugging.
+enum OverlayTestVisibility {
+    static let hidden: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["OPEN_COMPUTER_USE_SHOW_TEST_OVERLAYS"] != "1" else { return false }
+        return NSClassFromString("XCTestCase") != nil || environment["XCTestConfigurationFilePath"] != nil
+    }()
+}
+
 private final class CursorPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    /// Under XCTest the overlay works as usual but is never seen (see OverlayTestVisibility).
+    private var requestedAlpha: CGFloat = 1
+    override var alphaValue: CGFloat {
+        get { OverlayTestVisibility.hidden ? requestedAlpha : super.alphaValue }
+        set {
+            requestedAlpha = newValue
+            super.alphaValue = OverlayTestVisibility.hidden ? 0 : newValue
+        }
+    }
+    override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
+        super.init(contentRect: contentRect, styleMask: style, backing: backing, defer: flag)
+        if OverlayTestVisibility.hidden { super.alphaValue = 0 }
+    }
+}
+
+/// The panel's transparent content: holds the cursor view, draws nothing and never takes a click.
+private final class CursorHostView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        autoresizingMask = [.width, .height]
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 private final class SoftwareCursorView: NSView {
@@ -2559,6 +2847,8 @@ private final class SoftwareCursorView: NSView {
         typingTimer = timer
     }
     var lensEnabled = false
+    var status: CursorStatusFrame?
+    var agentNumber: Int?
     var labelViewport: CGRect?
     var agentName: String? {
         didSet {
@@ -2590,6 +2880,8 @@ private final class SoftwareCursorView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let drawStart = CACurrentMediaTime()
+        defer { MainActor.assumeIsolated { SoftwareCursorOverlay.drawCostObserverForTesting?(CACurrentMediaTime() - drawStart) } }
         super.draw(dirtyRect)
 
         NSColor.clear.setFill()
@@ -2631,9 +2923,11 @@ private final class SoftwareCursorView: NSView {
             ),
             ripple: ripple,
             indicator: indicator,
-            typingBlend: typingBlend
+            typingBlend: SoftwareCursorGlyphRenderer.style == .pure ? (indicator?.feedback == .typing ? 1 : 0) : typingBlend,
+            status: status,
+            agentNumber: agentNumber
         )
-        drawAgentLabel()
+        drawAgentLabel(context: context)
     }
 
     private static func agentLabel(_ name: String) -> NSAttributedString {
@@ -2646,8 +2940,9 @@ private final class SoftwareCursorView: NSView {
         ])
     }
 
-    private func drawAgentLabel() {
-        guard let label else { return }
+    /// The name tag beside the arrow. PURE's pointer has none: its states and agent number sit on the arrow.
+    private func drawAgentLabel(context: CGContext) {
+        guard SoftwareCursorGlyphRenderer.style != .pure, let label else { return }
         let padding: CGFloat = 7
         let available = labelViewport ?? bounds.insetBy(dx: 4, dy: 0)
         let width = min(labelWidth, available.width)

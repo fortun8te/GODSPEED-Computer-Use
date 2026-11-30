@@ -73,8 +73,8 @@ final class CursorPreferencesTests: XCTestCase {
         }
         XCTAssertFalse(SoftwareCursorOverlay.isBusy)
         let panel = try XCTUnwrap(SoftwareCursorOverlay.overlayPanelForTesting)
-        XCTAssertEqual(panel.frame.minX + SoftwareCursorPanelMetrics.tipAnchor.x, target.x, accuracy: 1)
-        XCTAssertEqual(panel.frame.minY + SoftwareCursorPanelMetrics.tipAnchor.y, target.y, accuracy: 1)
+        XCTAssertEqual(SoftwareCursorOverlay.drawnTipForTesting!.x, target.x, accuracy: 1)
+        XCTAssertEqual(SoftwareCursorOverlay.drawnTipForTesting!.y, target.y, accuracy: 1)
         XCTAssertFalse(panel.canBecomeKey)
         XCTAssertTrue(panel.ignoresMouseEvents)
     }

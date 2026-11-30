@@ -52,7 +52,11 @@ final class CursorWindowActivityTests: XCTestCase {
         XCTAssertFalse(panel.canBecomeKey)
         XCTAssertFalse(panel.canBecomeMain)
         XCTAssertEqual(panel.level, target.level)
-        XCTAssertEqual(panel.frame, frame.insetBy(dx: -40, dy: -40))
+        // macOS may round a half-point origin (an odd-height display puts midY on .5).
+        let expected = frame.insetBy(dx: -40, dy: -40)
+        XCTAssertEqual(panel.frame.minX, expected.minX, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.minY, expected.minY, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.size, expected.size)
         overlay.show(frame: .null, target: window, activity: .working, tint: nil, labelEnabled: true)
         XCTAssertFalse(panel.isVisible)
     }
