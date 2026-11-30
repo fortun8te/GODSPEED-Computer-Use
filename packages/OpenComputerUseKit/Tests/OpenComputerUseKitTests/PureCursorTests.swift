@@ -214,6 +214,30 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(PureCursorLook.numeralBackingAlpha, 0.6)
     }
 
+    /// The lens setting (a glass magnifier from the old dart) must not turn PURE's pointer back into glass or make it lean.
+    func testLensSettingKeepsPUREPointer() throws {
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .pure
+        defer { SoftwareCursorGlyphRenderer.style = saved; SoftwareCursorGlyphRenderer.backdrop = nil }
+        XCTAssertFalse(SoftwareCursorGlyphRenderer.rotates(lensEnabled: true))
+        XCTAssertFalse(SoftwareCursorGlyphRenderer.usesBackdrop(lensEnabled: true), "no screen capture for a lens it never draws")
+        func render(backdrop: Bool) throws -> [UInt8] {
+            let screen = try bitmap(width: 8, height: 8, background: CGColor(srgbRed: 0, green: 0.5, blue: 1, alpha: 1)) { _ in }
+            var copy = screen.pixels
+            let image = CGContext(data: &copy, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+            SoftwareCursorGlyphRenderer.backdrop = backdrop ? (image, CGRect(x: 0, y: 0, width: 126, height: 126)) : nil
+            return try bitmap(width: 126, height: 126) { context in
+                SoftwareCursorGlyphRenderer.draw(
+                    in: CGRect(x: 0, y: 0, width: 126, height: 126), context: context,
+                    state: SoftwareCursorGlyphRenderState(rotation: 0.3, cursorBodyOffset: .zero, fogOffset: .zero,
+                                                          fogOpacity: 0.12, fogScale: 1, clickProgress: 0))
+            }.pixels
+        }
+        XCTAssertEqual(try render(backdrop: true), try render(backdrop: false), "a lens backdrop changes nothing")
+    }
+
     /// No text label, no green or red badges: every state is drawn from these pieces only.
     func testNoLabelsOrBadgesRemain() throws {
         let sheet = try bitmap(width: 126, height: 126) { context in

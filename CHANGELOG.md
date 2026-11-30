@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.15
+
+- PURE's pointer ignores the glass lens setting (`cursor_lens`): with the lens on, the cursor fell back to the leaning glass dart. The lens now applies only to the `glass` and `system` styles, and no screen is captured for it otherwise.
+
 ## 1.1.14
 
 - The cursor is now PURE's menu-bar pointer: PURE's MenuCursor art rebuilt as a vector (traced outline, gradient stops and edge light sampled from the art), about 21 pt, upright, crisp at 2x and 3x, with only a soft shadow behind it. No outline, no name label. `OPEN_COMPUTER_USE_CURSOR_STYLE` brings back `system`, `glass` or `classic`.

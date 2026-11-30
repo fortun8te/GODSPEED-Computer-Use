@@ -246,9 +246,18 @@ enum SoftwareCursorGlyphRenderer {
     /// Styles drawn like a person's pointer: upright, crisp, mono.
     static var isPointerStyle: Bool { style == .pure || style == .system }
 
-    /// Whether the drawn glyph turns and leans with the motion. The pointer styles never do: a real pointer
-    /// stays upright. The lens needs the glass dart.
-    static func rotates(lensEnabled: Bool) -> Bool { !isPointerStyle || lensEnabled }
+    /// Whether the drawn glyph turns and leans with the motion. PURE's pointer never does, lens or not; the system
+    /// arrow leans only to carry the old glass lens.
+    static func rotates(lensEnabled: Bool) -> Bool {
+        switch style {
+        case .pure: false
+        case .system: lensEnabled
+        case .glass, .classic: true
+        }
+    }
+
+    /// Whether the screen under the cursor is captured for the glass lens. PURE's pointer has no lens.
+    static func usesBackdrop(lensEnabled: Bool) -> Bool { lensEnabled && style != .pure }
 
     static func draw(
         in bounds: CGRect,
@@ -263,14 +272,14 @@ enum SoftwareCursorGlyphRenderer {
     ) {
         let drawingState = state.appKitDrawingState
         let beam = typingBlend ?? (indicator?.feedback == .typing ? 1 : 0)
-        if let ripple, ripple.opacity > 0, style != .pure || backdrop != nil {
+        if let ripple, ripple.opacity > 0, style != .pure {
             if isPointerStyle, backdrop == nil {
                 drawPointerRipple(ripple, in: bounds, context: context)
             } else {
                 drawClickRipple(ripple, in: bounds, context: context)
             }
         }
-        if style == .pure, backdrop == nil {
+        if style == .pure {
             drawPure(in: bounds, context: context, press: state.clickProgress, ripple: ripple, indicator: indicator,
                      typing: beam > 0.5, status: status, agentNumber: agentNumber)
             return
