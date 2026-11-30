@@ -324,3 +324,34 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(PureCursorLook.tagRadius, PureCursorLook.tagHeight / 2, accuracy: 0.01, "a capsule")
     }
 }
+
+/// Key presses get their own state: the arrow ducks and a keycap with the key pops in, presses and lets go.
+final class PureCursorKeyTests: XCTestCase {
+    func testKeyLabelsReadLikeAMacKeyboard() {
+        XCTAssertEqual(PureCursorLook.keyLabel("cmd+c"), "⌘C")
+        XCTAssertEqual(PureCursorLook.keyLabel("command+shift+t"), "⇧⌘T")
+        XCTAssertEqual(PureCursorLook.keyLabel("return"), "↩")
+        XCTAssertEqual(PureCursorLook.keyLabel("Enter"), "↩")
+        XCTAssertEqual(PureCursorLook.keyLabel("escape"), "esc")
+        XCTAssertEqual(PureCursorLook.keyLabel("tab"), "⇥")
+        XCTAssertEqual(PureCursorLook.keyLabel("cmd+left"), "⌘←")
+        XCTAssertEqual(PureCursorLook.keyLabel("option+delete"), "⌥⌫")
+        XCTAssertEqual(PureCursorLook.keyLabel("ctrl+space"), "⌃space")
+        XCTAssertEqual(PureCursorLook.keyLabel("f5"), "F5")
+    }
+
+    func testKeycapPopsPressesAndLeaves() {
+        XCTAssertEqual(CursorStatus.pressing.lifetime ?? 0, PureCursorLook.keyDuration, accuracy: 0.001)
+        let start = PureCursorLook.keyMorph(at: 0)
+        XCTAssertEqual(start.capAlpha, 0, accuracy: 0.05)
+        let down = PureCursorLook.keyMorph(at: 0.16)
+        XCTAssertGreaterThan(down.capAlpha, 0.9)
+        XCTAssertLessThan(down.capScale, 1, "pressed down")
+        XCTAssertLessThan(down.arrowScale, 0.8, "the arrow ducks aside")
+        let up = PureCursorLook.keyMorph(at: 0.4)
+        XCTAssertEqual(up.capScale, 1, accuracy: 0.05, "let go")
+        let end = PureCursorLook.keyMorph(at: PureCursorLook.keyDuration)
+        XCTAssertEqual(end.capAlpha, 0, accuracy: 0.05)
+        XCTAssertEqual(end.arrowScale, 1, accuracy: 0.05)
+    }
+}

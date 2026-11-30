@@ -303,6 +303,30 @@ enum PureCursorLook {
         return 3.5 * CGFloat(sin(time * 2 * .pi * 9) * exp(-time * 7))
     }
 
+    // Key presses: the arrow ducks aside and a keycap with the key pops in, presses down, lets go and leaves.
+    static let keyDuration: CFTimeInterval = 0.7
+    static func keyMorph(at time: CFTimeInterval) -> (arrowScale: CGFloat, capAlpha: CGFloat, capScale: CGFloat) {
+        let t = CGFloat(time)
+        let inn = smooth(t / 0.1), out = t < 0.5 ? 0 : smooth((t - 0.5) / 0.2)
+        let press: CGFloat = t < 0.1 ? 0 : (t < 0.2 ? smooth((t - 0.1) / 0.06) : 1 - smooth((t - 0.2) / 0.1))
+        return (1 - 0.35 * inn * (1 - out), inn * (1 - out), (0.85 + 0.15 * inn) * (1 - 0.1 * press))
+    }
+    /// "cmd+shift+t" as a Mac keyboard writes it: "⇧⌘T".
+    static func keyLabel(_ key: String) -> String {
+        let parts = key.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+        let order: [(Set<String>, String)] = [(["ctrl", "control"], "⌃"), (["option", "opt", "alt"], "⌥"),
+                                               (["shift"], "⇧"), (["cmd", "command", "meta", "super"], "⌘")]
+        var mods = "", rest: [String] = []
+        for (names, symbol) in order where parts.contains(where: names.contains) { mods += symbol }
+        for part in parts where !order.contains(where: { $0.0.contains(part) }) { rest.append(part) }
+        let names: [String: String] = ["return": "↩", "enter": "↩", "escape": "esc", "esc": "esc", "tab": "⇥",
+                                       "delete": "⌫", "backspace": "⌫", "forwarddelete": "⌦", "space": "space",
+                                       "left": "←", "right": "→", "up": "↑", "down": "↓", "home": "↖", "end": "↘",
+                                       "pageup": "⇞", "pagedown": "⇟"]
+        let main = rest.map { names[$0] ?? $0.uppercased() }.joined(separator: " ")
+        return mods + main
+    }
+
     /// Hover: the arrow lifts a touch.
     static let hoverScale: CGFloat = 1.06
     static func doneGlow(at time: CFTimeInterval) -> CGFloat {

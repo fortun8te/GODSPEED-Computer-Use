@@ -22,6 +22,7 @@ final class CursorContactSheetTests: XCTestCase {
         guard let out = ProcessInfo.processInfo.environment["CURSOR_SHEET"] else {
             throw XCTSkip("set CURSOR_SHEET to a PNG path to write the contact sheet")
         }
+        SoftwareCursorGlyphRenderer.keyLabel = PureCursorLook.keyLabel("cmd+c")
         let rows: [Row] = [
             ("moving", 0, nil, nil, nil, nil),
             ("hover", 0, nil, nil, CursorStatusFrame(kind: .hovering, age: 1), nil),
@@ -39,6 +40,7 @@ final class CursorContactSheetTests: XCTestCase {
             ("failed", 0, nil, nil, CursorStatusFrame(kind: .failed, age: 0.6), nil),
             ("dragging (lifted)", 0, nil, CursorInteractionIndicator(feedback: .drag), nil, nil),
             ("scrolling", 0, nil, CursorInteractionIndicator(feedback: .scroll(CGVector(dx: 0, dy: 40))), nil, nil),
+            ("key press ⌘C", 0, nil, nil, CursorStatusFrame(kind: .pressing, age: 0.16), nil),
             ("second agent", 0, nil, nil, nil, 2),
         ]
         let scale: CGFloat = 2, cellW: CGFloat = 92, cellH: CGFloat = 52, labelW: CGFloat = 118

@@ -1324,6 +1324,14 @@ final class CursorStage {
         enqueue(.status(outcome, settings: VisualCursorSupport.settings))
     }
 
+    /// A key or shortcut was pressed: the keycap shows beside the arrow where it rests.
+    func showKey(_ key: String) {
+        guard applyVisibilityPreference(), canPresentOverlay, SoftwareCursorOverlay.ownsCursor(),
+              VisualCursorSupport.settings.feedbackEnabled, isVisible else { return }
+        SoftwareCursorGlyphRenderer.keyLabel = PureCursorLook.keyLabel(key)
+        enqueue(.status(.pressing, settings: VisualCursorSupport.settings))
+    }
+
     /// The cursor rests on a hovered control: a still ring around the tip until the next move.
     func showHover() {
         guard applyVisibilityPreference(), canPresentOverlay, SoftwareCursorOverlay.ownsCursor(),
@@ -2646,6 +2654,7 @@ enum SoftwareCursorOverlay {
     static func callStarted() { current.callStarted() }
     static func callEnded(outcome: CursorStatus?) { current.callEnded(outcome: outcome) }
     static func showHover() { current.showHover() }
+    static func showKey(_ key: String) { current.showKey(key) }
     static var statusForTesting: CursorStatus? { current.statusForTesting }
     static var clickRingProgressForTesting: CGFloat? { current.clickRingProgressForTesting }
 
