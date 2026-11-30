@@ -182,14 +182,75 @@ enum PureCursorLook {
     /// PURE's pink: the menu bar's live glow, also the click ring and the typing caret.
     static let glowColor = CursorColor(red: 1, green: 0.45, blue: 0.6)
 
-    // Click: a quick press, and a thin pink ring from the tip.
+    private static func clamp(_ v: CGFloat) -> CGFloat { min(max(v, 0), 1) }
+    private static func easeOut(_ t: CGFloat) -> CGFloat { 1 - (1 - t) * (1 - t) * (1 - t) }
+    private static func smooth(_ t: CGFloat) -> CGFloat { let c = clamp(t); return c * c * (3 - 2 * c) }
+    /// A spring that overshoots a little and settles: 0 at 0, about 1.08 at its peak, 1 at the end.
+    private static func spring(_ t: CGFloat) -> CGFloat {
+        let c = clamp(t)
+        return 1 - exp(-6 * c) * cos(9 * c) * (1 - c)
+    }
+
+    // Click: a quick press, then a wave: three pink rings leave the tip one after another, each fainter and thinner,
+    // with a twinkle of four sparks flying out.
     static func pressScale(press: CGFloat) -> CGFloat { 1 - 0.12 * min(max(press, 0), 1) }
     static let ringWidth: CGFloat = 1.25
     static let ringColor = glowColor
-    static let ringDuration: CFTimeInterval = 0.35
+    static let ringDuration: CFTimeInterval = 0.6
+    /// The first ring alone (other cursor styles use it).
     static func ring(progress: CGFloat) -> (radius: CGFloat, alpha: CGFloat) {
-        let t = min(max(progress, 0), 1)
-        return (3 + 11 * (1 - (1 - t) * (1 - t)), 0.55 * (1 - t))
+        let first = waves(progress: progress)[0]
+        return (first.radius, first.alpha)
+    }
+    static func waves(progress: CGFloat) -> [(radius: CGFloat, alpha: CGFloat, width: CGFloat)] {
+        let t = clamp(progress)
+        return (0..<3).map { i in
+            let delay = CGFloat(i) * 0.14, span: CGFloat = 1 - 0.28
+            let local = clamp((t - delay) / span)
+            let started = t >= delay
+            let fade = (1 - local) * (1 - local)
+            let alpha = started && local < 1 ? 0.55 * (1 - 0.28 * CGFloat(i)) * fade : 0
+            return (3 + (13 + 3 * CGFloat(i)) * easeOut(local), alpha, ringWidth * (1 - 0.22 * CGFloat(i)))
+        }
+    }
+    /// Four sparks at the diagonals, flying out and twinkling away.
+    static func sparks(progress: CGFloat) -> [(offset: CGVector, radius: CGFloat, alpha: CGFloat)] {
+        let t = clamp(progress)
+        let out = 6 + 14 * easeOut(clamp(t / 0.8))
+        let alpha = t < 0.08 ? t / 0.08 : max(0, 1 - (t - 0.08) / 0.72)
+        return [CGFloat.pi / 4, 3 * CGFloat.pi / 4, 5 * CGFloat.pi / 4, 7 * CGFloat.pi / 4].enumerated().map { i, angle in
+            let twinkle = 0.75 + 0.25 * sin(t * 20 + CGFloat(i))
+            return (CGVector(dx: cos(angle) * out, dy: sin(angle) * out), 1.6 * (1 - 0.5 * t), clamp(alpha * twinkle))
+        }
+    }
+
+    // Typing: the arrow morphs into a pink I-beam standing on the tip.
+    static let beamHeight: CGFloat = 14
+    /// How far the morph has gone (0 the arrow, 1 the beam): the arrow shrinks away as the beam grows in.
+    static func typingMorph(blend: CGFloat) -> (arrowScale: CGFloat, arrowAlpha: CGFloat, beamScale: CGFloat, beamAlpha: CGFloat) {
+        let b = smooth(blend)
+        return (1 - 0.45 * b, 1 - b, 0.55 + 0.45 * b, b)
+    }
+    /// The I-beam with its serifs, centred on the tip (y up), `size` points per point.
+    static func beamPath(tip: CGPoint, size: CGFloat, scale: CGFloat = 1) -> CGPath {
+        let h = beamHeight * size * scale, serif = 2.6 * size * scale
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: tip.x, y: tip.y - h / 2)); path.addLine(to: CGPoint(x: tip.x, y: tip.y + h / 2))
+        path.move(to: CGPoint(x: tip.x - serif, y: tip.y + h / 2)); path.addLine(to: CGPoint(x: tip.x + serif, y: tip.y + h / 2))
+        path.move(to: CGPoint(x: tip.x - serif, y: tip.y - h / 2)); path.addLine(to: CGPoint(x: tip.x + serif, y: tip.y - h / 2))
+        return path
+    }
+    /// The beam breathes (0.5 to 1) once a second instead of blinking hard.
+    static func beamBreath(at time: CFTimeInterval) -> CGFloat {
+        0.75 + 0.25 * CGFloat(cos(time / blinkPeriod * 2 * .pi))
+    }
+
+    // Waiting: the arrow draws in and a comet circles it.
+    static let orbitPeriod: CFTimeInterval = 0.9
+    static func thinkingMorph(age: CFTimeInterval) -> (arrowScale: CGFloat, arrowAlpha: CGFloat, orbitAlpha: CGFloat, orbitAngle: CGFloat) {
+        let a = smooth(CGFloat(age / 0.3))
+        let angle = CGFloat(-age / orbitPeriod * 2 * .pi)
+        return (1 - 0.3 * a, 1 - 0.25 * a, a, angle)
     }
 
     // Hover and waiting: the menu bar's live glow (shadow rgb 1, .45, .6, blur 3.5 at 17 pt).
@@ -216,8 +277,28 @@ enum PureCursorLook {
                width: caretWidth * size, height: caretHeight * size)
     }
 
-    // Done: the glow at full for 250 ms, then fading out over 400 ms.
-    static let doneDuration: CFTimeInterval = 0.65
+    // Done: the arrow morphs into a tick that draws itself with a twinkle, holds, then springs back into the arrow.
+    static let doneDuration: CFTimeInterval = 1.0
+    static func doneMorph(at time: CFTimeInterval) -> (arrowScale: CGFloat, arrowAlpha: CGFloat, check: CGFloat, checkAlpha: CGFloat, sparkle: CGFloat) {
+        let t = CGFloat(time)
+        let away = smooth(t / 0.14)                       // the arrow shrinks out
+        let back = t < 0.72 ? 0 : smooth((t - 0.72) / 0.26)  // and springs back at the end
+        let arrowScale = t < 0.72 ? 1 - 0.5 * away : 0.5 + 0.5 * spring(back)
+        let arrowAlpha = t < 0.72 ? 1 - away : back
+        let check = easeOut(clamp((t - 0.06) / 0.3))
+        let checkAlpha = t < 0.06 ? 0 : (t < 0.72 ? smooth((t - 0.06) / 0.08) : 1 - smooth((t - 0.72) / 0.2))
+        let sparkle = t > 0.2 && t < 0.65 ? sin((t - 0.2) / 0.45 * .pi) : 0
+        return (arrowScale, arrowAlpha, check, checkAlpha, sparkle)
+    }
+
+    // Failed: a short, decaying shake (points) as the problem dot appears.
+    static func shake(at time: CFTimeInterval) -> CGFloat {
+        guard time > 0, time < 0.5 else { return 0 }
+        return 3.5 * CGFloat(sin(time * 2 * .pi * 9) * exp(-time * 7))
+    }
+
+    /// Hover: the arrow lifts a touch.
+    static let hoverScale: CGFloat = 1.06
     static func doneGlow(at time: CFTimeInterval) -> CGFloat {
         guard time >= 0, time < doneDuration else { return 0 }
         guard time > 0.25 else { return fullGlowAlpha }
