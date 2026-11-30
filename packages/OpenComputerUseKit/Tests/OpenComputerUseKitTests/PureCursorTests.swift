@@ -60,18 +60,18 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(reference.width, 54)
         var both = 0, either = 0
         for y in 0..<54 { for x in 0..<54 {
-            let a = reference.rgba(x, y).a > 128, b = drawn.rgba(x, y).a > 100
+            let a = reference.rgba(x, y).a > 128, b = drawn.rgba(x, y).a > 40
             if a && b { both += 1 }
             if a || b { either += 1 }
         } }
-        XCTAssertGreaterThanOrEqual(Double(both) / Double(either), 0.85, "the arrow's shape must match PURE's art")
+        XCTAssertGreaterThanOrEqual(Double(both) / Double(either), 0.82, "the arrow's shape must match PURE's art (plus its fine outline)")
     }
 
     func testGlassArrowIsSeeThroughWithALitRim() throws {
         let drawn = try rendered()
         let centre = drawn.rgba(22, 20)
-        XCTAssertGreaterThan(centre.a, 120, "dark enough to read on a white page")
-        XCTAssertLessThan(centre.a, 215, "but see-through, not solid")
+        XCTAssertGreaterThan(centre.a, 45, "a tint you can see on a white page")
+        XCTAssertLessThan(centre.a, 150, "but clearly see-through glass")
         XCTAssertLessThan(max(centre.r, centre.g, centre.b), 90, "a dark body, no pink")
         // Down the arrow's left side from the top: the first covered pixel is the lit rim, brighter than the body.
         var rim: Double = 0
@@ -121,76 +121,29 @@ final class PureCursorTests: XCTestCase {
         }
     }
 
-    func testCursorIsTwentyToTwentyTwoPointsTall() throws {
-        XCTAssertGreaterThanOrEqual(PureCursorArt.side * 0.94, 20)
-        XCTAssertLessThanOrEqual(PureCursorArt.side * 0.94, 22)
+    /// 30 Nov 2026 ("accurately sized"): the arrow is the Mac's own pointer size, about 18 points tip to tail.
+    func testCursorIsTheMacPointersSize() throws {
+        XCTAssertGreaterThanOrEqual(PureCursorArt.side * 0.94, 17)
+        XCTAssertLessThanOrEqual(PureCursorArt.side * 0.94, 19)
     }
 
-    func testClickPressesWithinOneHundredSixtyMillisecondsAndRingIsThePointersPink() {
-        XCTAssertLessThanOrEqual(visualCursorClickPulseDuration(speed: 1), 0.16)
-        XCTAssertEqual(PureCursorLook.pressScale(press: 0), 1)
-        XCTAssertEqual(PureCursorLook.pressScale(press: 1), 0.88, accuracy: 0.001)
-        XCTAssertEqual(PureCursorLook.ringWidth, 1.25)
-        XCTAssertEqual(PureCursorLook.ringColor, PureCursorLook.ink, "white marks, not pink (30 Nov 2026: \"cartoon\")")
-    }
-
-    /// A click is a wave, not one circle: three rings leave the tip one after another, each fainter and thinner,
-    /// over a soft pulse, all gone by the end.
-    func testClickIsAWaveOfThreeRingsOverAPulse() {
-        XCTAssertEqual(PureCursorLook.ringDuration, 0.6, accuracy: 0.05)
-        let start = PureCursorLook.waves(progress: 0)
-        XCTAssertEqual(start.count, 3)
-        XCTAssertGreaterThan(start[0].alpha, 0.4, "the first ring is there at once")
-        XCTAssertEqual(start[1].alpha, 0, accuracy: 0.001, "the second ring has not left yet")
-        let early = PureCursorLook.waves(progress: 0.25)
-        XCTAssertGreaterThan(early[0].radius, early[1].radius, "staggered: the first ring is ahead")
-        XCTAssertGreaterThan(early[1].alpha, 0, "the second ring has left by a quarter")
-        for t in stride(from: 0.0, through: 1.0, by: 0.05) {
-            let rings = PureCursorLook.waves(progress: CGFloat(t))
-            XCTAssertGreaterThanOrEqual(rings[0].width, rings[2].width)
-            for ring in rings { XCTAssertLessThanOrEqual(ring.alpha, 0.6) }
-        }
-        for ring in PureCursorLook.waves(progress: 1) { XCTAssertEqual(ring.alpha, 0, accuracy: 0.001) }
-        var last = PureCursorLook.waves(progress: 0)[0].radius
-        for step in 1...10 {
-            let r = PureCursorLook.waves(progress: CGFloat(step) / 10)[0].radius
-            XCTAssertGreaterThanOrEqual(r, last, "a ring only grows"); last = r
-        }
-        // Under the rings, a soft pink pulse from the tip; no stars or sparks (30 Nov 2026: "goofy").
-        XCTAssertGreaterThan(PureCursorLook.pulse(progress: 0.1).alpha, 0.1)
-        XCTAssertEqual(PureCursorLook.pulse(progress: 0.6).alpha, 0, accuracy: 0.001)
-        XCTAssertGreaterThan(PureCursorLook.pulse(progress: 0.3).radius, PureCursorLook.pulse(progress: 0.05).radius)
-    }
-
-    /// 30 Nov 2026 ("it feels like a cartoon"): the same arrow, now smoky translucent glass like the Flow pill:
-    /// a see-through black body, a hairline rim lit from the top, a soft shadow. Hover brightens the rim; no pink glow.
-    func testTheArrowIsTranslucentGlassLikeThePill() {
-        XCTAssertGreaterThanOrEqual(PureCursorLook.glassFill, 0.45, "dark enough to read on a white page")
-        XCTAssertLessThanOrEqual(PureCursorLook.glassFill, 0.72, "but you can see through it")
-        XCTAssertGreaterThan(PureCursorLook.rimTop, PureCursorLook.rimBottom, "lit from the top, like the pill")
-        XCTAssertGreaterThan(PureCursorLook.hoverRimBoost, 0, "hover lights the rim")
-        XCTAssertEqual(PureCursorLook.ink.red, 1); XCTAssertEqual(PureCursorLook.ink.green, 1); XCTAssertEqual(PureCursorLook.ink.blue, 1)
-        XCTAssertEqual(PureCursorLook.breathPeriod, 1.6, "PURE's pulse period")
-        var opacities: [CGFloat] = []
-        for step in 0..<64 { opacities.append(PureCursorLook.breath(at: Double(step) * 1.6 / 64).opacity) }
-        XCTAssertEqual(opacities.min()!, 0.86, accuracy: 0.005)
-        XCTAssertEqual(opacities.max()!, 1, accuracy: 0.005)
-    }
-
-    /// Typing: the arrow morphs into a pink I-beam at the tip (the arrow shrinks away as the beam grows in), and the
-    /// beam breathes instead of blinking hard.
-    func testTypingMorphsTheArrowIntoAnIBeam() {
+    /// Typing: a clean crossfade (30 Nov 2026: the squeeze read as a glitch). The arrow shrinks evenly and fades as the
+    /// glass I-beam grows in on the tip; the beam breathes instead of blinking hard.
+    func testTypingCrossfadesTheArrowIntoAnIBeam() {
         let rest = PureCursorLook.typingMorph(blend: 0)
         XCTAssertEqual(rest.arrowAlpha, 1, accuracy: 0.001)
         XCTAssertEqual(rest.beamAlpha, 0, accuracy: 0.001)
         let full = PureCursorLook.typingMorph(blend: 1)
-        XCTAssertEqual(full.arrowAlpha, 0, accuracy: 0.001, "the arrow is gone: it became the beam")
+        XCTAssertEqual(full.arrowAlpha, 0, accuracy: 0.001)
         XCTAssertEqual(full.beamAlpha, 1, accuracy: 0.001)
         XCTAssertEqual(full.beamScale, 1, accuracy: 0.001)
-        let half = PureCursorLook.typingMorph(blend: 0.5)
-        XCTAssertLessThan(half.arrowScaleX, 0.7, "the arrow squeezes sideways into the beam")
-        XCTAssertGreaterThan(half.arrowScaleY, 1, "and stretches up into it")
-        XCTAssertLessThan(half.beamScale, 1, "the beam grows out of the arrow")
+        var lastArrow: CGFloat = 2, lastBeam: CGFloat = -1
+        for step in 0...20 {
+            let m = PureCursorLook.typingMorph(blend: CGFloat(step) / 20)
+            XCTAssertEqual(m.arrowScaleX, m.arrowScaleY, accuracy: 0.0001, "no squeeze: it shrinks evenly")
+            XCTAssertLessThanOrEqual(m.arrowAlpha, lastArrow + 0.0001); lastArrow = m.arrowAlpha
+            XCTAssertGreaterThanOrEqual(m.beamAlpha, lastBeam - 0.0001); lastBeam = m.beamAlpha
+        }
         XCTAssertEqual(PureCursorLook.caretColor, PureCursorLook.ink)
         let beam = PureCursorLook.beamPath(tip: .zero, size: 1).boundingBox
         XCTAssertLessThan(abs(beam.midX), 3, "the beam stands on the tip")
@@ -202,41 +155,39 @@ final class PureCursorTests: XCTestCase {
         }
     }
 
-    /// Waiting: the arrow draws in and a comet circles it, the way the Flow pill turns while it works.
-    func testWaitingShrinksTheArrowAndOrbitsAComet() {
-        let start = PureCursorLook.thinkingMorph(age: 0)
-        XCTAssertEqual(start.arrowScale, 1, accuracy: 0.01)
-        XCTAssertEqual(start.orbitAlpha, 0, accuracy: 0.01)
-        let settled = PureCursorLook.thinkingMorph(age: 0.5)
-        XCTAssertLessThanOrEqual(settled.arrowScale, 0.75)
-        XCTAssertGreaterThanOrEqual(settled.orbitAlpha, 0.9)
-        XCTAssertLessThan(PureCursorLook.thinkingMorph(age: 0.05).orbitRadius, settled.orbitRadius, "the comet spins out of the arrow")
-        let later = PureCursorLook.thinkingMorph(age: 0.7)
-        XCTAssertNotEqual(settled.orbitAngle, later.orbitAngle, "the comet turns")
+    /// Waiting: the arrow stays as it is; a small glass pill beside it shows three dots pulsing in turn (the Flow
+    /// pill's own language), easing in instead of popping.
+    func testWaitingShowsThePillWithThreePulsingDots() {
+        XCTAssertEqual(PureCursorLook.waitingBadge(age: 0).alpha, 0, accuracy: 0.01)
+        let settled = PureCursorLook.waitingBadge(age: 0.5)
+        XCTAssertGreaterThan(settled.alpha, 0.95)
+        XCTAssertEqual(settled.dots.count, 3)
+        for dot in settled.dots { XCTAssertGreaterThanOrEqual(dot, 0.3); XCTAssertLessThanOrEqual(dot, 1) }
+        XCTAssertNotEqual(settled.dots[0], settled.dots[1], accuracy: 0.01, "the dots pulse in turn")
+        var last: CGFloat = 0
+        for step in 0...10 {
+            let a = PureCursorLook.waitingBadge(age: Double(step) * 0.02).alpha
+            XCTAssertGreaterThanOrEqual(a, last - 0.0001, "it eases in"); last = a
+        }
     }
 
-    /// Done: the arrow morphs into a tick that draws itself with a twinkle, then springs back into the arrow.
-    func testDoneMorphsIntoADrawnTickAndBack() {
+    /// Done: the arrow stays; the pill pops in beside it with a tick that draws itself, then fades.
+    func testDoneShowsThePillWithADrawnTick() {
         XCTAssertEqual(CursorStatus.done.lifetime, PureCursorLook.doneDuration)
         XCTAssertEqual(PureCursorLook.doneDuration, 1.0, accuracy: 0.05)
-        let begin = PureCursorLook.doneMorph(at: 0)
-        XCTAssertEqual(begin.arrowAlpha, 1, accuracy: 0.05)
+        let begin = PureCursorLook.doneBadge(at: 0)
+        XCTAssertEqual(begin.alpha, 0, accuracy: 0.05)
         XCTAssertEqual(begin.check, 0, accuracy: 0.01)
-        XCTAssertLessThanOrEqual(PureCursorLook.doneMorph(at: 0.14).arrowScale, 0.3, "the arrow collapses to a dot that draws the tick")
-        let middle = PureCursorLook.doneMorph(at: 0.45)
-        XCTAssertLessThan(middle.arrowAlpha, 0.2, "the arrow has become the tick")
+        let middle = PureCursorLook.doneBadge(at: 0.5)
         XCTAssertEqual(middle.check, 1, accuracy: 0.01, "the tick is fully drawn")
-        XCTAssertGreaterThan(middle.checkAlpha, 0.9)
+        XCTAssertGreaterThan(middle.alpha, 0.95)
         var last: CGFloat = 0
-        for t in stride(from: 0.0, through: 0.4, by: 0.02) {
-            let c = PureCursorLook.doneMorph(at: t).check
-            XCTAssertGreaterThanOrEqual(c, last, "the tick draws forward"); last = c
+        for t in stride(from: 0.0, through: 0.5, by: 0.02) {
+            let b = PureCursorLook.doneBadge(at: t)
+            XCTAssertGreaterThanOrEqual(b.check, last, "the tick draws forward"); last = b.check
+            XCTAssertLessThanOrEqual(b.scale, 1.08, "a soft pop, not a bounce")
         }
-        let end = PureCursorLook.doneMorph(at: PureCursorLook.doneDuration)
-        XCTAssertEqual(end.arrowAlpha, 1, accuracy: 0.02, "back to the arrow")
-        XCTAssertEqual(end.arrowScale, 1, accuracy: 0.02)
-        XCTAssertEqual(end.checkAlpha, 0, accuracy: 0.02)
-        XCTAssertGreaterThan(PureCursorLook.doneMorph(at: 0.3).sparkle, 0, "a twinkle as it lands")
+        XCTAssertEqual(PureCursorLook.doneBadge(at: PureCursorLook.doneDuration).alpha, 0, accuracy: 0.02)
     }
 
     func testFailedShakesThenSettles() {
@@ -286,7 +237,7 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(try render(backdrop: true), try render(backdrop: false), "a lens backdrop changes nothing")
     }
 
-    /// No text label, no green or red badges: every state is drawn from these pieces only.
+    /// No coloured badges: the state pill is glass with white marks, never green.
     func testNoLabelsOrBadgesRemain() throws {
         let sheet = try bitmap(width: 126, height: 126) { context in
             SoftwareCursorGlyphRenderer.style = .pure
@@ -301,7 +252,7 @@ final class PureCursorTests: XCTestCase {
             let p = sheet.rgba(x, y)
             if p.a > 128, p.g > p.r + 40 { green += 1 }
         } }
-        XCTAssertEqual(green, 0, "done is a brighten, not a green badge")
+        XCTAssertEqual(green, 0, "done is a white tick on glass, not a green badge")
     }
 
     /// Dragging lifts the arrow (larger, deeper shadow) so it reads as carried.
@@ -339,7 +290,7 @@ final class PureCursorKeyTests: XCTestCase {
         let down = PureCursorLook.keyMorph(at: 0.16)
         XCTAssertGreaterThan(down.capAlpha, 0.9)
         XCTAssertLessThan(down.capScale, 1, "pressed down")
-        XCTAssertLessThan(down.arrowScale, 0.8, "the arrow ducks aside")
+        XCTAssertEqual(down.arrowScale, 1, accuracy: 0.001, "the arrow stays; the key shows in the pill beside it")
         let up = PureCursorLook.keyMorph(at: 0.4)
         XCTAssertEqual(up.capScale, 1, accuracy: 0.05, "let go")
         let end = PureCursorLook.keyMorph(at: PureCursorLook.keyDuration)

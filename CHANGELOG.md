@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.20
+
+- Liquid-glass cursor: PURE's arrow at the Mac pointer's size (about 18 pt), mostly see-through, light on the top, a faint prism inside the edge, a bright rim and a fine dark line so it reads on white.
+- One state pill beside the arrow, made of the same glass: waiting shows three dots pulsing in turn, done a tick drawing itself, a key or a menu command its label. The arrow no longer turns into other shapes; typing is a clean crossfade into a glass I-beam.
+- No hidden actions: secondary actions show a press on the control, menu commands show their path in the pill, select text and scroll-into-view move the cursor to the control.
+- Motion-strip renderer (CURSOR_STRIPS) and a per-frame draw cost test (about 0.8 ms).
+
 ## 1.1.19
 
 - The cursor keeps PURE's arrow shape but is now smoky translucent glass in the Flow pill's look (see-through dark body, top sheen, hairline rim lit from the top, soft shadow) instead of the pink gradient.

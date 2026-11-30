@@ -33,7 +33,10 @@ final class CursorHideTimerTests: XCTestCase {
 
         // Start the hide fade, then reset mid-fade (turn-ended style).
         SoftwareCursorOverlay.scheduleHide(after: 0.01)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        // The fade starts on the next run-loop turns; a loaded machine (other builds) can take longer than 80 ms.
+        let started = Date().addingTimeInterval(1)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        while SoftwareCursorOverlay.overlayAlphaForTesting >= 1.0 && Date() < started
         XCTAssertLessThan(SoftwareCursorOverlay.overlayAlphaForTesting, 1.0, "the fade should have started")
 
         SoftwareCursorOverlay.reset()

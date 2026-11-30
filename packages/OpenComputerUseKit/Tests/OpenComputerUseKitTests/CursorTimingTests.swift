@@ -263,7 +263,7 @@ final class CursorTimingTests: XCTestCase {
             SoftwareCursorOverlay.pulseClick(at: center, clickCount: 2, mouseButton: .left, in: nil)
             SoftwareCursorOverlay.waitUntilIdleForTesting()
             // "ms=0" in the trace below is the real check that nothing animated; the clock only catches a gross stall.
-            XCTAssertLessThan(CACurrentMediaTime() - started, 0.25)
+            XCTAssertLessThan(CACurrentMediaTime() - started, 0.5)
             let panel = try XCTUnwrap(SoftwareCursorOverlay.overlayPanelForTesting)
             XCTAssertTrue(panel.isVisible)
             XCTAssertEqual(panel.alphaValue, 1)

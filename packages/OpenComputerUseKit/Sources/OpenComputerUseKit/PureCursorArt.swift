@@ -7,7 +7,8 @@ import Foundation
 /// soft light along its edges. Units below are the art's 54-pixel square, y down.
 enum PureCursorArt {
     /// The art's square in points. The arrow inside is about 94% of it: 20.7 pt tall.
-    static let side: CGFloat = 22
+    /// 30 Nov 2026: the Mac's own pointer size (about 18 pt tip to tail).
+    static let side: CGFloat = 19
     /// The tip, as a fraction of the square from its top left.
     static let tipFraction = CGPoint(x: 0.05, y: 0.07)
     /// Behind the arrow only this soft shadow (or, for hover and waiting, the pink glow).
@@ -149,54 +150,91 @@ enum PureCursorArt {
         return (last.1, last.2, last.3)
     }
 
-    /// Draws the arrow filling `rect` (the art's square) as smoky glass, in the Flow pill's look (30 Nov 2026: the
-    /// pink gradient read as a cartoon): a see-through black body, a sheen at the top, a hairline rim lit from the
-    /// top, a soft shadow under it. `glowAlpha` > 0 (hover, waiting) brightens the rim; `lift` (dragging) drops the
-    /// shadow further. `pixelsPerPoint` is user-space units per point.
+    /// Draws the arrow filling `rect` (the art's square) as liquid glass (30 Nov 2026): a see-through body, light
+    /// falling on its top, a faint prism fringe along the edge, a bright rim and a fine dark line that keeps it
+    /// readable on white, all over a soft shadow. `glowAlpha` > 0 (hover, waiting) brightens the rim; `lift`
+    /// (dragging) drops the shadow further. `pixelsPerPoint` is user-space units per point.
     static func drawArrow(in rect: CGRect, context: CGContext, pixelsPerPoint: CGFloat, opacity: CGFloat = 1,
                           glowAlpha: CGFloat = 0, shadow: Bool = true, lift: CGFloat = 0) {
-        let base = pixelsPerPoint
         let path = outline(in: rect)
+        let boost = PureCursorLook.hoverRimBoost * min(max(glowAlpha / PureCursorLook.hoverGlowAlpha, 0), 1.2)
+        PureGlass.draw(path, bounds: rect, unit: pixelsPerPoint, opacity: opacity, fill: PureCursorLook.glassFill,
+                       rimBoost: boost, shadow: shadow, lift: lift, context: context)
+    }
+}
+
+/// The glass every part of the cursor is made of: the arrow, the state pill, the keycap, the name tag.
+enum PureGlass {
+    static func draw(_ path: CGPath, bounds: CGRect, unit: CGFloat, opacity: CGFloat, fill: CGFloat, rimBoost: CGFloat = 0,
+                     shadow: Bool = true, lift: CGFloat = 0, context: CGContext) {
         let alpha = min(max(opacity, 0), 1)
         guard alpha > 0.001 else { return }
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
         context.saveGState()
         context.setAlpha(alpha)
         context.beginTransparencyLayer(auxiliaryInfo: nil)
-        // Body and shadow.
+        // Shadow and body.
         context.saveGState()
         if shadow {
-            context.setShadow(offset: CGSize(width: 0, height: -(1.5 + 3 * lift) * base), blur: (4 + 4 * lift) * base,
-                              color: CGColor(gray: 0, alpha: 0.32 + 0.2 * lift))
+            context.setShadow(offset: CGSize(width: 0, height: -(1.5 + 3 * lift) * unit), blur: (5 + 4 * lift) * unit,
+                              color: CGColor(gray: 0, alpha: 0.26 + 0.2 * lift))
         }
         context.addPath(path)
-        context.setFillColor(CGColor(gray: 0.02, alpha: PureCursorLook.glassFill))
+        context.setFillColor(CGColor(gray: 0.04, alpha: fill))
         context.fillPath()
         context.restoreGState()
-        // Sheen: light falling on the top of the glass, gone by the middle.
+        // Inside: light on the top, a little depth at the bottom.
         context.saveGState()
         context.addPath(path)
         context.clip()
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        if let sheen = CGGradient(colorsSpace: space, colors: [CGColor(gray: 1, alpha: PureCursorLook.sheen), CGColor(gray: 1, alpha: 0)] as CFArray,
-                                  locations: [0, 1]) {
-            context.drawLinearGradient(sheen, start: CGPoint(x: rect.midX, y: rect.maxY), end: CGPoint(x: rect.midX, y: rect.midY), options: [])
+        if let light = CGGradient(colorsSpace: space, colors: [CGColor(gray: 1, alpha: PureCursorLook.sheen), CGColor(gray: 1, alpha: 0),
+                                                               CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 0.14)] as CFArray,
+                                  locations: [0, 0.45, 0.6, 1]) {
+            context.drawLinearGradient(light, start: CGPoint(x: bounds.minX, y: bounds.maxY), end: CGPoint(x: bounds.maxX, y: bounds.minY), options: [])
         }
         context.restoreGState()
-        // Rim: a hairline, bright at the top, quieter at the bottom; brighter while hovering or waiting.
-        let boost = PureCursorLook.hoverRimBoost * min(max(glowAlpha / PureCursorLook.hoverGlowAlpha, 0), 1.2)
-        let rim = path.copy(strokingWithWidth: 1.0 * base, lineCap: .round, lineJoin: .round, miterLimit: 2)
+        // A faint prism along the inside of the edge: cool light offset one way, warm the other. Kept inside the glass,
+        // so nothing ghosts around it.
+        let edge = path.copy(strokingWithWidth: 1.1 * unit, lineCap: .round, lineJoin: .round, miterLimit: 2)
+        for (dx, dy, r, g, b) in [(-0.45, 0.35, 0.6, 0.72, 1.0), (0.45, -0.35, 1.0, 0.55, 0.65)] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] {
+            context.saveGState()
+            context.addPath(path)
+            context.clip()
+            context.translateBy(x: dx * unit, y: dy * unit)
+            context.addPath(edge)
+            context.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: PureCursorLook.dispersion))
+            context.fillPath()
+            context.restoreGState()
+        }
+        // A fine dark line just outside, so the glass reads on a white page.
+        context.saveGState()
+        context.addPath(path)
+        context.setStrokeColor(CGColor(gray: 0, alpha: 0.22))
+        context.setLineWidth(1.4 * unit)
+        context.setLineJoin(.round)
+        context.strokePath()
+        context.restoreGState()
+        // The rim: bright where the light falls (top), quieter below.
+        let rim = path.copy(strokingWithWidth: 0.9 * unit, lineCap: .round, lineJoin: .round, miterLimit: 2)
         context.saveGState()
         context.addPath(rim)
         context.clip()
         if let light = CGGradient(colorsSpace: space,
-                                  colors: [CGColor(gray: 1, alpha: min(1, PureCursorLook.rimTop + boost)),
-                                           CGColor(gray: 1, alpha: min(1, PureCursorLook.rimBottom + boost))] as CFArray,
+                                  colors: [CGColor(gray: 1, alpha: min(1, PureCursorLook.rimTop + rimBoost)),
+                                           CGColor(gray: 1, alpha: min(1, PureCursorLook.rimBottom + rimBoost))] as CFArray,
                                   locations: [0, 1]) {
-            context.drawLinearGradient(light, start: CGPoint(x: rect.midX, y: rect.maxY), end: CGPoint(x: rect.midX, y: rect.minY), options: [])
+            context.drawLinearGradient(light, start: CGPoint(x: bounds.midX, y: bounds.maxY), end: CGPoint(x: bounds.midX, y: bounds.minY), options: [])
         }
         context.restoreGState()
         context.endTransparencyLayer()
         context.restoreGState()
+    }
+
+    /// A capsule of the same glass, darker so white marks on it read (the Flow pill's body).
+    static func pill(_ frame: CGRect, unit: CGFloat, opacity: CGFloat, context: CGContext) {
+        let r = frame.height / 2
+        draw(CGPath(roundedRect: frame, cornerWidth: r, cornerHeight: r, transform: nil), bounds: frame, unit: unit,
+             opacity: opacity, fill: PureCursorLook.pillFill, context: context)
     }
 }
 
@@ -206,10 +244,14 @@ enum PureCursorLook {
     static let glowColor = CursorColor(red: 1, green: 0.45, blue: 0.6)
     /// The glass arrow (30 Nov 2026, the Flow pill's look): body opacity, top sheen, rim at its top and bottom, and
     /// how much hover and waiting brighten the rim.
-    static let glassFill: CGFloat = 0.64
-    static let sheen: CGFloat = 0.16
-    static let rimTop: CGFloat = 0.85
-    static let rimBottom: CGFloat = 0.32
+    static let glassFill: CGFloat = 0.30
+    /// The state pill's body: darker than the arrow, so its white marks read.
+    static let pillFill: CGFloat = 0.62
+    /// The prism fringe along the glass edge.
+    static let dispersion: CGFloat = 0.42
+    static let sheen: CGFloat = 0.30
+    static let rimTop: CGFloat = 0.95
+    static let rimBottom: CGFloat = 0.38
     static let hoverRimBoost: CGFloat = 0.15
     /// Every mark (rings, I-beam, tick, comet, chevrons) is drawn in white ink over a faint dark halo, so it reads on
     /// any page, like the pill's white text on glass.
@@ -266,8 +308,10 @@ enum PureCursorLook {
     /// How far the morph has gone (0 the arrow, 1 the beam): the arrow shrinks away as the beam grows in.
     /// The arrow squeezes sideways and stretches up about the tip as it becomes the beam, then hands over to it.
     static func typingMorph(blend: CGFloat) -> (arrowScaleX: CGFloat, arrowScaleY: CGFloat, arrowAlpha: CGFloat, beamScale: CGFloat, beamAlpha: CGFloat) {
-        let b = smooth(blend)
-        return (1 - 0.85 * b, 1 + 0.25 * b, 1 - smooth((b - 0.35) / 0.55), 0.55 + 0.45 * b, smooth((b - 0.25) / 0.6))
+        let b = clamp(blend)
+        let shrink = 1 - 0.4 * smooth(b)
+        // A quick handover: the arrow is gone by 45%, the beam arrives from 35%, so they barely overlap.
+        return (shrink, shrink, 1 - smooth(b / 0.45), 0.72 + 0.28 * smooth(b), smooth((b - 0.3) / 0.7))
     }
     /// The I-beam with its serifs, centred on the tip (y up), `size` points per point.
     static func beamPath(tip: CGPoint, size: CGFloat, scale: CGFloat = 1) -> CGPath {
@@ -286,10 +330,14 @@ enum PureCursorLook {
     // Waiting: the arrow draws in and a comet circles it.
     static let orbitPeriod: CFTimeInterval = 0.9
     /// The comet spins out of the arrow: its circle grows from the arrow's middle while the arrow draws in.
-    static func thinkingMorph(age: CFTimeInterval) -> (arrowScale: CGFloat, arrowAlpha: CGFloat, orbitAlpha: CGFloat, orbitAngle: CGFloat, orbitRadius: CGFloat) {
-        let a = smooth(CGFloat(age / 0.35))
-        let angle = CGFloat(-age / orbitPeriod * 2 * .pi)
-        return (1 - 0.32 * a, 1 - 0.25 * a, a, angle, 3 + 8.5 * easeOut(a))
+    /// Waiting: the state pill eases in beside the arrow and three dots pulse in turn, like Flow's.
+    static func waitingBadge(age: CFTimeInterval) -> (alpha: CGFloat, scale: CGFloat, dots: [CGFloat]) {
+        let inn = smooth(CGFloat(age / 0.25))
+        let dots = (0..<3).map { i -> CGFloat in
+            let phase = CGFloat(age / 1.05) - CGFloat(i) * 0.17
+            return 0.3 + 0.7 * (0.5 + 0.5 * cos(phase * 2 * .pi))
+        }
+        return (inn, 0.86 + 0.14 * inn, dots)
     }
 
     // Hover and waiting: the menu bar's live glow (shadow rgb 1, .45, .6, blur 3.5 at 17 pt).
@@ -318,24 +366,12 @@ enum PureCursorLook {
 
     // Done: the arrow morphs into a tick that draws itself with a twinkle, holds, then springs back into the arrow.
     static let doneDuration: CFTimeInterval = 1.0
-    static func doneMorph(at time: CFTimeInterval) -> (arrowScale: CGFloat, arrowAlpha: CGFloat, check: CGFloat, checkAlpha: CGFloat, sparkle: CGFloat) {
+    /// Done: the state pill pops in softly with a tick drawing itself, holds, then fades.
+    static func doneBadge(at time: CFTimeInterval) -> (alpha: CGFloat, scale: CGFloat, check: CGFloat) {
         let t = CGFloat(time)
-        let away = smooth(t / 0.14)                       // the arrow shrinks out
-        let back = t < 0.72 ? 0 : smooth((t - 0.72) / 0.26)  // and springs back at the end
-        let arrowScale = t < 0.72 ? 1 - 0.8 * away : 0.2 + 0.8 * spring(back)
-        let arrowAlpha = t < 0.72 ? 1 - away : back
-        let check = easeOut(clamp((t - 0.06) / 0.3))
-        let checkAlpha = t < 0.06 ? 0 : (t < 0.72 ? smooth((t - 0.06) / 0.08) : 1 - smooth((t - 0.72) / 0.2))
-        let sparkle = t > 0.2 && t < 0.65 ? sin((t - 0.2) / 0.45 * .pi) : 0
-        return (arrowScale, arrowAlpha, check, checkAlpha, sparkle)
-    }
-
-    /// The done disc pops in with a little spring and shrinks away at the end.
-    static func donePop(at time: CFTimeInterval) -> CGFloat {
-        let t = CGFloat(time)
-        let inn = spring(clamp(t / 0.3))
-        let out = t < 0.72 ? 0 : smooth((t - 0.72) / 0.24)
-        return (0.6 + 0.4 * inn) * (1 - 0.35 * out)
+        let alpha = smooth(t / 0.15) * (1 - smooth((t - 0.75) / 0.25))
+        let scale = 0.88 + 0.12 * min(spring(t / 0.32), 1.05)
+        return (alpha, scale, easeOut(clamp((t - 0.08) / 0.3)))
     }
 
     // Failed: a short, decaying shake (points) as the problem dot appears.
@@ -350,7 +386,7 @@ enum PureCursorLook {
         let t = CGFloat(time)
         let inn = smooth(t / 0.1), out = t < 0.5 ? 0 : smooth((t - 0.5) / 0.2)
         let press: CGFloat = t < 0.1 ? 0 : (t < 0.2 ? smooth((t - 0.1) / 0.06) : 1 - smooth((t - 0.2) / 0.1))
-        return (1 - 0.35 * inn * (1 - out), inn * (1 - out), (0.85 + 0.15 * inn) * (1 - 0.1 * press))
+        return (1, inn * (1 - out), (0.85 + 0.15 * inn) * (1 - 0.1 * press))
     }
     /// "cmd+shift+t" as a Mac keyboard writes it: "⇧⌘T".
     static func keyLabel(_ key: String) -> String {
@@ -369,7 +405,7 @@ enum PureCursorLook {
     }
 
     /// Hover: the arrow lifts a touch.
-    static let hoverScale: CGFloat = 1.06
+    static let hoverScale: CGFloat = 1.08
     static func doneGlow(at time: CFTimeInterval) -> CGFloat {
         guard time >= 0, time < doneDuration else { return 0 }
         guard time > 0.25 else { return fullGlowAlpha }

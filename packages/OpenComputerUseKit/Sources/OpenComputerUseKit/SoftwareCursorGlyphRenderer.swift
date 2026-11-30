@@ -369,10 +369,9 @@ enum SoftwareCursorGlyphRenderer {
             }
         }
 
-        // How the arrow itself looks in this state.
+        // How the arrow itself looks in this state. 30 Nov 2026: the arrow stays the arrow; what the agent is doing
+        // shows in one small glass pill beside it (waiting dots, a tick, the key), like the Flow pill.
         var arrowScale: CGFloat = 1, arrowAlpha: CGFloat = 1, glow: CGFloat = 0
-        var orbit: (alpha: CGFloat, angle: CGFloat, radius: CGFloat)?
-        var check: (progress: CGFloat, alpha: CGFloat, sparkle: CGFloat)?
         if let status {
             let appear = CGFloat(min(1, status.age / 0.18))
             switch status.kind {
@@ -380,19 +379,11 @@ enum SoftwareCursorGlyphRenderer {
                 glow = PureCursorLook.hoverGlowAlpha * appear
                 arrowScale = 1 + (PureCursorLook.hoverScale - 1) * appear
             case .thinking:
-                let m = PureCursorLook.thinkingMorph(age: status.age)
-                arrowScale = m.arrowScale; arrowAlpha = m.arrowAlpha
-                glow = PureCursorLook.breath(at: status.age).glowAlpha * 0.6 * appear
-                orbit = (m.orbitAlpha, m.orbitAngle, m.orbitRadius)
-            case .done:
-                let m = PureCursorLook.doneMorph(at: status.age)
-                arrowScale = m.arrowScale; arrowAlpha = m.arrowAlpha
-                check = (m.check, m.checkAlpha, m.sparkle)
-                glow = PureCursorLook.fullGlowAlpha * m.arrowAlpha * (status.age > 0.7 ? 1 : 0)
+                glow = PureCursorLook.breath(at: status.age).glowAlpha * 0.5 * appear
+            case .done, .pressing:
+                break
             case .failed:
                 tip.x += PureCursorLook.shake(at: status.age) * size
-            case .pressing:
-                arrowScale = PureCursorLook.keyMorph(at: status.age).arrowScale
             }
         }
         let typing = PureCursorLook.typingMorph(blend: beam)
@@ -417,74 +408,6 @@ enum SoftwareCursorGlyphRenderer {
             context.restoreGState()
         }
 
-        // Waiting: a white comet circling the arrow, bright at its head and fading along its tail, on a dark halo.
-        if let orbit, orbit.alpha > 0.01 {
-            let center = CGPoint(x: home.midX, y: home.midY)
-            let radius = orbit.radius * size
-            let segments = 14, sweep = CGFloat.pi * 0.62
-            context.saveGState()
-            context.setLineCap(.round)
-            context.setStrokeColor(CGColor(gray: 0, alpha: PureCursorLook.haloAlpha * orbit.alpha))
-            context.setLineWidth(3.2 * size)
-            context.addArc(center: center, radius: radius, startAngle: orbit.angle, endAngle: orbit.angle + sweep, clockwise: false)
-            context.strokePath()
-            for i in 0..<segments {
-                let f = CGFloat(i) / CGFloat(segments)
-                let a0 = orbit.angle + sweep * f, a1 = orbit.angle + sweep * (f + 1 / CGFloat(segments))
-                context.setStrokeColor(CGColor(gray: 1, alpha: orbit.alpha * (1 - f) * 0.95))
-                context.setLineWidth((1.7 - 0.8 * f) * size)
-                context.addArc(center: center, radius: radius, startAngle: a0, endAngle: a1, clockwise: false)
-                context.strokePath()
-            }
-            let head = CGPoint(x: center.x + cos(orbit.angle) * radius, y: center.y + sin(orbit.angle) * radius)
-            context.setShadow(offset: .zero, blur: 2 * size, color: CGColor(gray: 0, alpha: 0.5 * orbit.alpha))
-            context.setFillColor(CGColor(gray: 1, alpha: orbit.alpha))
-            context.fillEllipse(in: CGRect(x: head.x - 1.5 * size, y: head.y - 1.5 * size, width: 3 * size, height: 3 * size))
-            context.restoreGState()
-        }
-
-        // Done: the arrow turns into a small glass disc (the pill's look) and a white tick draws itself on it.
-        if let check, check.alpha > 0.01 {
-            let c = CGPoint(x: home.midX - 1 * size, y: home.midY + 1 * size)
-            let pop = status.map { PureCursorLook.donePop(at: $0.age) } ?? 1
-            let r = 8.5 * size * pop
-            let disc = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-            context.saveGState()
-            context.setAlpha(check.alpha)
-            context.beginTransparencyLayer(auxiliaryInfo: nil)
-            context.saveGState()
-            context.setShadow(offset: CGSize(width: 0, height: -1.5 * size), blur: 4 * size, color: CGColor(gray: 0, alpha: 0.32))
-            context.setFillColor(CGColor(gray: 0.02, alpha: PureCursorLook.glassFill + 0.12))
-            context.fillEllipse(in: disc)
-            context.restoreGState()
-            context.setStrokeColor(CGColor(gray: 1, alpha: 0.55))
-            context.setLineWidth(0.9 * size)
-            context.strokeEllipse(in: disc.insetBy(dx: 0.45 * size, dy: 0.45 * size))
-            let k = 0.95 * size * pop
-            let p0 = CGPoint(x: c.x - 3.6 * k, y: c.y + 0.1 * k)
-            let p1 = CGPoint(x: c.x - 1.1 * k, y: c.y - 2.5 * k)
-            let p2 = CGPoint(x: c.x + 3.9 * k, y: c.y + 2.9 * k)
-            let l1 = hypot(p1.x - p0.x, p1.y - p0.y), l2 = hypot(p2.x - p1.x, p2.y - p1.y)
-            let drawn = check.progress * (l1 + l2)
-            let path = CGMutablePath()
-            path.move(to: p0)
-            if drawn <= l1 {
-                let f = drawn / l1
-                path.addLine(to: CGPoint(x: p0.x + (p1.x - p0.x) * f, y: p0.y + (p1.y - p0.y) * f))
-            } else {
-                let f = (drawn - l1) / l2
-                path.addLine(to: p1)
-                path.addLine(to: CGPoint(x: p1.x + (p2.x - p1.x) * f, y: p1.y + (p2.y - p1.y) * f))
-            }
-            context.setLineCap(.round); context.setLineJoin(.round)
-            context.setStrokeColor(CGColor(gray: 1, alpha: 1))
-            context.setLineWidth(1.9 * size)
-            context.addPath(path)
-            context.strokePath()
-            context.endTransparencyLayer()
-            context.restoreGState()
-        }
-
         // Typing: the I-beam the arrow became, breathing on the tip.
         if typing.beamAlpha > 0.01 {
             let alpha = typing.beamAlpha * (beam >= 0.99 ? PureCursorLook.beamBreath(at: caretClock()) : 1)
@@ -492,10 +415,7 @@ enum SoftwareCursorGlyphRenderer {
                       size: size, context: context)
         }
 
-        if let status, status.kind == .pressing, let label = keyLabel {
-            let m = PureCursorLook.keyMorph(at: status.age)
-            if m.capAlpha > 0.01 { drawKeycap(label, beside: home, size: size, alpha: m.capAlpha, scale: m.capScale, context: context) }
-        }
+        if let status { drawStatePill(status, beside: home, size: size, context: context) }
         if let indicator, indicator.feedback != .typing {
             drawPureIndicator(indicator, tip: tip, size: size, context: context)
         }
@@ -517,34 +437,78 @@ enum SoftwareCursorGlyphRenderer {
     /// The key being pressed, for the `pressing` state (one cursor per process, set by the overlay).
     nonisolated(unsafe) static var keyLabel: String?
 
-    /// A small black keycap in Flow's look beside the arrow's lower right, with the key on it.
-    private static func drawKeycap(_ label: String, beside art: CGRect, size: CGFloat, alpha: CGFloat, scale: CGFloat, context: CGContext) {
-        let text = NSAttributedString(string: label, attributes: [
-            .font: NSFont.systemFont(ofSize: 11 * size, weight: .semibold),
-            .foregroundColor: NSColor.white.withAlphaComponent(alpha),
-        ])
-        let textSize = text.size()
-        let h = 19 * size, w = max(h, textSize.width + 12 * size)
-        let center = CGPoint(x: art.maxX + w / 2 - 2 * size, y: art.minY + art.height * 0.32)
-        let frame = CGRect(x: center.x - w * scale / 2, y: center.y - h * scale / 2, width: w * scale, height: h * scale)
-        let r = 5.5 * size * scale
+    /// The state pill: one small glass capsule beside the arrow, in the Flow pill's look. Waiting: three dots pulsing
+    /// in turn. Done: a tick drawing itself. A key: the key, pressed down and let go.
+    private static func drawStatePill(_ status: CursorStatusFrame, beside art: CGRect, size: CGFloat, context: CGContext) {
+        var alpha: CGFloat = 0, scale: CGFloat = 1, width: CGFloat = 26 * size
+        var draw: ((CGRect) -> Void)?
+        let h = 16 * size
+        switch status.kind {
+        case .thinking:
+            let m = PureCursorLook.waitingBadge(age: status.age)
+            alpha = m.alpha; scale = m.scale
+            draw = { frame in
+                for (i, dot) in m.dots.enumerated() {
+                    let r = 1.55 * size * (0.85 + 0.15 * dot)
+                    let c = CGPoint(x: frame.midX + CGFloat(i - 1) * 5 * size, y: frame.midY)
+                    context.setFillColor(CGColor(gray: 1, alpha: dot))
+                    context.fillEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+                }
+            }
+        case .done:
+            let m = PureCursorLook.doneBadge(at: status.age)
+            alpha = m.alpha; scale = m.scale; width = 22 * size
+            draw = { frame in
+                let c = CGPoint(x: frame.midX, y: frame.midY), k = 0.8 * size
+                let p0 = CGPoint(x: c.x - 3.8 * k, y: c.y + 0.2 * k), p1 = CGPoint(x: c.x - 1.1 * k, y: c.y - 2.6 * k)
+                let p2 = CGPoint(x: c.x + 4.1 * k, y: c.y + 3.0 * k)
+                let l1 = hypot(p1.x - p0.x, p1.y - p0.y), l2 = hypot(p2.x - p1.x, p2.y - p1.y)
+                let drawn = m.check * (l1 + l2)
+                let path = CGMutablePath()
+                path.move(to: p0)
+                if drawn <= l1 {
+                    let f = drawn / l1
+                    path.addLine(to: CGPoint(x: p0.x + (p1.x - p0.x) * f, y: p0.y + (p1.y - p0.y) * f))
+                } else {
+                    let f = (drawn - l1) / l2
+                    path.addLine(to: p1)
+                    path.addLine(to: CGPoint(x: p1.x + (p2.x - p1.x) * f, y: p1.y + (p2.y - p1.y) * f))
+                }
+                context.setLineCap(.round); context.setLineJoin(.round)
+                context.setStrokeColor(CGColor(gray: 1, alpha: 1))
+                context.setLineWidth(1.7 * size)
+                context.addPath(path)
+                context.strokePath()
+            }
+        case .pressing:
+            guard let label = keyLabel else { return }
+            let m = PureCursorLook.keyMorph(at: status.age)
+            alpha = m.capAlpha; scale = m.capScale
+            let text = NSAttributedString(string: label, attributes: [
+                .font: NSFont.systemFont(ofSize: 10.5 * size, weight: .semibold), .foregroundColor: NSColor.white])
+            let textSize = text.size()
+            width = max(h + 4 * size, textSize.width + 12 * size)
+            draw = { frame in
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                text.draw(at: CGPoint(x: frame.midX - textSize.width / 2, y: frame.midY - textSize.height / 2))
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        default:
+            return
+        }
+        guard alpha > 0.01, let draw else { return }
+        // Beside the arrow's right, level with its middle; it grows from the arrow's side.
+        // Level with the arrow's right-hand point (41% down the art), clear of it.
+        let anchor = CGPoint(x: art.maxX + 2.5 * size, y: art.maxY - art.height * 0.41)
+        let frame = CGRect(x: anchor.x, y: anchor.y - h * scale / 2, width: width * scale, height: h * scale)
+        PureGlass.pill(frame, unit: size, opacity: alpha, context: context)
         context.saveGState()
-        context.setShadow(offset: CGSize(width: 0, height: -2 * size), blur: 5 * size, color: CGColor(gray: 0, alpha: 0.35 * alpha))
-        context.setFillColor(CGColor(gray: 0.04, alpha: 0.94 * alpha))
-        context.addPath(CGPath(roundedRect: frame, cornerWidth: r, cornerHeight: r, transform: nil))
-        context.fillPath()
-        context.restoreGState()
-        context.saveGState()
-        context.setStrokeColor(CGColor(gray: 1, alpha: 0.3 * alpha))
-        context.setLineWidth(0.75 * size)
-        context.addPath(CGPath(roundedRect: frame.insetBy(dx: 0.4 * size, dy: 0.4 * size), cornerWidth: r, cornerHeight: r, transform: nil))
-        context.strokePath()
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        context.setAlpha(alpha)
         context.translateBy(x: frame.midX, y: frame.midY)
         context.scaleBy(x: scale, y: scale)
-        text.draw(at: CGPoint(x: -textSize.width / 2, y: -textSize.height / 2))
-        NSGraphicsContext.restoreGraphicsState()
+        context.translateBy(x: -frame.midX, y: -frame.midY)
+        draw(CGRect(x: frame.midX - width / 2, y: frame.midY - h / 2, width: width, height: h))
         context.restoreGState()
     }
 
@@ -553,7 +517,7 @@ enum SoftwareCursorGlyphRenderer {
         let path = CGMutablePath()
         switch indicator.feedback {
         case .drag:
-            path.addEllipse(in: CGRect(x: tip.x - 6 * size, y: tip.y - 6 * size, width: 12 * size, height: 12 * size))
+            return  // the lifted arrow and its deeper shadow say it
         case .scroll:
             guard let direction = indicator.feedback.scrollDirection else { return }
             let center = CGPoint(x: tip.x - 9 * size, y: tip.y - 6 * size)
@@ -598,9 +562,8 @@ enum SoftwareCursorGlyphRenderer {
         let box = CGRect(x: art.minX + art.width * 0.62, y: art.minY + art.height * 0.06,
                          width: max(textSize.width + 4 * size, 10 * size), height: 10.5 * size)
         context.saveGState()
-        context.setFillColor(CGColor(gray: 0, alpha: PureCursorLook.numeralBackingAlpha))
-        context.addPath(CGPath(roundedRect: box, cornerWidth: 3 * size, cornerHeight: 3 * size, transform: nil))
-        context.fillPath()
+        // The same glass as the state pill.
+        PureGlass.pill(box, unit: size, opacity: 1, context: context)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         text.draw(at: CGPoint(x: box.midX - textSize.width / 2, y: box.midY - textSize.height / 2))
