@@ -2915,7 +2915,7 @@ private final class SoftwareCursorView: NSView {
         // The lens: a recent picture of the screen under this window, refreshed while the cursor is shown.
         SoftwareCursorGlyphRenderer.backdrop = nil
         let glyphRect = SoftwareCursorPanelMetrics.glyphRect
-        if let window, window.isVisible, lensEnabled {
+        if let window, window.isVisible, SoftwareCursorGlyphRenderer.usesBackdrop(lensEnabled: lensEnabled) {
             // Only the glyph part of the window is captured; the side room for the name tag never is.
             let frame = window.convertToScreen(convert(glyphRect, to: nil))
             SoftwareCursorGlyphRenderer.backdrop = CursorBackdrop.shared.current(for: frame).map {
