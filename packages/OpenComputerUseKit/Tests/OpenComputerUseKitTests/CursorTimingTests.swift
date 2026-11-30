@@ -159,6 +159,23 @@ final class CursorTimingTests: XCTestCase {
         try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init).filter { $0.contains(" move ") }
     }
 
+    /// 30 Nov 2026 ("it fades if not moving"): parked, the cursor rests at a low opacity; any motion brings it back.
+    func testParkedCursorRestsDimAndWakesOnTheNextMove() throws {
+        try withTrace { _, center in
+            SoftwareCursorOverlay.moveCursor(to: center, in: nil)
+            SoftwareCursorOverlay.waitUntilIdleForTesting()
+            XCTAssertEqual(SoftwareCursorOverlay.overlayAlphaForTesting, 1, accuracy: 0.01)
+            let deadline = Date().addingTimeInterval(PureCursorLook.restDelay + 1.5)
+            while SoftwareCursorOverlay.overlayAlphaForTesting > PureCursorLook.restAlpha + 0.05, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            XCTAssertEqual(SoftwareCursorOverlay.overlayAlphaForTesting, PureCursorLook.restAlpha, accuracy: 0.06, "parked cursor should rest dim")
+            SoftwareCursorOverlay.moveCursor(to: CGPoint(x: center.x + 40, y: center.y), in: nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertEqual(SoftwareCursorOverlay.overlayAlphaForTesting, 1, accuracy: 0.01, "moving wakes it")
+        }
+    }
+
     func testSecondMoveContinuesFromWhereTheFirstEndedEvenAcrossASessionEnd() throws {
         try withTrace { file, center in
             let first = CGPoint(x: center.x - 120, y: center.y)

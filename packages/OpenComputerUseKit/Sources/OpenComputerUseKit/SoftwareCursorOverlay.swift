@@ -1125,6 +1125,8 @@ final class CursorStage {
     private var callsInFlight = 0
     private var thinkingTimer: Timer?
     private var fadeTimer: Timer?
+    /// Parked and still: after a moment the cursor rests at a low opacity (30 Nov 2026), until it moves again.
+    private var restTimer: Timer?
     /// Checks the target window between actions, while no frame clock runs.
     private var watchTimer: Timer?
     /// Internal (not private) so CursorHideTimerTests can assert scheduling order.
@@ -1367,6 +1369,7 @@ final class CursorStage {
         status = kind.map { ($0, now) }
         cursorView?.needsDisplay = true
         guard kind != nil else { return }
+        wakeFromRest()
         if kind == .thinking { cancelPendingHide() }
         if glide == nil, let tip = restingTipPosition ?? displayedTipPosition {
             render(tip: tip, velocity: .zero, at: now)
@@ -1654,6 +1657,7 @@ final class CursorStage {
         clearStatus()
         prepareWindowIfNeeded()
         endFade()
+        wakeFromRest()
         releaseTail = nil
         cancelPendingHide()
         // A move alone must still own a disappearance: if the pipeline throws before any settle or
@@ -1759,6 +1763,7 @@ final class CursorStage {
         guard timeline.isEmpty, interactionIndicator == nil else { return }
         observationPhase = "idle"
         scheduleHide(after: activeSettings.idleHideDelay)
+        scheduleRest()
     }
 
     /// Puts the cursor on `targetPoint` for a step that does not travel itself (a pulse, a mark, a
@@ -2067,10 +2072,39 @@ final class CursorStage {
         guard glide == nil else { return }
         observationPhase = "idle"
         scheduleHide(after: activeSettings.idleHideDelay)
+        scheduleRest()
         if let tip = restingTipPosition ?? displayedTipPosition {
             render(tip: tip, velocity: .zero, at: now)
         }
         if needsFrames { startClock() } else { startWatch() }
+    }
+
+    /// Rests the parked cursor: it dims softly once nothing has moved for `PureCursorLook.restDelay`. A state with its
+    /// own motion (waiting, a key, a click mark) keeps it awake; the next glide or state brings it straight back.
+    private func scheduleRest() {
+        restTimer?.invalidate()
+        let timer = Timer(timeInterval: PureCursorLook.restDelay, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                restTimer = nil
+                guard glide == nil, status == nil, interactionIndicator == nil, fadeTimer == nil,
+                      panel?.isVisible == true, cursorAlpha > PureCursorLook.restAlpha + 0.01 else { return }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.45
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    cursorView?.animator().alphaValue = PureCursorLook.restAlpha
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        restTimer = timer
+    }
+
+    /// Back to full strength at once (a glide, a click, a state).
+    private func wakeFromRest() {
+        restTimer?.invalidate()
+        restTimer = nil
+        if fadeTimer == nil, panel?.isVisible == true, cursorAlpha < 1 { cursorAlpha = 1 }
     }
 
     func scheduleHide(after delay: TimeInterval) {

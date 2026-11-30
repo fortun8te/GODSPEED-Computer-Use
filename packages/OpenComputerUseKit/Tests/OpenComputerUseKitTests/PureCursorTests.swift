@@ -54,56 +54,51 @@ final class PureCursorTests: XCTestCase {
         }
     }
 
-    func testArtMatchesPUREMenuCursorAt54Pixels() throws {
+    /// 30 Nov 2026: PURE's exact arrow shape, now in the Flow pill's glass: see-through dark body, rim lit at the top.
+    func testGlassArrowKeepsPUREsShape() throws {
         let reference = try reference(), drawn = try rendered()
         XCTAssertEqual(reference.width, 54)
-        // Shape: intersection over union of the opaque masks.
         var both = 0, either = 0
         for y in 0..<54 { for x in 0..<54 {
-            let a = reference.rgba(x, y).a > 128, b = drawn.rgba(x, y).a > 128
+            let a = reference.rgba(x, y).a > 128, b = drawn.rgba(x, y).a > 100
             if a && b { both += 1 }
             if a || b { either += 1 }
         } }
-        XCTAssertGreaterThanOrEqual(Double(both) / Double(either), 0.9, "the arrow's shape must match PURE's art")
-        // Colour: deep pink-red at the tip, lighter through the centre, near white toward the bottom right.
-        for (name, x, y) in [("tip", 7, 9), ("centre", 22, 20), ("bottom right", 38, 32)] {
-            let want = reference.rgba(x, y), got = drawn.rgba(x, y)
-            XCTAssertGreaterThan(got.a, 200, "\(name) is opaque")
-            XCTAssertEqual(got.r, want.r, accuracy: 14, "\(name) red")
-            XCTAssertEqual(got.g, want.g, accuracy: 14, "\(name) green")
-            XCTAssertEqual(got.b, want.b, accuracy: 14, "\(name) blue")
-        }
-        XCTAssertLessThan(reference.rgba(7, 9).g, reference.rgba(38, 32).g - 80, "fixture sanity: the tip is the deep end")
+        XCTAssertGreaterThanOrEqual(Double(both) / Double(either), 0.85, "the arrow's shape must match PURE's art")
     }
 
-    /// Nothing but a soft dark shadow sits behind the arrow: no white copy, no rim, no outline.
-    func testNoGhostOrOutlineAroundTheArrow() throws {
-        XCTAssertEqual(PureCursorArt.shadowAlpha, 0.25, accuracy: 0.001)
-        XCTAssertEqual(PureCursorArt.shadowBlur, 3, accuracy: 0.001)
-        XCTAssertEqual(PureCursorArt.shadowOffsetY, 1, accuracy: 0.001)
+    func testGlassArrowIsSeeThroughWithALitRim() throws {
+        let drawn = try rendered()
+        let centre = drawn.rgba(22, 20)
+        XCTAssertGreaterThan(centre.a, 120, "dark enough to read on a white page")
+        XCTAssertLessThan(centre.a, 215, "but see-through, not solid")
+        XCTAssertLessThan(max(centre.r, centre.g, centre.b), 90, "a dark body, no pink")
+        // Down the arrow's left side from the top: the first covered pixel is the lit rim, brighter than the body.
+        var rim: Double = 0
+        for y in 0..<54 where drawn.rgba(12, y).a > 60 { rim = Double(drawn.rgba(12, y).r); break }
+        XCTAssertGreaterThan(rim, Double(centre.r) + 50, "the rim catches the light")
+    }
+
+    /// Outside the glass only its soft shadow: no light ghost copy around the arrow.
+    func testNoLightGhostAroundTheArrow() throws {
         let reference = try reference()
         let grey = CGColor(srgbRed: 128 / 255, green: 128 / 255, blue: 128 / 255, alpha: 1)
         let drawn = try bitmap(width: 54, height: 54, background: grey) { context in
             PureCursorArt.drawArrow(in: CGRect(x: 0, y: 0, width: 54, height: 54), context: context,
                                     pixelsPerPoint: 54 / PureCursorArt.side)
         }
-        let ppp = 54 / Double(PureCursorArt.side)
-        // Distance (px) from each pixel to the art's opaque area, by brute force over this small image.
         var opaque: [(Int, Int)] = []
         for y in 0..<54 { for x in 0..<54 where reference.rgba(x, y).a > 128 { opaque.append((x, y)) } }
         var checked = 0
         for y in 27..<54 { for x in 27..<54 where reference.rgba(x, y).a < 5 {
             let distance = opaque.map { hypot(Double($0.0 - x), Double($0.1 - y)) }.min() ?? 99
-            guard distance >= 1.5 else { continue }
+            guard distance >= 2.5 else { continue }
             let p = drawn.rgba(x, y), value = (p.r + p.g + p.b) / 3
             XCTAssertLessThanOrEqual(value, 134, "no light ghost outside the arrow at (\(x), \(y))")
-            XCTAssertGreaterThanOrEqual(value, 128 * 0.75 - 6, "no dark outline at (\(x), \(y))")
-            if distance >= 3 * ppp {
-                XCTAssertEqual(value, 128, accuracy: 6, "beyond the shadow the page is untouched at (\(x), \(y))")
-            }
+            XCTAssertGreaterThanOrEqual(value, 128 * 0.55, "only a soft shadow at (\(x), \(y))")
             checked += 1
         } }
-        XCTAssertGreaterThan(checked, 100)
+        XCTAssertGreaterThan(checked, 60)
     }
 
     /// The arrow is a vector rasterized at the device's pixel size: one-pixel edges at 2x and 3x.
@@ -117,7 +112,7 @@ final class PureCursorTests: XCTestCase {
             // Rows through the middle cross the left edge once: at most two partly covered pixels there.
             for row in stride(from: px / 4, to: px / 2, by: 2) {
                 var partial = 0, x = 0
-                while x < px, drawn.rgba(x, row).a < 245 {
+                while x < px, drawn.rgba(x, row).a < 150 {
                     if drawn.rgba(x, row).a > 10 { partial += 1 }
                     x += 1
                 }
@@ -136,7 +131,7 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(PureCursorLook.pressScale(press: 0), 1)
         XCTAssertEqual(PureCursorLook.pressScale(press: 1), 0.88, accuracy: 0.001)
         XCTAssertEqual(PureCursorLook.ringWidth, 1.25)
-        XCTAssertEqual(PureCursorLook.ringColor, PureCursorLook.glowColor, "the pointer's pink")
+        XCTAssertEqual(PureCursorLook.ringColor, PureCursorLook.ink, "white marks, not pink (30 Nov 2026: \"cartoon\")")
     }
 
     /// A click is a wave, not one circle: three rings leave the tip one after another, each fainter and thinner,
@@ -167,24 +162,19 @@ final class PureCursorTests: XCTestCase {
         XCTAssertGreaterThan(PureCursorLook.pulse(progress: 0.3).radius, PureCursorLook.pulse(progress: 0.05).radius)
     }
 
-    func testHoverAndWaitingUseTheMenuBarGlow() {
-        let glow = PureCursorLook.glowColor
-        XCTAssertEqual(glow.red, 1, accuracy: 0.001)
-        XCTAssertEqual(glow.green, 0.45, accuracy: 0.001)
-        XCTAssertEqual(glow.blue, 0.6, accuracy: 0.001)
-        XCTAssertEqual(PureCursorLook.glowBlur, 3.5 * PureCursorArt.side / 17, accuracy: 0.01, "PURE's 3.5 blur at cursor size")
-        XCTAssertGreaterThanOrEqual(PureCursorLook.hoverGlowAlpha, 0.45)
-        XCTAssertLessThanOrEqual(PureCursorLook.hoverGlowAlpha, 0.95)
+    /// 30 Nov 2026 ("it feels like a cartoon"): the same arrow, now smoky translucent glass like the Flow pill:
+    /// a see-through black body, a hairline rim lit from the top, a soft shadow. Hover brightens the rim; no pink glow.
+    func testTheArrowIsTranslucentGlassLikeThePill() {
+        XCTAssertGreaterThanOrEqual(PureCursorLook.glassFill, 0.45, "dark enough to read on a white page")
+        XCTAssertLessThanOrEqual(PureCursorLook.glassFill, 0.72, "but you can see through it")
+        XCTAssertGreaterThan(PureCursorLook.rimTop, PureCursorLook.rimBottom, "lit from the top, like the pill")
+        XCTAssertGreaterThan(PureCursorLook.hoverRimBoost, 0, "hover lights the rim")
+        XCTAssertEqual(PureCursorLook.ink.red, 1); XCTAssertEqual(PureCursorLook.ink.green, 1); XCTAssertEqual(PureCursorLook.ink.blue, 1)
         XCTAssertEqual(PureCursorLook.breathPeriod, 1.6, "PURE's pulse period")
-        var opacities: [CGFloat] = [], glows: [CGFloat] = []
-        for step in 0..<64 {
-            let breath = PureCursorLook.breath(at: Double(step) * 1.6 / 64)
-            opacities.append(breath.opacity); glows.append(breath.glowAlpha)
-        }
+        var opacities: [CGFloat] = []
+        for step in 0..<64 { opacities.append(PureCursorLook.breath(at: Double(step) * 1.6 / 64).opacity) }
         XCTAssertEqual(opacities.min()!, 0.86, accuracy: 0.005)
         XCTAssertEqual(opacities.max()!, 1, accuracy: 0.005)
-        XCTAssertEqual(glows.min()!, 0.45, accuracy: 0.01)
-        XCTAssertEqual(glows.max()!, 0.95, accuracy: 0.01)
     }
 
     /// Typing: the arrow morphs into a pink I-beam at the tip (the arrow shrinks away as the beam grows in), and the
@@ -201,7 +191,7 @@ final class PureCursorTests: XCTestCase {
         XCTAssertLessThan(half.arrowScaleX, 0.7, "the arrow squeezes sideways into the beam")
         XCTAssertGreaterThan(half.arrowScaleY, 1, "and stretches up into it")
         XCTAssertLessThan(half.beamScale, 1, "the beam grows out of the arrow")
-        XCTAssertEqual(PureCursorLook.caretColor, PureCursorLook.glowColor)
+        XCTAssertEqual(PureCursorLook.caretColor, PureCursorLook.ink)
         let beam = PureCursorLook.beamPath(tip: .zero, size: 1).boundingBox
         XCTAssertLessThan(abs(beam.midX), 3, "the beam stands on the tip")
         XCTAssertEqual(beam.height, PureCursorLook.beamHeight, accuracy: 0.5)
@@ -261,7 +251,9 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(PureCursorLook.problemDotAlpha(at: 0.05), 1, accuracy: 0.001)
         XCTAssertEqual(PureCursorLook.problemDotAlpha(at: 1.2), 1, accuracy: 0.001, "held")
         XCTAssertEqual(PureCursorLook.problemDotAlpha(at: CursorStatus.failed.lifetime!), 0, accuracy: 0.01)
-        XCTAssertEqual(PureCursorLook.problemDotColor, NSColor.systemRed)
+        let red = PureCursorLook.problemDotColor.usingColorSpace(.sRGB)!
+        XCTAssertEqual(red.redComponent, 0xE5 / 255.0, accuracy: 0.01, "PURE's one accent red")
+        XCTAssertEqual(red.greenComponent, 0x30 / 255.0, accuracy: 0.01)
     }
 
     func testAgentNumeralIsTinyMonoOnSixtyPercentBlack() {

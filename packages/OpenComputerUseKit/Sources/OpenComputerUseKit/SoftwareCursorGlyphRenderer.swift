@@ -347,28 +347,26 @@ enum SoftwareCursorGlyphRenderer {
                                  agentNumber: Int?) {
         var (tip, unit) = tipPoint(in: bounds)
         let size = unit * pointerScale
-        let pink = PureCursorLook.glowColor
-        func pinkColor(_ alpha: CGFloat) -> CGColor { CGColor(srgbRed: pink.red, green: pink.green, blue: pink.blue, alpha: alpha) }
-
-        // The click: a wave of rings over a soft pulse, around the tip.
+        // The click: a wave of white rings over a small glass pulse, around the tip (30 Nov 2026: no pink).
         if let ripple, ripple.opacity > 0 || ripple.progress < 1 {
-            context.saveGState()
-            if ripple.isSecondary { context.setLineDash(phase: 0, lengths: [2 * size, 2 * size]) }
-            for wave in PureCursorLook.waves(progress: ripple.progress) where wave.alpha > 0 {
-                let r = wave.radius * size
-                context.setStrokeColor(pinkColor(wave.alpha * ripple.strength))
-                context.setLineWidth(wave.width * size)
-                context.strokeEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
-            }
-            context.setLineDash(phase: 0, lengths: [])
-            // A soft pink pulse swelling under the rings.
             let pulse = PureCursorLook.pulse(progress: ripple.progress)
             if pulse.alpha > 0 {
                 let r = pulse.radius * size
-                context.setFillColor(pinkColor(pulse.alpha * ripple.strength))
-                context.fillEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
+                let disc = CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2)
+                context.saveGState()
+                context.setFillColor(CGColor(gray: 0.02, alpha: 1.6 * pulse.alpha * ripple.strength))
+                context.fillEllipse(in: disc)
+                context.setStrokeColor(CGColor(gray: 1, alpha: 2.2 * pulse.alpha * ripple.strength))
+                context.setLineWidth(0.75 * size)
+                context.strokeEllipse(in: disc)
+                context.restoreGState()
             }
-            context.restoreGState()
+            for wave in PureCursorLook.waves(progress: ripple.progress) where wave.alpha > 0 {
+                let r = wave.radius * size
+                inkStroke(CGPath(ellipseIn: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2), transform: nil),
+                          width: wave.width * size, alpha: min(1, 1.4 * wave.alpha * ripple.strength), size: size, context: context,
+                          dash: ripple.isSecondary ? [2 * size, 2 * size] : nil)
+            }
         }
 
         // How the arrow itself looks in this state.
@@ -419,35 +417,53 @@ enum SoftwareCursorGlyphRenderer {
             context.restoreGState()
         }
 
-        // Waiting: a comet circling the arrow, bright at its head and fading along its tail.
+        // Waiting: a white comet circling the arrow, bright at its head and fading along its tail, on a dark halo.
         if let orbit, orbit.alpha > 0.01 {
             let center = CGPoint(x: home.midX, y: home.midY)
             let radius = orbit.radius * size
+            let segments = 14, sweep = CGFloat.pi * 0.62
             context.saveGState()
             context.setLineCap(.round)
-            let segments = 14, sweep = CGFloat.pi * 0.62
+            context.setStrokeColor(CGColor(gray: 0, alpha: PureCursorLook.haloAlpha * orbit.alpha))
+            context.setLineWidth(3.2 * size)
+            context.addArc(center: center, radius: radius, startAngle: orbit.angle, endAngle: orbit.angle + sweep, clockwise: false)
+            context.strokePath()
             for i in 0..<segments {
                 let f = CGFloat(i) / CGFloat(segments)
                 let a0 = orbit.angle + sweep * f, a1 = orbit.angle + sweep * (f + 1 / CGFloat(segments))
-                context.setStrokeColor(pinkColor(orbit.alpha * (1 - f) * 0.95))
-                context.setLineWidth((1.9 - 0.9 * f) * size)
+                context.setStrokeColor(CGColor(gray: 1, alpha: orbit.alpha * (1 - f) * 0.95))
+                context.setLineWidth((1.7 - 0.8 * f) * size)
                 context.addArc(center: center, radius: radius, startAngle: a0, endAngle: a1, clockwise: false)
                 context.strokePath()
             }
             let head = CGPoint(x: center.x + cos(orbit.angle) * radius, y: center.y + sin(orbit.angle) * radius)
-            context.setFillColor(pinkColor(orbit.alpha))
-            context.setShadow(offset: .zero, blur: 3 * size, color: pinkColor(0.8 * orbit.alpha))
-            context.fillEllipse(in: CGRect(x: head.x - 1.6 * size, y: head.y - 1.6 * size, width: 3.2 * size, height: 3.2 * size))
+            context.setShadow(offset: .zero, blur: 2 * size, color: CGColor(gray: 0, alpha: 0.5 * orbit.alpha))
+            context.setFillColor(CGColor(gray: 1, alpha: orbit.alpha))
+            context.fillEllipse(in: CGRect(x: head.x - 1.5 * size, y: head.y - 1.5 * size, width: 3 * size, height: 3 * size))
             context.restoreGState()
         }
 
-        // Done: the tick, drawn stroke by stroke where the arrow was, with a twinkle as it lands.
+        // Done: the arrow turns into a small glass disc (the pill's look) and a white tick draws itself on it.
         if let check, check.alpha > 0.01 {
-            let c = CGPoint(x: home.midX, y: home.midY)
-            let k = 1.2 * size
-            let p0 = CGPoint(x: c.x - 5 * k, y: c.y + 0.2 * k)
-            let p1 = CGPoint(x: c.x - 1.6 * k, y: c.y - 3.4 * k)
-            let p2 = CGPoint(x: c.x + 5.6 * k, y: c.y + 4.4 * k)
+            let c = CGPoint(x: home.midX - 1 * size, y: home.midY + 1 * size)
+            let pop = status.map { PureCursorLook.donePop(at: $0.age) } ?? 1
+            let r = 8.5 * size * pop
+            let disc = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+            context.saveGState()
+            context.setAlpha(check.alpha)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            context.saveGState()
+            context.setShadow(offset: CGSize(width: 0, height: -1.5 * size), blur: 4 * size, color: CGColor(gray: 0, alpha: 0.32))
+            context.setFillColor(CGColor(gray: 0.02, alpha: PureCursorLook.glassFill + 0.12))
+            context.fillEllipse(in: disc)
+            context.restoreGState()
+            context.setStrokeColor(CGColor(gray: 1, alpha: 0.55))
+            context.setLineWidth(0.9 * size)
+            context.strokeEllipse(in: disc.insetBy(dx: 0.45 * size, dy: 0.45 * size))
+            let k = 0.95 * size * pop
+            let p0 = CGPoint(x: c.x - 3.6 * k, y: c.y + 0.1 * k)
+            let p1 = CGPoint(x: c.x - 1.1 * k, y: c.y - 2.5 * k)
+            let p2 = CGPoint(x: c.x + 3.9 * k, y: c.y + 2.9 * k)
             let l1 = hypot(p1.x - p0.x, p1.y - p0.y), l2 = hypot(p2.x - p1.x, p2.y - p1.y)
             let drawn = check.progress * (l1 + l2)
             let path = CGMutablePath()
@@ -460,27 +476,20 @@ enum SoftwareCursorGlyphRenderer {
                 path.addLine(to: p1)
                 path.addLine(to: CGPoint(x: p1.x + (p2.x - p1.x) * f, y: p1.y + (p2.y - p1.y) * f))
             }
-            context.saveGState()
             context.setLineCap(.round); context.setLineJoin(.round)
-            context.setShadow(offset: .zero, blur: 4 * size, color: pinkColor(0.85 * check.alpha))
-            context.setStrokeColor(pinkColor(check.alpha))
-            context.setLineWidth(2.8 * size)
+            context.setStrokeColor(CGColor(gray: 1, alpha: 1))
+            context.setLineWidth(1.9 * size)
             context.addPath(path)
             context.strokePath()
+            context.endTransparencyLayer()
             context.restoreGState()
         }
 
         // Typing: the I-beam the arrow became, breathing on the tip.
         if typing.beamAlpha > 0.01 {
             let alpha = typing.beamAlpha * (beam >= 0.99 ? PureCursorLook.beamBreath(at: caretClock()) : 1)
-            context.saveGState()
-            context.setLineCap(.round)
-            context.setShadow(offset: .zero, blur: 3 * size, color: pinkColor(0.7 * alpha))
-            context.setStrokeColor(pinkColor(alpha))
-            context.setLineWidth(1.8 * size)
-            context.addPath(PureCursorLook.beamPath(tip: tip, size: size, scale: typing.beamScale))
-            context.strokePath()
-            context.restoreGState()
+            inkStroke(PureCursorLook.beamPath(tip: tip, size: size, scale: typing.beamScale), width: 1.6 * size, alpha: alpha,
+                      size: size, context: context)
         }
 
         if let status, status.kind == .pressing, let label = keyLabel {
@@ -493,8 +502,12 @@ enum SoftwareCursorGlyphRenderer {
         if let status, status.kind == .failed {
             let d = PureCursorLook.problemDotDiameter * size
             let dot = CGRect(x: home.maxX - 0.5 * size - d, y: home.maxY - 0.5 * size - d, width: d, height: d)
-            context.setFillColor(PureCursorLook.problemDotColor.withAlphaComponent(PureCursorLook.problemDotAlpha(at: status.age)).cgColor)
+            let a = PureCursorLook.problemDotAlpha(at: status.age)
+            context.setFillColor(PureCursorLook.problemDotColor.withAlphaComponent(a).cgColor)
             context.fillEllipse(in: dot)
+            context.setStrokeColor(CGColor(gray: 1, alpha: 0.8 * a))
+            context.setLineWidth(0.75 * size)
+            context.strokeEllipse(in: dot)
         } else if let agentNumber, arrowAlpha > 0.5 {
             drawNumeral(agentNumber, art: home, size: size, context: context)
         }
@@ -554,13 +567,23 @@ enum SoftwareCursorGlyphRenderer {
         case .typing:
             return
         }
-        let c = PureCursorLook.ringColor
+        inkStroke(path, width: 1.2 * size, alpha: 0.85, size: size, context: context,
+                  dash: indicator.feedback == .drag && !indicator.isCompleted ? [3 * size, 2 * size] : nil)
+    }
+
+    /// White ink over a faint dark halo: the mark reads on a white page and on a black one, like the pill's text.
+    private static func inkStroke(_ path: CGPath, width: CGFloat, alpha: CGFloat, size: CGFloat, context: CGContext, dash: [CGFloat]? = nil) {
+        guard alpha > 0.001 else { return }
         context.saveGState()
-        if indicator.feedback == .drag, !indicator.isCompleted { context.setLineDash(phase: 0, lengths: [3 * size, 2 * size]) }
         context.setLineCap(.round); context.setLineJoin(.round)
+        if let dash { context.setLineDash(phase: 0, lengths: dash) }
         context.addPath(path)
-        context.setStrokeColor(CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: 0.7))
-        context.setLineWidth(1.2 * size)
+        context.setStrokeColor(CGColor(gray: 0, alpha: PureCursorLook.haloAlpha * alpha))
+        context.setLineWidth(width + 1.6 * size)
+        context.strokePath()
+        context.addPath(path)
+        context.setStrokeColor(CGColor(gray: 1, alpha: alpha))
+        context.setLineWidth(width)
         context.strokePath()
         context.restoreGState()
     }

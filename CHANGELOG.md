@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.19
+
+- The cursor keeps PURE's arrow shape but is now smoky translucent glass in the Flow pill's look (see-through dark body, top sheen, hairline rim lit from the top, soft shadow) instead of the pink gradient.
+- Every state mark is white ink on a faint dark halo, readable on light and dark pages: click rings, I-beam, waiting comet, drag ring, scroll chevrons. Done is a small glass disc with a tick drawing in. Failed keeps the shake with a dot in PURE red, the only colour.
+- Parked and still, the cursor rests dim after 1.6 s and wakes on the next move or state.
+
 ## 1.1.18
 
 - Key presses get their own cursor state: the arrow ducks aside and a small black keycap with the key ("⌘C", "↩", "esc", "⇧⌘T") pops in beside it, presses down, lets go and leaves (0.7 s).
