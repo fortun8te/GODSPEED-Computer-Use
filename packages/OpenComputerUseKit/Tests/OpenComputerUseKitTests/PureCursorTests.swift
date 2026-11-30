@@ -140,8 +140,8 @@ final class PureCursorTests: XCTestCase {
     }
 
     /// A click is a wave, not one circle: three rings leave the tip one after another, each fainter and thinner,
-    /// with a twinkle of four sparks flying out, all gone by the end.
-    func testClickIsAWaveOfThreeRingsWithATwinkle() {
+    /// over a soft pulse, all gone by the end.
+    func testClickIsAWaveOfThreeRingsOverAPulse() {
         XCTAssertEqual(PureCursorLook.ringDuration, 0.6, accuracy: 0.05)
         let start = PureCursorLook.waves(progress: 0)
         XCTAssertEqual(start.count, 3)
@@ -161,12 +161,10 @@ final class PureCursorTests: XCTestCase {
             let r = PureCursorLook.waves(progress: CGFloat(step) / 10)[0].radius
             XCTAssertGreaterThanOrEqual(r, last, "a ring only grows"); last = r
         }
-        let sparks = PureCursorLook.sparks(progress: 0.3)
-        XCTAssertEqual(sparks.count, 4)
-        XCTAssertGreaterThan(sparks.map(\.alpha).max() ?? 0, 0.3)
-        let farther = PureCursorLook.sparks(progress: 0.6)
-        XCTAssertGreaterThan(hypot(farther[0].offset.dx, farther[0].offset.dy), hypot(sparks[0].offset.dx, sparks[0].offset.dy), "sparks fly out")
-        for spark in PureCursorLook.sparks(progress: 1) { XCTAssertEqual(spark.alpha, 0, accuracy: 0.001) }
+        // Under the rings, a soft pink pulse from the tip; no stars or sparks (30 Nov 2026: "goofy").
+        XCTAssertGreaterThan(PureCursorLook.pulse(progress: 0.1).alpha, 0.1)
+        XCTAssertEqual(PureCursorLook.pulse(progress: 0.6).alpha, 0, accuracy: 0.001)
+        XCTAssertGreaterThan(PureCursorLook.pulse(progress: 0.3).radius, PureCursorLook.pulse(progress: 0.05).radius)
     }
 
     func testHoverAndWaitingUseTheMenuBarGlow() {
@@ -200,7 +198,8 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(full.beamAlpha, 1, accuracy: 0.001)
         XCTAssertEqual(full.beamScale, 1, accuracy: 0.001)
         let half = PureCursorLook.typingMorph(blend: 0.5)
-        XCTAssertLessThan(half.arrowScale, 1, "the arrow shrinks into the beam")
+        XCTAssertLessThan(half.arrowScaleX, 0.7, "the arrow squeezes sideways into the beam")
+        XCTAssertGreaterThan(half.arrowScaleY, 1, "and stretches up into it")
         XCTAssertLessThan(half.beamScale, 1, "the beam grows out of the arrow")
         XCTAssertEqual(PureCursorLook.caretColor, PureCursorLook.glowColor)
         let beam = PureCursorLook.beamPath(tip: .zero, size: 1).boundingBox
@@ -221,6 +220,7 @@ final class PureCursorTests: XCTestCase {
         let settled = PureCursorLook.thinkingMorph(age: 0.5)
         XCTAssertLessThanOrEqual(settled.arrowScale, 0.75)
         XCTAssertGreaterThanOrEqual(settled.orbitAlpha, 0.9)
+        XCTAssertLessThan(PureCursorLook.thinkingMorph(age: 0.05).orbitRadius, settled.orbitRadius, "the comet spins out of the arrow")
         let later = PureCursorLook.thinkingMorph(age: 0.7)
         XCTAssertNotEqual(settled.orbitAngle, later.orbitAngle, "the comet turns")
     }
@@ -232,6 +232,7 @@ final class PureCursorTests: XCTestCase {
         let begin = PureCursorLook.doneMorph(at: 0)
         XCTAssertEqual(begin.arrowAlpha, 1, accuracy: 0.05)
         XCTAssertEqual(begin.check, 0, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(PureCursorLook.doneMorph(at: 0.14).arrowScale, 0.3, "the arrow collapses to a dot that draws the tick")
         let middle = PureCursorLook.doneMorph(at: 0.45)
         XCTAssertLessThan(middle.arrowAlpha, 0.2, "the arrow has become the tick")
         XCTAssertEqual(middle.check, 1, accuracy: 0.01, "the tick is fully drawn")
@@ -309,5 +310,17 @@ final class PureCursorTests: XCTestCase {
             if p.a > 128, p.g > p.r + 40 { green += 1 }
         } }
         XCTAssertEqual(green, 0, "done is a brighten, not a green badge")
+    }
+
+    /// Dragging lifts the arrow (larger, deeper shadow) so it reads as carried.
+    func testDragLiftsTheArrow() {
+        XCTAssertGreaterThan(PureCursorLook.dragLift.scale, 1)
+        XCTAssertGreaterThan(PureCursorLook.dragLift.shadow, PureCursorLook.restShadow)
+    }
+
+    /// The agent's name rides beside the arrow in a small black pill.
+    func testNameTagIsAPill() {
+        XCTAssertEqual(PureCursorLook.tagHeight, 20, accuracy: 0.5)
+        XCTAssertEqual(PureCursorLook.tagRadius, PureCursorLook.tagHeight / 2, accuracy: 0.01, "a capsule")
     }
 }

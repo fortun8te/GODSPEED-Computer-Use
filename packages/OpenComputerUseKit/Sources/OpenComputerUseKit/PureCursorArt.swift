@@ -153,7 +153,7 @@ enum PureCursorArt {
     /// whole device pixels so its edges stay one pixel wide. `pixelsPerPoint` is user-space units per point.
     /// `glowAlpha` > 0 draws PURE's pink glow in place of the soft dark shadow.
     static func drawArrow(in rect: CGRect, context: CGContext, pixelsPerPoint: CGFloat, opacity: CGFloat = 1,
-                          glowAlpha: CGFloat = 0, shadow: Bool = true) {
+                          glowAlpha: CGFloat = 0, shadow: Bool = true, lift: CGFloat = 0) {
         let ctm = context.userSpaceToDeviceSpaceTransform
         let device = max(hypot(ctm.a, ctm.b), 0.01)
         let pixels = max(1, Int((rect.width * device).rounded()))
@@ -168,8 +168,9 @@ enum PureCursorArt {
             context.setShadow(offset: .zero, blur: PureCursorLook.glowBlur * base,
                               color: CGColor(srgbRed: glow.red, green: glow.green, blue: glow.blue, alpha: min(glowAlpha, 1)))
         } else if shadow {
-            context.setShadow(offset: CGSize(width: 0, height: -shadowOffsetY * base), blur: shadowBlur * base,
-                              color: CGColor(gray: 0, alpha: shadowAlpha))
+            // Lifted (dragging): the shadow drops further and darkens, so the arrow reads as carried.
+            context.setShadow(offset: CGSize(width: 0, height: -(shadowOffsetY + 3 * lift) * base), blur: (shadowBlur + 4 * lift) * base,
+                              color: CGColor(gray: 0, alpha: shadowAlpha + (PureCursorLook.dragLift.shadow - PureCursorLook.restShadow) * lift))
         }
         context.interpolationQuality = .none
         context.draw(art, in: CGRect(origin: origin, size: CGSize(width: size, height: size)))
@@ -213,23 +214,27 @@ enum PureCursorLook {
             return (3 + (13 + 3 * CGFloat(i)) * easeOut(local), alpha, ringWidth * (1 - 0.22 * CGFloat(i)))
         }
     }
-    /// Four sparks at the diagonals, flying out and twinkling away.
-    static func sparks(progress: CGFloat) -> [(offset: CGVector, radius: CGFloat, alpha: CGFloat)] {
-        let t = clamp(progress)
-        let out = 6 + 14 * easeOut(clamp(t / 0.8))
-        let alpha = t < 0.08 ? t / 0.08 : max(0, 1 - (t - 0.08) / 0.72)
-        return [CGFloat.pi / 4, 3 * CGFloat.pi / 4, 5 * CGFloat.pi / 4, 7 * CGFloat.pi / 4].enumerated().map { i, angle in
-            let twinkle = 0.75 + 0.25 * sin(t * 20 + CGFloat(i))
-            return (CGVector(dx: cos(angle) * out, dy: sin(angle) * out), 1.6 * (1 - 0.5 * t), clamp(alpha * twinkle))
-        }
+    /// A soft pink disc swelling from the tip under the rings, gone by 0.5.
+    static func pulse(progress: CGFloat) -> (radius: CGFloat, alpha: CGFloat) {
+        let t = clamp(progress / 0.5)
+        return (2 + 9 * easeOut(t), t >= 1 ? 0 : 0.22 * (1 - t) * (1 - t))
     }
+
+    // Drag: the arrow is lifted while it carries something.
+    static let restShadow: CGFloat = 0.25
+    static let dragLift: (scale: CGFloat, shadow: CGFloat) = (1.08, 0.45)
+
+    // The agent's name beside the arrow: a small black pill like Flow's.
+    static let tagHeight: CGFloat = 20
+    static let tagRadius: CGFloat = tagHeight / 2
 
     // Typing: the arrow morphs into a pink I-beam standing on the tip.
     static let beamHeight: CGFloat = 14
     /// How far the morph has gone (0 the arrow, 1 the beam): the arrow shrinks away as the beam grows in.
-    static func typingMorph(blend: CGFloat) -> (arrowScale: CGFloat, arrowAlpha: CGFloat, beamScale: CGFloat, beamAlpha: CGFloat) {
+    /// The arrow squeezes sideways and stretches up about the tip as it becomes the beam, then hands over to it.
+    static func typingMorph(blend: CGFloat) -> (arrowScaleX: CGFloat, arrowScaleY: CGFloat, arrowAlpha: CGFloat, beamScale: CGFloat, beamAlpha: CGFloat) {
         let b = smooth(blend)
-        return (1 - 0.45 * b, 1 - b, 0.55 + 0.45 * b, b)
+        return (1 - 0.85 * b, 1 + 0.25 * b, 1 - smooth((b - 0.35) / 0.55), 0.55 + 0.45 * b, smooth((b - 0.25) / 0.6))
     }
     /// The I-beam with its serifs, centred on the tip (y up), `size` points per point.
     static func beamPath(tip: CGPoint, size: CGFloat, scale: CGFloat = 1) -> CGPath {
@@ -247,10 +252,11 @@ enum PureCursorLook {
 
     // Waiting: the arrow draws in and a comet circles it.
     static let orbitPeriod: CFTimeInterval = 0.9
-    static func thinkingMorph(age: CFTimeInterval) -> (arrowScale: CGFloat, arrowAlpha: CGFloat, orbitAlpha: CGFloat, orbitAngle: CGFloat) {
-        let a = smooth(CGFloat(age / 0.3))
+    /// The comet spins out of the arrow: its circle grows from the arrow's middle while the arrow draws in.
+    static func thinkingMorph(age: CFTimeInterval) -> (arrowScale: CGFloat, arrowAlpha: CGFloat, orbitAlpha: CGFloat, orbitAngle: CGFloat, orbitRadius: CGFloat) {
+        let a = smooth(CGFloat(age / 0.35))
         let angle = CGFloat(-age / orbitPeriod * 2 * .pi)
-        return (1 - 0.3 * a, 1 - 0.25 * a, a, angle)
+        return (1 - 0.32 * a, 1 - 0.25 * a, a, angle, 3 + 8.5 * easeOut(a))
     }
 
     // Hover and waiting: the menu bar's live glow (shadow rgb 1, .45, .6, blur 3.5 at 17 pt).
@@ -283,7 +289,7 @@ enum PureCursorLook {
         let t = CGFloat(time)
         let away = smooth(t / 0.14)                       // the arrow shrinks out
         let back = t < 0.72 ? 0 : smooth((t - 0.72) / 0.26)  // and springs back at the end
-        let arrowScale = t < 0.72 ? 1 - 0.5 * away : 0.5 + 0.5 * spring(back)
+        let arrowScale = t < 0.72 ? 1 - 0.8 * away : 0.2 + 0.8 * spring(back)
         let arrowAlpha = t < 0.72 ? 1 - away : back
         let check = easeOut(clamp((t - 0.06) / 0.3))
         let checkAlpha = t < 0.06 ? 0 : (t < 0.72 ? smooth((t - 0.06) / 0.08) : 1 - smooth((t - 0.72) / 0.2))

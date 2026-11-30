@@ -347,7 +347,7 @@ enum SoftwareCursorGlyphRenderer {
         let pink = PureCursorLook.glowColor
         func pinkColor(_ alpha: CGFloat) -> CGColor { CGColor(srgbRed: pink.red, green: pink.green, blue: pink.blue, alpha: alpha) }
 
-        // The click wave and its twinkle, around the tip.
+        // The click: a wave of rings over a soft pulse, around the tip.
         if let ripple, ripple.opacity > 0 || ripple.progress < 1 {
             context.saveGState()
             if ripple.isSecondary { context.setLineDash(phase: 0, lengths: [2 * size, 2 * size]) }
@@ -358,16 +358,19 @@ enum SoftwareCursorGlyphRenderer {
                 context.strokeEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
             }
             context.setLineDash(phase: 0, lengths: [])
-            for spark in PureCursorLook.sparks(progress: ripple.progress) where spark.alpha > 0 {
-                drawSpark(at: CGPoint(x: tip.x + spark.offset.dx * size, y: tip.y + spark.offset.dy * size),
-                          radius: (spark.radius + 1.4) * size, alpha: spark.alpha * ripple.strength, color: pinkColor, context: context)
+            // A soft pink pulse swelling under the rings.
+            let pulse = PureCursorLook.pulse(progress: ripple.progress)
+            if pulse.alpha > 0 {
+                let r = pulse.radius * size
+                context.setFillColor(pinkColor(pulse.alpha * ripple.strength))
+                context.fillEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
             }
             context.restoreGState()
         }
 
         // How the arrow itself looks in this state.
         var arrowScale: CGFloat = 1, arrowAlpha: CGFloat = 1, glow: CGFloat = 0
-        var orbit: (alpha: CGFloat, angle: CGFloat)?
+        var orbit: (alpha: CGFloat, angle: CGFloat, radius: CGFloat)?
         var check: (progress: CGFloat, alpha: CGFloat, sparkle: CGFloat)?
         if let status {
             let appear = CGFloat(min(1, status.age / 0.18))
@@ -379,7 +382,7 @@ enum SoftwareCursorGlyphRenderer {
                 let m = PureCursorLook.thinkingMorph(age: status.age)
                 arrowScale = m.arrowScale; arrowAlpha = m.arrowAlpha
                 glow = PureCursorLook.breath(at: status.age).glowAlpha * 0.6 * appear
-                orbit = (m.orbitAlpha, m.orbitAngle)
+                orbit = (m.orbitAlpha, m.orbitAngle, m.orbitRadius)
             case .done:
                 let m = PureCursorLook.doneMorph(at: status.age)
                 arrowScale = m.arrowScale; arrowAlpha = m.arrowAlpha
@@ -390,21 +393,31 @@ enum SoftwareCursorGlyphRenderer {
             }
         }
         let typing = PureCursorLook.typingMorph(blend: beam)
-        arrowScale *= typing.arrowScale * PureCursorLook.pressScale(press: press)
+        arrowScale *= PureCursorLook.pressScale(press: press)
         arrowAlpha *= typing.arrowAlpha
+        let lifting = indicator?.feedback == .drag && indicator?.isCompleted == false
+        if lifting { arrowScale *= PureCursorLook.dragLift.scale }
 
         let home = PureCursorArt.rect(tip: tip, unit: size)
         if arrowAlpha > 0.01 {
-            // Scaled about the arrow's middle, so it draws in and out of the shapes that replace it.
+            // Scaled about the arrow's middle, so it draws in and out of the shapes that replace it; while it turns
+            // into the I-beam it also squeezes sideways and stretches up about the tip.
             let art = home.insetBy(dx: home.width * (1 - arrowScale) / 2, dy: home.height * (1 - arrowScale) / 2)
+            context.saveGState()
+            if beam > 0.001 {
+                context.translateBy(x: tip.x, y: tip.y)
+                context.scaleBy(x: typing.arrowScaleX, y: typing.arrowScaleY)
+                context.translateBy(x: -tip.x, y: -tip.y)
+            }
             PureCursorArt.drawArrow(in: art, context: context, pixelsPerPoint: art.width / PureCursorArt.side,
-                                    opacity: arrowAlpha, glowAlpha: glow)
+                                    opacity: arrowAlpha, glowAlpha: glow, lift: lifting ? 1 : 0)
+            context.restoreGState()
         }
 
         // Waiting: a comet circling the arrow, bright at its head and fading along its tail.
         if let orbit, orbit.alpha > 0.01 {
             let center = CGPoint(x: home.midX, y: home.midY)
-            let radius = 11.5 * size
+            let radius = orbit.radius * size
             context.saveGState()
             context.setLineCap(.round)
             let segments = 14, sweep = CGFloat.pi * 0.62
@@ -450,12 +463,6 @@ enum SoftwareCursorGlyphRenderer {
             context.addPath(path)
             context.strokePath()
             context.restoreGState()
-            if check.sparkle > 0 {
-                for (dx, dy, r) in [(7.5, 6.5, 1.0), (-7.0, 6.0, 0.8), (8.5, -5.0, 0.7)] as [(CGFloat, CGFloat, CGFloat)] {
-                    drawSpark(at: CGPoint(x: c.x + dx * size, y: c.y + dy * size), radius: 2.6 * r * size * (0.6 + 0.4 * check.sparkle),
-                              alpha: check.sparkle * check.alpha, color: pinkColor, context: context)
-                }
-            }
         }
 
         // Typing: the I-beam the arrow became, breathing on the tip.
@@ -484,23 +491,6 @@ enum SoftwareCursorGlyphRenderer {
         }
     }
 
-    /// A four-pointed twinkle: two thin crossed strokes with a bright centre.
-    private static func drawSpark(at point: CGPoint, radius: CGFloat, alpha: CGFloat, color: (CGFloat) -> CGColor, context: CGContext) {
-        guard alpha > 0.01, radius > 0 else { return }
-        let star = CGMutablePath()
-        let w = radius * 0.28
-        star.move(to: CGPoint(x: point.x, y: point.y + radius))
-        star.addQuadCurve(to: CGPoint(x: point.x + radius, y: point.y), control: CGPoint(x: point.x + w, y: point.y + w))
-        star.addQuadCurve(to: CGPoint(x: point.x, y: point.y - radius), control: CGPoint(x: point.x + w, y: point.y - w))
-        star.addQuadCurve(to: CGPoint(x: point.x - radius, y: point.y), control: CGPoint(x: point.x - w, y: point.y - w))
-        star.addQuadCurve(to: CGPoint(x: point.x, y: point.y + radius), control: CGPoint(x: point.x - w, y: point.y + w))
-        context.saveGState()
-        context.setShadow(offset: .zero, blur: radius, color: color(0.7 * alpha))
-        context.setFillColor(color(alpha))
-        context.addPath(star)
-        context.fillPath()
-        context.restoreGState()
-    }
 
     /// Scroll and drag marks, thin and pale like the click ring.
     private static func drawPureIndicator(_ indicator: CursorInteractionIndicator, tip: CGPoint, size: CGFloat, context: CGContext) {
@@ -515,7 +505,9 @@ enum SoftwareCursorGlyphRenderer {
                 CGPoint(x: center.x + (along * direction.dx - across * direction.dy) * size,
                         y: center.y + (along * direction.dy + across * direction.dx) * size)
             }
+            // Two chevrons, one behind the other, pointing the way the page moves.
             path.move(to: point(-2, -3.5)); path.addLine(to: point(2, 0)); path.addLine(to: point(-2, 3.5))
+            path.move(to: point(-6, -3.5)); path.addLine(to: point(-2, 0)); path.addLine(to: point(-6, 3.5))
         case .typing:
             return
         }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.17
+
+- No more stars or sparks: a click is a soft pink pulse under three rippling rings, and done is a clean tick.
+- The morphs are continuous: the arrow squeezes sideways and stretches up into the I-beam, the waiting comet spins out of the arrow's middle, and done collapses the arrow to a dot that draws the tick, then springs back.
+- Dragging lifts the arrow (larger, deeper shadow); scrolling shows two chevrons.
+- The agent's name is back beside PURE's pointer as a small black pill in Flow's look; the number badge only shows when there is no name.
+
 ## 1.1.16
 
 - PURE's pointer morphs between states instead of only glowing: typing turns the arrow into a breathing pink I-beam, waiting draws it in under a circling comet, done turns it into a tick that draws itself with a twinkle and springs back, failed shakes it beside the problem dot, and hover lifts it a touch.
