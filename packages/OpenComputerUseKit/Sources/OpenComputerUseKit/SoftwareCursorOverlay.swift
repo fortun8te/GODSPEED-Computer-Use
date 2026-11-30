@@ -1347,7 +1347,8 @@ final class CursorStage {
     }
 
     private func startThinkingIfIdle() {
-        guard callsInFlight > 0, activeSettings.feedbackEnabled, isVisible, fadeTimer == nil else { return }
+        // Waiting never replaces a state already shown (a hover, a done or failed mark).
+        guard callsInFlight > 0, activeSettings.feedbackEnabled, isVisible, fadeTimer == nil, status == nil else { return }
         // Still moving or marking: look again shortly.
         guard !isBusy, interactionIndicator == nil else { armThinking(); return }
         setStatus(.thinking)
@@ -2855,7 +2856,9 @@ private final class SoftwareCursorView: NSView {
         let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             MainActor.assumeIsolated {
-                let t = CGFloat(min(1, (CACurrentMediaTime() - began) / 0.115))
+                // PURE's pointer morphs into the I-beam a little slower, so the change of shape reads.
+                let span = SoftwareCursorGlyphRenderer.style == .pure ? 0.22 : 0.115
+                let t = CGFloat(min(1, (CACurrentMediaTime() - began) / span))
                 self.typingBlend = start + (target - start) * t * t * (3 - 2 * t)
                 self.needsDisplay = true
                 if t == 1 {
@@ -2944,7 +2947,7 @@ private final class SoftwareCursorView: NSView {
             ),
             ripple: ripple,
             indicator: indicator,
-            typingBlend: SoftwareCursorGlyphRenderer.style == .pure ? (indicator?.feedback == .typing ? 1 : 0) : typingBlend,
+            typingBlend: typingBlend,
             status: status,
             agentNumber: agentNumber
         )

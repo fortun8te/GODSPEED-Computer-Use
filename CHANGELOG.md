@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.16
+
+- PURE's pointer morphs between states instead of only glowing: typing turns the arrow into a breathing pink I-beam, waiting draws it in under a circling comet, done turns it into a tick that draws itself with a twinkle and springs back, failed shakes it beside the problem dot, and hover lifts it a touch.
+- A click is a wave: three staggered pink rings, each fainter and thinner, with four sparks twinkling out (0.6 s), after the 160 ms press.
+- The hover glow stays while the hover call dwells: the call's own wait no longer replaces it with the waiting breath, and the call's end no longer clears it.
+
 ## 1.1.15
 
 - PURE's pointer ignores the glass lens setting (`cursor_lens`): with the lens on, the cursor fell back to the leaning glass dart. The lens now applies only to the `glass` and `system` styles, and no screen is captured for it otherwise.

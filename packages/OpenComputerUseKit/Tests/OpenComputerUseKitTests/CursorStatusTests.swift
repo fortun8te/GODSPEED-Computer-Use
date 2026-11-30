@@ -107,6 +107,19 @@ final class CursorStatusTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), PureCursorLook.ringDuration + 0.1)
     }
 
+    /// A hover tool call dwells on the control: its own wait must not replace the hover glow, and the call's end
+    /// must not clear it.
+    func testHoverSurvivesTheCallsOwnDwell() {
+        showCursor()
+        SoftwareCursorOverlay.callStarted()
+        SoftwareCursorOverlay.showHover()
+        SoftwareCursorOverlay.waitUntilIdleForTesting()
+        spin(0.6)
+        XCTAssertEqual(SoftwareCursorOverlay.statusForTesting, .hovering)
+        SoftwareCursorOverlay.callEnded(outcome: nil)
+        XCTAssertEqual(SoftwareCursorOverlay.statusForTesting, .hovering)
+    }
+
     func testCallOutcomes() {
         XCTAssertEqual(CursorCallSignal.outcome(tool: "click", isError: false), .done)
         XCTAssertEqual(CursorCallSignal.outcome(tool: "batch", isError: false), .done)
@@ -119,7 +132,7 @@ final class CursorStatusTests: XCTestCase {
     func testStatusFrameFadesAndAlertFollowsFailureOnly() {
         XCTAssertEqual(CursorStatusFrame(kind: .thinking, age: 30).fade, 1)
         XCTAssertEqual(CursorStatusFrame(kind: .done, age: 0.1).fade, 1)
-        XCTAssertEqual(CursorStatusFrame(kind: .done, age: 0.9).fade, 0)
+        XCTAssertEqual(CursorStatusFrame(kind: .done, age: PureCursorLook.doneDuration).fade, 0)  // the tick morph lasts 1 s
         XCTAssertGreaterThan(CursorStatusFrame(kind: .failed, age: 0.3).alert, 0.9)
         XCTAssertEqual(CursorStatusFrame(kind: .done, age: 0.3).alert, 0)
         XCTAssertEqual(CursorStatusFrame(kind: .failed, age: 1.6).alert, 0)
