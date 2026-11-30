@@ -2949,7 +2949,8 @@ private final class SoftwareCursorView: NSView {
             indicator: indicator,
             typingBlend: typingBlend,
             status: status,
-            agentNumber: agentNumber
+            // With the name showing, the number on the arrow would say the same thing twice.
+            agentNumber: label == nil ? agentNumber : nil
         )
         drawAgentLabel(context: context)
     }
@@ -2958,27 +2959,60 @@ private final class SoftwareCursorView: NSView {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         return NSAttributedString(string: name, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            .font: SoftwareCursorGlyphRenderer.style == .pure ? NSFont.systemFont(ofSize: 11, weight: .semibold) : NSFont.systemFont(ofSize: 11, weight: .medium),
             .foregroundColor: NSColor.white,
             .paragraphStyle: style,
         ])
     }
 
-    /// The name tag beside the arrow. PURE's pointer has none: its states and agent number sit on the arrow.
+    /// The agent's name beside the arrow. For PURE's pointer (30 Nov 2026: "we still need the agent name") it is a
+    /// small black pill in Flow's look: near-black, a hairline lit from the top, white text.
     private func drawAgentLabel(context: CGContext) {
-        guard SoftwareCursorGlyphRenderer.style != .pure, let label else { return }
-        let padding: CGFloat = 7
+        guard let label else { return }
+        let pure = SoftwareCursorGlyphRenderer.style == .pure
+        let padding: CGFloat = pure ? 9 : 7
+        let height: CGFloat = pure ? PureCursorLook.tagHeight : 19
         let available = labelViewport ?? bounds.insetBy(dx: 4, dy: 0)
-        let width = min(labelWidth, available.width)
+        let width = min(labelWidth + (pure ? 4 : 0), available.width)
         guard width > padding * 2 else { return }
-        let frame = visualCursorNameTagFrame(width: width, height: 19, available: available)
-        let background = NSBezierPath(roundedRect: frame, xRadius: 5, yRadius: 5)
-        NSColor(white: 0.085, alpha: 0.93).setFill()
+        let frame = visualCursorNameTagFrame(width: width, height: height, available: available)
+        let radius = pure ? PureCursorLook.tagRadius : 5
+        let background = NSBezierPath(roundedRect: frame, xRadius: radius, yRadius: radius)
+        NSGraphicsContext.saveGraphicsState()
+        if pure {
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+            shadow.shadowBlurRadius = 6
+            shadow.shadowOffset = NSSize(width: 0, height: -2)
+            shadow.set()
+        }
+        NSColor(white: pure ? 0.04 : 0.085, alpha: pure ? 0.94 : 0.93).setFill()
         background.fill()
-        NSColor(white: 1, alpha: 0.24).setStroke()
-        background.lineWidth = 1
-        background.stroke()
-        label.draw(in: frame.insetBy(dx: padding, dy: 2))
+        NSGraphicsContext.restoreGraphicsState()
+        if pure {
+            // Lit from the top, like the Flow pill's rim.
+            let rim = NSGradient(colors: [NSColor(white: 1, alpha: 0.5), NSColor(white: 1, alpha: 0.12), NSColor(white: 1, alpha: 0.12)],
+                                 atLocations: [0, 0.45, 1], colorSpace: .sRGB)
+            let inner = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
+            NSGraphicsContext.saveGraphicsState()
+            inner.lineWidth = 1
+            let outline = inner.copy() as! NSBezierPath
+            outline.lineWidth = 1
+            // Stroke with the gradient by clipping to the stroked outline.
+            if let cg = NSGraphicsContext.current?.cgContext {
+                cg.addPath(outline.cgPath)
+                cg.setLineWidth(1)
+                cg.replacePathWithStrokedPath()
+                cg.clip()
+                rim?.draw(in: frame, angle: -90)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        } else {
+            NSColor(white: 1, alpha: 0.24).setStroke()
+            background.lineWidth = 1
+            background.stroke()
+        }
+        label.draw(in: frame.insetBy(dx: padding, dy: pure ? 3 : 2))
     }
 }
 

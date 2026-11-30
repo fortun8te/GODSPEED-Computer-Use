@@ -33,10 +33,12 @@ final class CursorContactSheetTests: XCTestCase {
             ("waiting, orbit", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 0.8), nil),
             ("done, morphing", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.1), nil),
             ("done, tick drawing", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.22), nil),
-            ("done, tick + twinkle", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.45), nil),
+            ("done, tick", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.45), nil),
             ("done, back", 0, nil, nil, CursorStatusFrame(kind: .done, age: 0.85), nil),
             ("failed, shake", 0, nil, nil, CursorStatusFrame(kind: .failed, age: 0.03), nil),
             ("failed", 0, nil, nil, CursorStatusFrame(kind: .failed, age: 0.6), nil),
+            ("dragging (lifted)", 0, nil, CursorInteractionIndicator(feedback: .drag), nil, nil),
+            ("scrolling", 0, nil, CursorInteractionIndicator(feedback: .scroll(CGVector(dx: 0, dy: 40))), nil, nil),
             ("second agent", 0, nil, nil, nil, 2),
         ]
         let scale: CGFloat = 2, cellW: CGFloat = 92, cellH: CGFloat = 52, labelW: CGFloat = 118
