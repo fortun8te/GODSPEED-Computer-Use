@@ -72,7 +72,8 @@ final class CursorDeliveryTests: XCTestCase {
             }
         }
         VisualCursorSupport.performCursorAnimation { drainedAt = CACurrentMediaTime() }
-        let deadline = Date().addingTimeInterval(2)
+        // A timeout, not a speed limit: the first move of each new cursor builds its window, slow on a busy Mac.
+        let deadline = Date().addingTimeInterval(5)
         while drainedAt == nil, Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
         }
@@ -88,8 +89,9 @@ final class CursorDeliveryTests: XCTestCase {
         for client in [left, right] {
             let point = try XCTUnwrap(lastPoints[client])
             let panel = try XCTUnwrap(ClientScope.with(client) { SoftwareCursorOverlay.overlayPanelForTesting })
-            XCTAssertEqual(panel.frame.minX + anchor.x, point.x, accuracy: 1)
-            XCTAssertEqual(panel.frame.minY + anchor.y, point.y, accuracy: 1)
+            let tip = try XCTUnwrap(ClientScope.with(client) { SoftwareCursorOverlay.drawnTipForTesting })
+            XCTAssertEqual(tip.x, point.x, accuracy: 1)
+            XCTAssertEqual(tip.y, point.y, accuracy: 1)
             XCTAssertFalse(panel.canBecomeKey)
             XCTAssertTrue(panel.ignoresMouseEvents)
         }

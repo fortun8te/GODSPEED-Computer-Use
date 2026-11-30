@@ -9,6 +9,19 @@ import XCTest
 /// away from the system cursor.
 final class SoftwareCursorGlyphDirectionTests: XCTestCase {
     private let tolerance: CGFloat = 15
+    private var savedStyle = SoftwareCursorGlyphRenderer.style
+
+    // The heading checks are about the leaning glass dart; PURE's pointer is checked below.
+    override func setUp() {
+        super.setUp()
+        savedStyle = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .glass
+    }
+
+    override func tearDown() {
+        SoftwareCursorGlyphRenderer.style = savedStyle
+        super.tearDown()
+    }
 
     func testFallbackMatchesReferenceArtworkHeading() throws {
         guard loadReferenceCursorWindowImage() != nil else {

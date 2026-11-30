@@ -709,7 +709,8 @@ private final class AppAgentConnection: @unchecked Sendable {
                 let admission = AppAgentAdmission.shared
                 if let payload, let client, !client.isEmpty,
                    let mode = AppAgentBrowserRead.mode(payload, client: ClientScope.sanitized(client),
-                                                       allowWrites: admission.parallelTabWrites) {
+                                                       allowWrites: admission.parallelTabWrites)
+                    ?? AppAgentNativeRead.mode(payload, client: ClientScope.sanitized(client)) {
                     do {
                         let response = try admission.withAdmission(mode) {
                             try ClientScope.with(client) { [lockedUse] in
@@ -927,6 +928,42 @@ enum AppAgentDiscovery {
               let params = payload["params"] as? [String: Any], params["name"] as? String == "list_apps"
         else { return false }
         return ((params["arguments"] as? [String: Any]) ?? [:]).isEmpty
+    }
+}
+
+/// Mac reads that can share admission: they only read accessibility (and, when asked, a window picture) of a
+/// window the caller already names. Anything that could launch, activate, wait on a model or move a window
+/// keeps exclusive admission. Unknown or aliased argument names also stay exclusive.
+enum AppAgentNativeRead {
+    static let getAppStateArguments: Set<String> = [
+        "app", "window_id", "compact", "max_tree_nodes", "max_tree_depth", "text_limit",
+        "include_ax", "include_screenshot", "include_refs", "include_menu_bar",
+    ]
+    static let queryArguments: Set<String> = ["app", "window_id", "text", "role", "exact", "limit", "max_nodes"]
+
+    static func mode(_ payload: [String: Any], client: String) -> AppAgentAdmission.Mode? {
+        guard payload["method"] as? String == "tools/call",
+              let params = payload["params"] as? [String: Any], let name = params["name"] as? String,
+              let args = params["arguments"] as? [String: Any],
+              let app = args["app"] as? String, !app.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        let keys = Set(args.keys)
+        switch name {
+        case "get_app_state":
+            // Window-bound reads take the read-only route: no launch, no activation, no settle wait.
+            guard keys.isSubset(of: getAppStateArguments), positiveWindowID(args["window_id"]) else { return nil }
+        case "query":
+            guard keys.isSubset(of: queryArguments) else { return nil }
+            if args["window_id"] != nil, !positiveWindowID(args["window_id"]) { return nil }
+        default:
+            return nil
+        }
+        return .nativeRead(client: client)
+    }
+
+    private static func positiveWindowID(_ value: Any?) -> Bool {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
+        return number.doubleValue > 0 && number.doubleValue == number.doubleValue.rounded()
     }
 }
 

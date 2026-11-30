@@ -209,7 +209,7 @@ final class CursorTimingTests: XCTestCase {
             XCTAssertEqual(lines.count, 2)
             XCTAssertTrue(try XCTUnwrap(lines.last).contains("from=(\(Int(center.x)),\(Int(center.y)))"))
             let panel = try XCTUnwrap(SoftwareCursorOverlay.overlayPanelForTesting)
-            XCTAssertEqual(panel.frame.minX + SoftwareCursorPanelMetrics.tipAnchor.x, next.x, accuracy: 1)
+            XCTAssertEqual(SoftwareCursorOverlay.drawnTipForTesting!.x, next.x, accuracy: 1)
 
             SoftwareCursorOverlay.settle(at: center, in: nil)
             SoftwareCursorOverlay.waitUntilIdleForTesting()
@@ -244,9 +244,8 @@ final class CursorTimingTests: XCTestCase {
             let panel = try XCTUnwrap(SoftwareCursorOverlay.overlayPanelForTesting)
             XCTAssertTrue(panel.isVisible)
             XCTAssertEqual(panel.alphaValue, 1)
-            let tip = SoftwareCursorPanelMetrics.tipAnchor
-            XCTAssertEqual(panel.frame.origin.x + tip.x, center.x, accuracy: 1)  // whole-pixel window origin
-            XCTAssertEqual(panel.frame.origin.y + tip.y, center.y, accuracy: 1)
+            XCTAssertEqual(SoftwareCursorOverlay.drawnTipForTesting!.x, center.x, accuracy: 1)  // whole-pixel window origin
+            XCTAssertEqual(SoftwareCursorOverlay.drawnTipForTesting!.y, center.y, accuracy: 1)
             XCTAssertTrue(try XCTUnwrap(try moves(in: file).first).contains("ms=0"))
         }
     }

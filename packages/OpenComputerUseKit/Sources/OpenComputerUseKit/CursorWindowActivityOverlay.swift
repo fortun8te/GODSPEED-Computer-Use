@@ -96,6 +96,19 @@ final class CursorWindowActivityOverlay {
 private final class ActivityPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    /// Under XCTest the overlay works as usual but is never seen (see OverlayTestVisibility).
+    private var requestedAlpha: CGFloat = 1
+    override var alphaValue: CGFloat {
+        get { OverlayTestVisibility.hidden ? requestedAlpha : super.alphaValue }
+        set {
+            requestedAlpha = newValue
+            super.alphaValue = OverlayTestVisibility.hidden ? 0 : newValue
+        }
+    }
+    override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
+        super.init(contentRect: contentRect, styleMask: style, backing: backing, defer: flag)
+        if OverlayTestVisibility.hidden { super.alphaValue = 0 }
+    }
 }
 
 /// Shared by the overlay and the offline render regression/preview.

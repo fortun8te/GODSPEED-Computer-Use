@@ -87,7 +87,7 @@ final class LockedUseConnection: @unchecked Sendable {
     func validateParallelBrowserOperation() throws {
         guard Self.parallelBrowserReadSessionIsClear(),
               mutex.withLock({ !stopped && !clientDisconnected && lease == nil && inFlight }) else {
-            throw ComputerUseError.stateUnavailable("The Mac session changed during this browser request. Inspect the tab before retrying.")
+            throw ComputerUseError.stateUnavailable("The Mac session changed during this read. Look at the tab or window again before retrying.")
         }
     }
 
