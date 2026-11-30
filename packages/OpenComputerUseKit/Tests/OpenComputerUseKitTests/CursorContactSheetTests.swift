@@ -120,6 +120,7 @@ final class CursorContactSheetTests: XCTestCase {
         let steps = 10
         let strips: [(String, (CGFloat) -> Frame)] = [
             ("click", { t in (t < 0.25 ? t / 0.25 : max(0, 1 - (t - 0.25) / 0.2), CursorClickRipple(progress: t, strength: 1, reducesMotion: false), nil, 0) }),
+            ("right click", { t in (t < 0.25 ? t / 0.25 : max(0, 1 - (t - 0.25) / 0.2), CursorClickRipple(progress: t, strength: 1, reducesMotion: false, isSecondary: true), nil, 0) }),
             ("typing in", { t in (0, nil, nil, t) }),
             ("hover", { t in (0, nil, CursorStatusFrame(kind: .hovering, age: Double(t) * 0.3), 0) }),
             ("waiting", { t in (0, nil, CursorStatusFrame(kind: .thinking, age: Double(t) * 1.2), 0) }),

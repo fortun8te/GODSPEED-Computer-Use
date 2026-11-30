@@ -588,7 +588,8 @@ func visualCursorNameTagFrame(width: CGFloat, height: CGFloat, available: CGRect
     var x = tip.x + 21
     if x + width > available.maxX { x = tip.x - 9 - width }
     x = min(max(x, available.minX), max(available.minX, available.maxX - width))
-    var y = tip.y - 22 - height / 2
+    // Below the state pill (waiting dots, tick, key), which sits level with the arrow's right point.
+    var y = tip.y - 28 - height / 2
     if y < available.minY { y = tip.y + 6 }
     return CGRect(x: x, y: y, width: width, height: height)
 }
@@ -1330,7 +1331,7 @@ final class CursorStage {
     func showKey(_ key: String) {
         guard applyVisibilityPreference(), canPresentOverlay, SoftwareCursorOverlay.ownsCursor(),
               VisualCursorSupport.settings.feedbackEnabled, isVisible else { return }
-        SoftwareCursorGlyphRenderer.keyLabel = PureCursorLook.keyLabel(key)
+        cursorView?.pillLabel = PureCursorLook.keyLabel(key)
         enqueue(.status(.pressing, settings: VisualCursorSupport.settings))
     }
 
@@ -1339,7 +1340,7 @@ final class CursorStage {
     func showLabel(_ label: String) {
         guard applyVisibilityPreference(), canPresentOverlay, SoftwareCursorOverlay.ownsCursor(),
               VisualCursorSupport.settings.feedbackEnabled, isVisible else { return }
-        SoftwareCursorGlyphRenderer.keyLabel = label
+        cursorView?.pillLabel = label
         enqueue(.status(.pressing, settings: VisualCursorSupport.settings))
     }
 
@@ -1351,6 +1352,7 @@ final class CursorStage {
     }
 
     var statusForTesting: CursorStatus? { status?.kind }
+    var pillLabelForTesting: String? { cursorView?.pillLabel }
 
     private func armThinking() {
         thinkingTimer?.invalidate()
@@ -2926,6 +2928,8 @@ private final class SoftwareCursorView: NSView {
     var lensEnabled = false
     var status: CursorStatusFrame?
     var agentNumber: Int?
+    /// This cursor's own words for its state pill (a key, a menu command).
+    var pillLabel: String?
     var labelViewport: CGRect?
     var agentName: String? {
         didSet {
@@ -3003,7 +3007,8 @@ private final class SoftwareCursorView: NSView {
             typingBlend: typingBlend,
             status: status,
             // With the name showing, the number on the arrow would say the same thing twice.
-            agentNumber: label == nil ? agentNumber : nil
+            agentNumber: label == nil ? agentNumber : nil,
+            pillLabel: pillLabel
         )
         drawAgentLabel(context: context)
     }
@@ -3031,36 +3036,16 @@ private final class SoftwareCursorView: NSView {
         let frame = visualCursorNameTagFrame(width: width, height: height, available: available)
         let radius = pure ? PureCursorLook.tagRadius : 5
         let background = NSBezierPath(roundedRect: frame, xRadius: radius, yRadius: radius)
-        NSGraphicsContext.saveGraphicsState()
-        if pure {
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-            shadow.shadowBlurRadius = 6
-            shadow.shadowOffset = NSSize(width: 0, height: -2)
-            shadow.set()
-        }
-        NSColor(white: pure ? 0.04 : 0.085, alpha: pure ? 0.94 : 0.93).setFill()
-        background.fill()
-        NSGraphicsContext.restoreGraphicsState()
-        if pure {
-            // Lit from the top, like the Flow pill's rim.
-            let rim = NSGradient(colors: [NSColor(white: 1, alpha: 0.5), NSColor(white: 1, alpha: 0.12), NSColor(white: 1, alpha: 0.12)],
-                                 atLocations: [0, 0.45, 1], colorSpace: .sRGB)
-            let inner = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
-            NSGraphicsContext.saveGraphicsState()
-            inner.lineWidth = 1
-            let outline = inner.copy() as! NSBezierPath
-            outline.lineWidth = 1
-            // Stroke with the gradient by clipping to the stroked outline.
-            if let cg = NSGraphicsContext.current?.cgContext {
-                cg.addPath(outline.cgPath)
-                cg.setLineWidth(1)
-                cg.replacePathWithStrokedPath()
-                cg.clip()
-                rim?.draw(in: frame, angle: -90)
-            }
-            NSGraphicsContext.restoreGraphicsState()
+        if pure, let cg = NSGraphicsContext.current?.cgContext {
+            // The same glass as the arrow and its state pill.
+            PureGlass.pill(frame, unit: 1, opacity: 1, context: cg)
         } else {
+            NSGraphicsContext.saveGraphicsState()
+            NSColor(white: 0.085, alpha: 0.93).setFill()
+            background.fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        if !pure {
             NSColor(white: 1, alpha: 0.24).setStroke()
             background.lineWidth = 1
             background.stroke()

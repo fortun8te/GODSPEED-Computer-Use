@@ -271,7 +271,8 @@ enum SoftwareCursorGlyphRenderer {
         indicator: CursorInteractionIndicator? = nil,
         typingBlend: CGFloat? = nil,
         status: CursorStatusFrame? = nil,
-        agentNumber: Int? = nil
+        agentNumber: Int? = nil,
+        pillLabel: String? = nil
     ) {
         let drawingState = state.appKitDrawingState
         let beam = typingBlend ?? (indicator?.feedback == .typing ? 1 : 0)
@@ -284,7 +285,7 @@ enum SoftwareCursorGlyphRenderer {
         }
         if style == .pure {
             drawPure(in: bounds, context: context, press: state.clickProgress, ripple: ripple, indicator: indicator,
-                     beam: beam, status: status, agentNumber: agentNumber)
+                     beam: beam, status: status, agentNumber: agentNumber, pillLabel: pillLabel)
             return
         }
         if let status, status.kind == .hovering {
@@ -344,7 +345,7 @@ enum SoftwareCursorGlyphRenderer {
     /// it and sends a wave of rings with a twinkle.
     private static func drawPure(in bounds: CGRect, context: CGContext, press: CGFloat, ripple: CursorClickRipple?,
                                  indicator: CursorInteractionIndicator?, beam: CGFloat, status: CursorStatusFrame?,
-                                 agentNumber: Int?) {
+                                 agentNumber: Int?, pillLabel: String? = nil) {
         var (tip, unit) = tipPoint(in: bounds)
         let size = unit * pointerScale
         // The click: a wave of white rings over a small glass pulse, around the tip (30 Nov 2026: no pink).
@@ -415,7 +416,7 @@ enum SoftwareCursorGlyphRenderer {
                       size: size, context: context)
         }
 
-        if let status { drawStatePill(status, beside: home, size: size, context: context) }
+        if let status { drawStatePill(status, label: pillLabel ?? keyLabel, beside: home, size: size, context: context) }
         if let indicator, indicator.feedback != .typing {
             drawPureIndicator(indicator, tip: tip, size: size, context: context)
         }
@@ -434,12 +435,13 @@ enum SoftwareCursorGlyphRenderer {
     }
 
 
-    /// The key being pressed, for the `pressing` state (one cursor per process, set by the overlay).
+    /// The key for the `pressing` state when the caller passes none (sheets and tests). Live cursors pass their own
+    /// `pillLabel`, so two agents pressing keys at once each show their own (1 Dec 2026).
     nonisolated(unsafe) static var keyLabel: String?
 
     /// The state pill: one small glass capsule beside the arrow, in the Flow pill's look. Waiting: three dots pulsing
     /// in turn. Done: a tick drawing itself. A key: the key, pressed down and let go.
-    private static func drawStatePill(_ status: CursorStatusFrame, beside art: CGRect, size: CGFloat, context: CGContext) {
+    private static func drawStatePill(_ status: CursorStatusFrame, label pillText: String?, beside art: CGRect, size: CGFloat, context: CGContext) {
         var alpha: CGFloat = 0, scale: CGFloat = 1, width: CGFloat = 26 * size
         var draw: ((CGRect) -> Void)?
         let h = 16 * size
@@ -481,7 +483,7 @@ enum SoftwareCursorGlyphRenderer {
                 context.strokePath()
             }
         case .pressing:
-            guard let label = keyLabel else { return }
+            guard let label = pillText else { return }
             let m = PureCursorLook.keyMorph(at: status.age)
             alpha = m.capAlpha; scale = m.capScale
             let text = NSAttributedString(string: label, attributes: [

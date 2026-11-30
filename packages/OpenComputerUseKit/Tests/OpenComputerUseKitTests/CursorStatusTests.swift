@@ -28,6 +28,20 @@ final class CursorStatusTests: XCTestCase {
         XCTAssertEqual(SoftwareCursorOverlay.overlayPanelForTesting?.isVisible, true)
     }
 
+    /// 1 Dec 2026: two agents pressing keys at the same moment each show their own key, not the last one pressed.
+    func testParallelAgentsKeepTheirOwnKeyLabels() {
+        let a = SoftwareCursorOverlay.stage(for: "agent-a"), b = SoftwareCursorOverlay.stage(for: "agent-b")
+        a.moveCursor(to: point, in: nil)
+        b.moveCursor(to: CGPoint(x: point.x + 200, y: point.y), in: nil)
+        a.waitUntilIdleForTesting(); b.waitUntilIdleForTesting()
+        a.showKey("cmd+c")
+        b.showKey("return")
+        XCTAssertEqual(a.pillLabelForTesting, "⌘C")
+        XCTAssertEqual(b.pillLabelForTesting, "↩")
+        XCTAssertEqual(a.statusForTesting, .pressing)
+        XCTAssertEqual(b.statusForTesting, .pressing)
+    }
+
     func testWaitingShowsWhileACallRunsIdleAndKeepsTheCursorUp() {
         showCursor()
         SoftwareCursorOverlay.callStarted()
