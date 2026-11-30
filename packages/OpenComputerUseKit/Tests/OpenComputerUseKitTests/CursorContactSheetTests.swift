@@ -2,54 +2,121 @@ import AppKit
 import XCTest
 @testable import OpenComputerUseKit
 
-/// Writes every cursor state, on a light and a dark page, to `CURSOR_SHEET` (a PNG path) for a visual check.
+/// Writes every cursor state at 2x on a light page, a dark page and a busy web page, with PURE's menu-bar art
+/// beside it, to `CURSOR_SHEET` (a PNG path). Offscreen only: nothing is drawn on the desktop.
 @MainActor
 final class CursorContactSheetTests: XCTestCase {
+    private typealias Row = (name: String, press: CGFloat, ripple: CursorClickRipple?, indicator: CursorInteractionIndicator?,
+                             status: CursorStatusFrame?, agent: Int?)
+
     func testContactSheet() throws {
         guard let out = ProcessInfo.processInfo.environment["CURSOR_SHEET"] else {
             throw XCTSkip("set CURSOR_SHEET to a PNG path to write the contact sheet")
         }
-        let states: [(String, CursorStatusFrame?, CursorClickRipple?, CursorInteractionIndicator?, CGFloat, Int?)] = [
-            ("moving", nil, nil, nil, 0, nil),
-            ("hovering", CursorStatusFrame(kind: .hovering, age: 1), nil, nil, 0, nil),
-            ("clicking", nil, CursorClickRipple(progress: 0.35, strength: 1, reducesMotion: false), nil, 0.8, nil),
-            ("typing", nil, nil, CursorInteractionIndicator(feedback: .typing), 0, nil),
-            ("waiting", CursorStatusFrame(kind: .thinking, age: 0.3), nil, nil, 0, nil),
-            ("done", CursorStatusFrame(kind: .done, age: 0.3), nil, nil, 0, nil),
-            ("failed", CursorStatusFrame(kind: .failed, age: 0.3), nil, nil, 0, nil),
-            ("second agent", nil, nil, nil, 0, 2),
+        let rows: [Row] = [
+            ("moving", 0, nil, nil, nil, nil),
+            ("hover", 0, nil, nil, CursorStatusFrame(kind: .hovering, age: 1), nil),
+            ("click", 0.85, CursorClickRipple(progress: 0.3, strength: 1, reducesMotion: false), nil, nil, nil),
+            ("click, ring later", 0.1, CursorClickRipple(progress: 0.7, strength: 1, reducesMotion: false), nil, nil, nil),
+            ("typing", 0, nil, CursorInteractionIndicator(feedback: .typing), nil, nil),
+            ("waiting, glow up", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 1.6), nil),
+            ("waiting, glow down", 0, nil, nil, CursorStatusFrame(kind: .thinking, age: 0.8), nil),
+            ("done", 0, nil, nil, CursorStatusFrame(kind: .done, age: PureCursorLook.doneDuration / 2), nil),
+            ("failed", 0, nil, nil, CursorStatusFrame(kind: .failed, age: 0.5), nil),
+            ("second agent", 0, nil, nil, nil, 2),
         ]
-        let cell = SoftwareCursorPanelMetrics.size
-        let crop = CGRect(x: SoftwareCursorPanelMetrics.tipAnchor.x - 30, y: SoftwareCursorPanelMetrics.tipAnchor.y - 42,
-                          width: 70, height: 60)
-        let scale: CGFloat = 4
-        let width = Int(crop.width * scale) * 2, height = Int(crop.height * scale) * states.count
+        let scale: CGFloat = 2, cellW: CGFloat = 92, cellH: CGFloat = 52, labelW: CGFloat = 118
+        let columns = 4  // light, dark, busy page, PURE's art
+        let width = Int((labelW + cellW * CGFloat(columns)) * scale), height = Int(cellH * CGFloat(rows.count + 1) * scale)
         let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        for (row, state) in states.enumerated() {
-            for column in 0..<2 {
-                let origin = CGPoint(x: CGFloat(column) * crop.width * scale, y: CGFloat(states.count - 1 - row) * crop.height * scale)
-                context.setFillColor(column == 0 ? CGColor(gray: 0.97, alpha: 1) : CGColor(gray: 0.13, alpha: 1))
-                context.fill(CGRect(origin: origin, size: CGSize(width: crop.width * scale, height: crop.height * scale)))
-                let rep = try XCTUnwrap(SoftwareCursorOverlay.snapshotForTesting(
-                    name: "Claude", status: state.1, ripple: state.2, indicator: state.3, press: state.4,
-                    agentNumber: state.5, scale: scale))
-                let image = try XCTUnwrap(rep.cgImage)
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let sheetH = cellH * CGFloat(rows.count + 1)
+        context.setFillColor(CGColor(gray: 0.5, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: CGFloat(width) / scale, height: sheetH))
+        func label(_ text: String, at point: CGPoint, size: CGFloat = 11) {
+            NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size, weight: .medium),
+                                                          .foregroundColor: NSColor.white]).draw(at: point)
+        }
+        for (i, title) in ["light page", "dark page", "busy page", "PURE menu art"].enumerated() {
+            label(title, at: CGPoint(x: labelW + CGFloat(i) * cellW + 8, y: sheetH - cellH + 18))
+        }
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .pure
+        defer { SoftwareCursorGlyphRenderer.style = saved }
+        for (r, row) in rows.enumerated() {
+            let y = sheetH - cellH * CGFloat(r + 2)
+            label(row.name, at: CGPoint(x: 8, y: y + 18))
+            for column in 0..<columns {
+                let cell = CGRect(x: labelW + CGFloat(column) * cellW, y: y, width: cellW, height: cellH)
                 context.saveGState()
-                context.translateBy(x: origin.x - crop.minX * scale, y: origin.y - crop.minY * scale)
-                context.draw(image, in: CGRect(x: 0, y: 0, width: cell.width * scale, height: cell.height * scale))
-                context.restoreGState()
-                if column == 0 {
-                    let label = NSAttributedString(string: state.0, attributes: [
-                        .font: NSFont.systemFont(ofSize: 22, weight: .medium), .foregroundColor: NSColor.gray])
-                    NSGraphicsContext.saveGraphicsState()
-                    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-                    label.draw(at: CGPoint(x: origin.x + 10, y: origin.y + 8))
-                    NSGraphicsContext.restoreGraphicsState()
+                context.clip(to: cell.insetBy(dx: 1, dy: 1))
+                switch column {
+                case 0: context.setFillColor(CGColor(gray: 0.98, alpha: 1)); context.fill(cell)
+                case 1: context.setFillColor(CGColor(gray: 0.11, alpha: 1)); context.fill(cell)
+                case 2: drawBusyPage(in: cell, context: context, seed: r)
+                default: context.setFillColor(CGColor(gray: 0.11, alpha: 1)); context.fill(cell)
                 }
+                if column == 3 {
+                    // PURE's own art at the same size, idle, for comparison.
+                    if r == 0, let art = PureCursorArt.image {
+                        let tip = CGPoint(x: cell.midX - 4, y: cell.midY + 10)
+                        context.interpolationQuality = .high
+                        context.draw(art, in: PureCursorArt.rect(tip: tip, unit: 1))
+                    }
+                } else {
+                    let tip = CGPoint(x: cell.midX - 4, y: cell.midY + 10)
+                    let glyph = CGRect(x: tip.x - SoftwareCursorGlyphMetrics.tipAnchor.x, y: tip.y - SoftwareCursorGlyphMetrics.tipAnchor.y,
+                                       width: SoftwareCursorGlyphMetrics.windowSize.width, height: SoftwareCursorGlyphMetrics.windowSize.height)
+                    SoftwareCursorGlyphRenderer.draw(
+                        in: glyph, context: context,
+                        state: SoftwareCursorGlyphRenderState(rotation: 0, cursorBodyOffset: .zero, fogOffset: .zero,
+                                                              fogOpacity: 0, fogScale: 1, clickProgress: row.press),
+                        ripple: row.ripple, indicator: row.indicator,
+                        typingBlend: row.indicator?.feedback == .typing ? 1 : 0, status: row.status, agentNumber: row.agent)
+                }
+                context.restoreGState()
             }
         }
-        let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        let image = try XCTUnwrap(context.makeImage())
+        let rep = NSBitmapImageRep(cgImage: image)
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: out))
+    }
+
+    /// A made-up web page: header, text lines, a link, a photo-like block and a button.
+    private func drawBusyPage(in cell: CGRect, context: CGContext, seed: Int) {
+        context.setFillColor(CGColor(gray: 1, alpha: 1)); context.fill(cell)
+        context.setFillColor(CGColor(srgbRed: 0.13, green: 0.15, blue: 0.2, alpha: 1))
+        context.fill(CGRect(x: cell.minX, y: cell.maxY - 9, width: cell.width, height: 9))
+        var line = cell.maxY - 15
+        var widths: [CGFloat] = [70, 52, 80, 61, 74, 45]
+        widths.rotate(by: seed)
+        for (i, w) in widths.enumerated() where line > cell.minY {
+            context.setFillColor(i == 2 ? CGColor(srgbRed: 0.1, green: 0.35, blue: 0.9, alpha: 1) : CGColor(gray: 0.35, alpha: 1))
+            context.fill(CGRect(x: cell.minX + 4, y: line, width: min(w, cell.width - 8), height: 2.5))
+            line -= 6
+        }
+        let photo = CGRect(x: cell.midX - 2, y: cell.minY + 4, width: 40, height: 26)
+        if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [
+            CGColor(srgbRed: 0.95, green: 0.55, blue: 0.2, alpha: 1), CGColor(srgbRed: 0.1, green: 0.55, blue: 0.6, alpha: 1),
+        ] as CFArray, locations: [0, 1]) {
+            context.saveGState(); context.clip(to: photo)
+            context.drawLinearGradient(gradient, start: CGPoint(x: photo.minX, y: photo.maxY), end: CGPoint(x: photo.maxX, y: photo.minY), options: [])
+            context.restoreGState()
+        }
+        context.setFillColor(CGColor(srgbRed: 0.85, green: 0.2, blue: 0.3, alpha: 1))
+        context.fill(CGRect(x: cell.minX + 6, y: cell.minY + 6, width: 24, height: 9))
+    }
+}
+
+private extension Array {
+    mutating func rotate(by amount: Int) {
+        guard !isEmpty else { return }
+        let k = ((amount % count) + count) % count
+        self = Array(self[k...] + self[..<k])
     }
 }

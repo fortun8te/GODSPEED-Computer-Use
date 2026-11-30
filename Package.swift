@@ -105,7 +105,9 @@ let package = Package(
         .testTarget(
             name: "OpenComputerUseKitTests",
             dependencies: ["OpenComputerUseKit"],
-            path: "packages/OpenComputerUseKit/Tests/OpenComputerUseKitTests"
+            path: "packages/OpenComputerUseKit/Tests/OpenComputerUseKitTests",
+            // Read by path (see PureCursorTests), not as bundle resources.
+            exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "GuardianInputTests",

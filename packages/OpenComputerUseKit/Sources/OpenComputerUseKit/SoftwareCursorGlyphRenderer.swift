@@ -90,13 +90,14 @@ struct CursorClickRipple {
         radius = reducesMotion ? 9 : 4 + 10 * (1 - fade * fade)
         opacity = 0.55 * strength * fade * fade
         // PURE's ring: 6 -> 22 pt, eased out, fading linearly from 0.55.
-        pureRadius = reducesMotion ? 12 : 6 + 16 * (1 - fade * fade)
-        pureOpacity = reducesMotion ? 0.45 * strength : 0.55 * strength * fade
+        self.progress = reducesMotion ? 0.5 : time
+        self.strength = strength
         self.isSecondary = isSecondary
     }
 
-    let pureRadius: CGFloat
-    let pureOpacity: CGFloat
+    /// 0 at the press, 1 when the ring has faded.
+    let progress: CGFloat
+    let strength: CGFloat
 }
 
 /// A state the cursor shows beside the arrow, apart from moving, clicking, typing, scrolling and dragging.
@@ -113,8 +114,8 @@ enum CursorStatus: String, Equatable, Sendable {
     /// How long a one-shot mark stays; nil while it lasts until replaced.
     var lifetime: CFTimeInterval? {
         switch self {
-        case .done: 0.9
-        case .failed: 1.6
+        case .done: PureCursorLook.doneDuration
+        case .failed: PureCursorLook.problemDuration
         case .hovering, .thinking: nil
         }
     }
@@ -174,6 +175,10 @@ struct CursorColor: Equatable, Sendable {
     let red: CGFloat
     let green: CGFloat
     let blue: CGFloat
+
+    init(red: CGFloat, green: CGFloat, blue: CGFloat) {
+        self.red = red; self.green = green; self.blue = blue
+    }
 
     init?(hex: String?) {
         guard var text = hex?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
@@ -258,7 +263,7 @@ enum SoftwareCursorGlyphRenderer {
     ) {
         let drawingState = state.appKitDrawingState
         let beam = typingBlend ?? (indicator?.feedback == .typing ? 1 : 0)
-        if let ripple, ripple.opacity > 0 {
+        if let ripple, ripple.opacity > 0, style != .pure || backdrop != nil {
             if isPointerStyle, backdrop == nil {
                 drawPointerRipple(ripple, in: bounds, context: context)
             } else {
@@ -266,19 +271,8 @@ enum SoftwareCursorGlyphRenderer {
             }
         }
         if style == .pure, backdrop == nil {
-            // PURE's pointer shows every state on the arrow itself.
-            if let status, status.kind == .thinking { drawWaitingRing(status, in: bounds, context: context) }
-            let hover = status.map { $0.kind == .hovering ? CGFloat(min(1, $0.age / 0.14)) : 0 } ?? 0
-            drawPureArrow(in: bounds, context: context, press: state.clickProgress, hover: hover)
-            drawTypingCaret(in: bounds, context: context, alpha: beam, time: CACurrentMediaTime())
-            if let indicator, indicator.feedback != .typing {
-                drawInteractionIndicator(indicator, in: bounds, context: context)
-            }
-            if let status, status.kind == .done || status.kind == .failed {
-                drawStatusBadge(status, in: bounds, context: context)
-            } else if let agentNumber, beam == 0 {
-                drawAgentBadge(agentNumber, in: bounds, context: context)
-            }
+            drawPure(in: bounds, context: context, press: state.clickProgress, ripple: ripple, indicator: indicator,
+                     typing: beam > 0.5, status: status, agentNumber: agentNumber)
             return
         }
         if let status, status.kind == .hovering {
@@ -322,19 +316,7 @@ enum SoftwareCursorGlyphRenderer {
 
     // MARK: PURE pointer
 
-    /// PURE's mark (the arrow in its app icon), traced from the icon and scaled to a pointer: tip, right wing,
-    /// a slight notch at the back, bottom wing. Points, tip at the origin, y up.
-    static let pureArrowOutline: [CGPoint] = [
-        CGPoint(x: 0, y: 0), CGPoint(x: 18.6, y: -7.0), CGPoint(x: 11.3, y: -11.9), CGPoint(x: 6.2, y: -17.8),
-    ]
-    private static let pureCornerRadii: [CGFloat] = [1.5, 2.3, 1.8, 2.3]
-    /// PURE's red (dark mode accent), and the lighter red at the tip.
-    static let pureRed = NSColor(calibratedRed: 0.898, green: 0.188, blue: 0.310, alpha: 1)
-    static let pureRedLight = NSColor(calibratedRed: 0.957, green: 0.388, blue: 0.482, alpha: 1)
-    static let alertColor = pureRed
-    static let doneColor = NSColor(calibratedRed: 0.204, green: 0.780, blue: 0.349, alpha: 1)
-    /// Where badges sit, just behind the arrow's back (points from the tip, y up).
-    static let pureBadgeCenter = CGPoint(x: 17.2, y: -16.4)
+    static let alertColor = PureCursorLook.problemDotColor
 
     private static func tipPoint(in bounds: CGRect) -> (tip: CGPoint, unit: CGFloat) {
         let unit = bounds.width / SoftwareCursorGlyphMetrics.windowSize.width
@@ -342,184 +324,118 @@ enum SoftwareCursorGlyphRenderer {
                         y: bounds.minY + SoftwareCursorGlyphMetrics.tipAnchor.y * unit), unit)
     }
 
-    static func pureArrowPath(tip: CGPoint, scale: CGFloat) -> CGPath {
-        let points = pureArrowOutline.map { CGPoint(x: tip.x + $0.x * scale, y: tip.y + $0.y * scale) }
-        let path = CGMutablePath()
-        let count = points.count
-        path.move(to: CGPoint(x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2))
-        for step in 1...count {
-            let corner = points[step % count], next = points[(step + 1) % count]
-            path.addArc(tangent1End: corner, tangent2End: next, radius: pureCornerRadii[step % count] * scale)
-        }
-        path.closeSubpath()
-        return path
-    }
-
-    /// PURE's arrow: red with a lighter tip, a fine dark rim and a soft shadow, upright. A click presses it in
-    /// toward the tip; hovering lifts it with a faint red glow.
-    static func drawPureArrow(in bounds: CGRect, context: CGContext, press: CGFloat, hover: CGFloat) {
+    /// PURE's menu-bar pointer with every state drawn in the menu bar's own language.
+    private static func drawPure(in bounds: CGRect, context: CGContext, press: CGFloat, ripple: CursorClickRipple?,
+                                 indicator: CursorInteractionIndicator?, typing: Bool, status: CursorStatusFrame?,
+                                 agentNumber: Int?) {
         let (tip, unit) = tipPoint(in: bounds)
-        let scale = unit * pointerScale * (1 - 0.12 * min(max(press, 0), 1)) * (1 + 0.06 * hover)
-        let path = pureArrowPath(tip: tip, scale: scale)
-        context.saveGState()
-        context.setLineJoin(.round)
-        if hover > 0 {
+        let size = unit * pointerScale
+        if let ripple, ripple.opacity > 0 {
+            let ring = PureCursorLook.ring(progress: ripple.progress)
+            let r = ring.radius * size
             context.saveGState()
-            context.setShadow(offset: .zero, blur: 7 * unit, color: pureRed.withAlphaComponent(0.55 * hover).cgColor)
-            context.addPath(path)
-            context.setFillColor(pureRed.cgColor)
-            context.fillPath()
+            if ripple.isSecondary { context.setLineDash(phase: 0, lengths: [2 * size, 2 * size]) }
+            let c = PureCursorLook.ringColor
+            context.setStrokeColor(CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: ring.alpha * ripple.strength))
+            context.setLineWidth(PureCursorLook.ringWidth * size)
+            context.strokeEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
             context.restoreGState()
         }
-        context.saveGState()
-        context.setShadow(offset: CGSize(width: 0, height: -1 * unit), blur: 3 * unit,
-                          color: NSColor.black.withAlphaComponent(0.4).cgColor)
-        context.addPath(path)
-        context.setFillColor(pureRed.cgColor)
-        context.fillPath()
-        context.restoreGState()
-        // The icon's sheen: lighter toward the tip.
-        context.saveGState()
-        context.addPath(path)
-        context.clip()
-        if let sheen = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                  colors: [pureRedLight.cgColor, pureRed.withAlphaComponent(0).cgColor] as CFArray,
-                                  locations: [0, 1]) {
-            context.drawRadialGradient(sheen, startCenter: CGPoint(x: tip.x + 3 * scale, y: tip.y - 3 * scale), startRadius: 0,
-                                       endCenter: CGPoint(x: tip.x + 3 * scale, y: tip.y - 3 * scale), endRadius: 12 * scale, options: [])
+        var glow: CGFloat = 0, opacity: CGFloat = 1, brighten: CGFloat = 0
+        if let status {
+            let appear = CGFloat(min(1, status.age / 0.18))
+            switch status.kind {
+            case .hovering: glow = PureCursorLook.hoverGlowAlpha * appear
+            case .thinking:
+                let breath = PureCursorLook.breath(at: status.age)
+                glow = breath.glowAlpha * appear
+                opacity = 1 - (1 - breath.opacity) * appear
+            case .done: brighten = PureCursorLook.doneBrighten(at: status.age)
+            case .failed: break
+            }
         }
-        context.restoreGState()
+        let art = PureCursorArt.rect(tip: tip, unit: size, scale: PureCursorLook.pressScale(press: press))
+        PureCursorArt.drawArrow(in: art, context: context, pixelsPerPoint: art.width / PureCursorArt.side,
+                                opacity: opacity, glowAlpha: glow, brighten: brighten)
+        if typing, PureCursorLook.caretVisible(at: CACurrentMediaTime()) {
+            let c = PureCursorLook.caretColor
+            let caret = CGRect(x: tip.x - 4.5 * size, y: tip.y - (PureCursorLook.caretHeight - 3) * size,
+                               width: PureCursorLook.caretWidth * size, height: PureCursorLook.caretHeight * size)
+            context.setFillColor(CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: 0.95))
+            context.addPath(CGPath(roundedRect: caret, cornerWidth: caret.width / 2, cornerHeight: caret.width / 2, transform: nil))
+            context.fillPath()
+        }
+        if let indicator, indicator.feedback != .typing {
+            drawPureIndicator(indicator, tip: tip, size: size, context: context)
+        }
+        if let status, status.kind == .failed {
+            let d = PureCursorLook.problemDotDiameter * size
+            let dot = CGRect(x: art.maxX - 0.5 * size - d, y: art.maxY - 0.5 * size - d, width: d, height: d)
+            context.setFillColor(PureCursorLook.problemDotColor.withAlphaComponent(PureCursorLook.problemDotAlpha(at: status.age)).cgColor)
+            context.fillEllipse(in: dot)
+        } else if let agentNumber {
+            drawNumeral(agentNumber, art: art, size: size, context: context)
+        }
+    }
+
+    /// Scroll and drag marks, thin and pale like the click ring.
+    private static func drawPureIndicator(_ indicator: CursorInteractionIndicator, tip: CGPoint, size: CGFloat, context: CGContext) {
+        let path = CGMutablePath()
+        switch indicator.feedback {
+        case .drag:
+            path.addEllipse(in: CGRect(x: tip.x - 6 * size, y: tip.y - 6 * size, width: 12 * size, height: 12 * size))
+        case .scroll:
+            guard let direction = indicator.feedback.scrollDirection else { return }
+            let center = CGPoint(x: tip.x - 9 * size, y: tip.y - 6 * size)
+            func point(_ along: CGFloat, _ across: CGFloat) -> CGPoint {
+                CGPoint(x: center.x + (along * direction.dx - across * direction.dy) * size,
+                        y: center.y + (along * direction.dy + across * direction.dx) * size)
+            }
+            path.move(to: point(-2, -3.5)); path.addLine(to: point(2, 0)); path.addLine(to: point(-2, 3.5))
+        case .typing:
+            return
+        }
+        let c = PureCursorLook.ringColor
+        context.saveGState()
+        if indicator.feedback == .drag, !indicator.isCompleted { context.setLineDash(phase: 0, lengths: [3 * size, 2 * size]) }
+        context.setLineCap(.round); context.setLineJoin(.round)
         context.addPath(path)
-        context.setStrokeColor(NSColor(calibratedWhite: 0.06, alpha: 0.9).cgColor)
-        context.setLineWidth(0.9 * unit)
+        context.setStrokeColor(CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: 0.7))
+        context.setLineWidth(1.2 * size)
         context.strokePath()
         context.restoreGState()
     }
 
-    /// A click: a thin red ring grows from the tip and fades, with a faint dark edge for light pages.
+    /// A tiny mono numeral on 60% black, beside the arrow's empty lower right.
+    private static func drawNumeral(_ number: Int, art: CGRect, size: CGFloat, context: CGContext) {
+        let text = NSAttributedString(string: "\(number)", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: PureCursorLook.numeralPointSize * size, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ])
+        let textSize = text.size()
+        let box = CGRect(x: art.minX + art.width * 0.62, y: art.minY + art.height * 0.06,
+                         width: max(textSize.width + 4 * size, 10 * size), height: 10.5 * size)
+        context.saveGState()
+        context.setFillColor(CGColor(gray: 0, alpha: PureCursorLook.numeralBackingAlpha))
+        context.addPath(CGPath(roundedRect: box, cornerWidth: 3 * size, cornerHeight: 3 * size, transform: nil))
+        context.fillPath()
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        text.draw(at: CGPoint(x: box.midX - textSize.width / 2, y: box.midY - textSize.height / 2))
+        NSGraphicsContext.restoreGraphicsState()
+        context.restoreGState()
+    }
+
+    /// A click for the system arrow: a thin white ring from the tip.
     static func drawPointerRipple(_ ripple: CursorClickRipple, in bounds: CGRect, context: CGContext) {
         let (tip, unit) = tipPoint(in: bounds)
-        let radius = ripple.pureRadius * unit
-        let ring = CGRect(x: tip.x - radius, y: tip.y - radius, width: radius * 2, height: radius * 2)
+        let ring = PureCursorLook.ring(progress: ripple.progress)
+        let r = ring.radius * unit
         context.saveGState()
-        if ripple.isSecondary { context.setLineDash(phase: 0, lengths: [3 * unit, 2.5 * unit]) }
-        context.setStrokeColor(NSColor.black.withAlphaComponent(ripple.pureOpacity * 0.3).cgColor)
-        context.setLineWidth(2.6 * unit)
-        context.strokeEllipse(in: ring)
-        context.setStrokeColor((style == .pure ? pureRed : .white).withAlphaComponent(ripple.pureOpacity).cgColor)
-        context.setLineWidth(1.8 * unit)
-        context.strokeEllipse(in: ring)
+        context.setStrokeColor(NSColor.white.withAlphaComponent(ring.alpha * ripple.strength).cgColor)
+        context.setLineWidth(unit)
+        context.strokeEllipse(in: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2))
         context.restoreGState()
-    }
-
-    /// Typing: a caret at the arrow's tail, blinking like a text caret.
-    static func drawTypingCaret(in bounds: CGRect, context: CGContext, alpha: CGFloat, time: CFTimeInterval) {
-        guard alpha > 0 else { return }
-        let (tip, unit) = tipPoint(in: bounds)
-        let on = time.truncatingRemainder(dividingBy: 1.06) < 0.62 ? 1.0 : 0.25
-        let x = tip.x + 20.5 * unit, top = tip.y - 11 * unit, bottom = tip.y - 22.5 * unit
-        context.saveGState()
-        context.setAlpha(alpha * on)
-        context.setLineCap(.round)
-        context.move(to: CGPoint(x: x, y: top)); context.addLine(to: CGPoint(x: x, y: bottom))
-        context.setStrokeColor(NSColor.black.withAlphaComponent(0.6).cgColor)
-        context.setLineWidth(3.4 * unit)
-        context.strokePath()
-        context.move(to: CGPoint(x: x, y: top)); context.addLine(to: CGPoint(x: x, y: bottom))
-        context.setStrokeColor(pureRedLight.cgColor)
-        context.setLineWidth(1.8 * unit)
-        context.strokePath()
-        context.restoreGState()
-    }
-
-    /// Waiting: a thin red arc turning around the arrow over a faint track.
-    static func drawWaitingRing(_ status: CursorStatusFrame, in bounds: CGRect, context: CGContext) {
-        let (tip, unit) = tipPoint(in: bounds)
-        let center = CGPoint(x: tip.x + 8 * unit, y: tip.y - 8 * unit)
-        let radius = 15 * unit
-        let appear = CGFloat(min(1, status.age / 0.2))
-        let start = -CGFloat(status.age) * 1.6 * .pi
-        context.saveGState()
-        context.setAlpha(appear)
-        context.setLineCap(.round)
-        context.setStrokeColor(pureRed.withAlphaComponent(0.22).cgColor)
-        context.setLineWidth(1.4 * unit)
-        context.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-        for (width, color) in [(3 * unit, NSColor.black.withAlphaComponent(0.35)), (1.6 * unit, pureRedLight)] {
-            context.addArc(center: center, radius: radius, startAngle: start, endAngle: start + 0.55 * .pi, clockwise: false)
-            context.setStrokeColor(color.cgColor)
-            context.setLineWidth(width)
-            context.strokePath()
-        }
-        context.restoreGState()
-    }
-
-    /// A small round badge behind the arrow: a green tick (done), a red cross (failed) or an agent number.
-    static func drawBadge(in bounds: CGRect, context: CGContext, fill: NSColor, alpha: CGFloat, pop: CGFloat,
-                          glyph: (CGContext, CGPoint, CGFloat) -> Void) {
-        guard alpha > 0 else { return }
-        let (tip, unit) = tipPoint(in: bounds)
-        let center = CGPoint(x: tip.x + pureBadgeCenter.x * unit, y: tip.y + pureBadgeCenter.y * unit)
-        let r = 5.2 * unit * (0.7 + 0.3 * pop)
-        context.saveGState()
-        context.setAlpha(alpha)
-        context.setShadow(offset: CGSize(width: 0, height: -0.6 * unit), blur: 2 * unit, color: NSColor.black.withAlphaComponent(0.4).cgColor)
-        context.setFillColor(fill.cgColor)
-        context.fillEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-        context.restoreGState()
-        context.saveGState()
-        context.setAlpha(alpha)
-        context.setStrokeColor(NSColor(calibratedWhite: 0.06, alpha: 0.9).cgColor)
-        context.setLineWidth(0.8 * unit)
-        context.strokeEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-        glyph(context, center, r)
-        context.restoreGState()
-    }
-
-    static func drawStatusBadge(_ status: CursorStatusFrame, in bounds: CGRect, context: CGContext) {
-        let unit = bounds.width / SoftwareCursorGlyphMetrics.windowSize.width
-        let pop = CGFloat(min(1, status.age / 0.12))
-        switch status.kind {
-        case .done:
-            drawBadge(in: bounds, context: context, fill: doneColor, alpha: status.fade, pop: pop) { context, c, r in
-                context.setLineCap(.round); context.setLineJoin(.round)
-                context.move(to: CGPoint(x: c.x - r * 0.45, y: c.y + r * 0.02))
-                context.addLine(to: CGPoint(x: c.x - r * 0.1, y: c.y - r * 0.33))
-                context.addLine(to: CGPoint(x: c.x + r * 0.48, y: c.y + r * 0.36))
-                context.setStrokeColor(NSColor.white.cgColor)
-                context.setLineWidth(1.5 * unit)
-                context.strokePath()
-            }
-        case .failed:
-            drawBadge(in: bounds, context: context, fill: pureRed, alpha: status.fade, pop: pop) { context, c, r in
-                let s = r * 0.36
-                context.setLineCap(.round)
-                context.move(to: CGPoint(x: c.x - s, y: c.y - s)); context.addLine(to: CGPoint(x: c.x + s, y: c.y + s))
-                context.move(to: CGPoint(x: c.x - s, y: c.y + s)); context.addLine(to: CGPoint(x: c.x + s, y: c.y - s))
-                context.setStrokeColor(NSColor.white.cgColor)
-                context.setLineWidth(1.5 * unit)
-                context.strokePath()
-            }
-        case .hovering, .thinking:
-            break
-        }
-    }
-
-    /// With more than one agent on screen, a small dark badge with this agent's number.
-    static func drawAgentBadge(_ number: Int, in bounds: CGRect, context: CGContext) {
-        let unit = bounds.width / SoftwareCursorGlyphMetrics.windowSize.width
-        drawBadge(in: bounds, context: context, fill: NSColor(calibratedWhite: 0.1, alpha: 1), alpha: 1, pop: 1) { _, c, r in
-            let text = NSAttributedString(string: "\(number)", attributes: [
-                .font: NSFont.systemFont(ofSize: 7.5 * unit, weight: .bold),
-                .foregroundColor: NSColor.white,
-            ])
-            let size = text.size()
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-            text.draw(at: CGPoint(x: c.x - size.width / 2, y: c.y - size.height / 2 + 0.3 * unit))
-            NSGraphicsContext.restoreGraphicsState()
-            _ = r
-        }
     }
 
     /// Hovering (other styles): a still ring around the tip, faded in quickly.

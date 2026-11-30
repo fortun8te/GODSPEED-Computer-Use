@@ -192,7 +192,7 @@ The MCP proxy uses known client names from initialization. Overlapping cursors w
 | `OPEN_COMPUTER_USE_CURSOR_LABEL` | on | Show the agent's name beside its cursor. |
 | `OPEN_COMPUTER_USE_CURSOR_FLOAT` | off | Draw above every window. |
 | `OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS` | 6 | Seconds before the idle cursor fades. |
-| `OPEN_COMPUTER_USE_CURSOR_STYLE` | pure | PURE's red logo arrow, every state on the arrow, no label. `system` draws the macOS arrow, `glass` the leaning glass dart, `classic` the original grey artwork. Env only. |
+| `OPEN_COMPUTER_USE_CURSOR_STYLE` | pure | PURE's menu-bar pointer art, every state on the arrow, no label. `system` draws the macOS arrow, `glass` the leaning glass dart, `classic` the original grey artwork. Env only. |
 | `OPEN_COMPUTER_USE_CURSOR_ASYNC` | on | Cursor work is queued and played by a display-synced frame clock; actions never wait for it. Env only. |
 
 Helpers (referee and vision):
@@ -364,19 +364,21 @@ How the cursor moves:
 - When a target window moves mid-flight, the cursor bends toward the new spot without a corner. Across offset displays it banks through the shared edges, over any number of displays. A display behind a real gap makes it reappear there instead.
 - The name tag sits beside the arrow, just right of its tip. Next to a display's right or bottom edge it moves to the other side.
 
-What the cursor shows (PURE's pointer: the red arrow from PURE's app icon, fine dark rim, soft shadow; no name label):
+What the cursor shows (PURE's menu-bar pointer: its MenuCursor art, about 21 pt, faint 0.5 pt rim, soft shadow; no label):
 
 | State | Shown as |
 |---|---|
 | Moving | The arrow glides, upright. |
-| Hovering | The arrow lifts slightly with a soft red glow until the next move. |
-| Clicking | The arrow presses in and a thin red ring grows from the tip. A dashed ring marks a secondary click. |
-| Typing | A blinking caret behind the arrow. |
-| Scrolling, dragging | A chevron in the scroll direction; a dashed circle while dragging. |
-| Waiting | A thin ring turns around the arrow while a call reads, waits or checks with nothing to move (after 0.3 s). |
-| Done | A green tick badge for about a second after a successful action, once its click has played. |
-| Failed | A red cross badge for about 1.5 s. Reads that find nothing do not count as failures. |
-| Several agents | A small dark number badge, only while two or more agents' cursors are on screen. |
+| Hovering | PURE's pink glow until the next move. |
+| Clicking | The arrow presses to 0.88 and back within 160 ms; a thin 1 pt ring grows from the tip and fades (at most 38%). |
+| Typing | A slim 1.5 pt caret beside the tip, blinking. |
+| Scrolling, dragging | A thin pale chevron in the scroll direction; a thin dashed circle while dragging. |
+| Waiting | The glow breathes like PURE's menu bar live state (1.6 s) while a call reads, waits or checks with nothing to move (after 0.3 s). |
+| Done | One soft brighten of the arrow (0.45 s) after a successful action, once its click has played. |
+| Failed | The menu bar's 4 pt red dot at the top right for about 1.5 s. Reads that find nothing do not count. |
+| Several agents | A tiny mono numeral on 60% black, only while two or more agents' cursors are on screen. |
+
+The page cursor in the Chrome workspace extension uses the same art and states.
 
 The overlay never takes focus or clicks. It is one still, click-through panel per display; only the arrow's layer moves, at the display's refresh rate.
 
