@@ -2682,10 +2682,10 @@ final class OpenComputerUseKitTests: XCTestCase {
 
     func testVisualCursorIdleHideIsShortByDefaultAndConfigurable() {
         // Long enough to bridge the calls of one batch, short enough to be gone soon after.
-        XCTAssertEqual(visualCursorPostInteractionIdleTimeout(environment: [:]), 3)
+        XCTAssertEqual(visualCursorPostInteractionIdleTimeout(environment: [:]), 6)
         XCTAssertEqual(visualCursorPostInteractionIdleTimeout(environment: ["OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS": "30"]), 30)
         XCTAssertEqual(visualCursorPostInteractionIdleTimeout(environment: ["OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS": "0"]), 0.2)
-        XCTAssertEqual(visualCursorPostInteractionIdleTimeout(environment: ["OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS": "soon"]), 3)
+        XCTAssertEqual(visualCursorPostInteractionIdleTimeout(environment: ["OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS": "soon"]), 6)
     }
 
     func testCursorPanelReordersWhenForcedEvenIfTargetWindowDidNotChange() {

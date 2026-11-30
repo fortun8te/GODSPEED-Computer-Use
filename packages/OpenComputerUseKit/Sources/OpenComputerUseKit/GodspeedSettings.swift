@@ -17,7 +17,8 @@ import Foundation
 ///       "recipes": true,                   -> OPEN_COMPUTER_USE_RECIPES
 ///       "browser": true,                   -> OPEN_COMPUTER_USE_BROWSER
 ///       "background_only": true,            -> OPEN_COMPUTER_USE_BACKGROUND_ONLY
-///       "strict_background": true          -> OPEN_COMPUTER_USE_STRICT_BACKGROUND
+///       "strict_background": true,         -> OPEN_COMPUTER_USE_STRICT_BACKGROUND
+///       "appGlow": true                    -> OPEN_COMPUTER_USE_APP_GLOW (rim light around the window being driven)
 ///     }
 ///
 /// The file is checked for changes as requests read settings.
@@ -53,6 +54,9 @@ enum GodspeedSettings {
         func flag(_ key: String) -> String? {
             guard let number = settings[key] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
             return number.boolValue ? "1" : "0"
+        }
+        if let value = settings["gsd1_url"] as? String {
+            variables["OPEN_COMPUTER_USE_GSD1_URL"] = value
         }
         if let value = settings["gsd1_url"] as? String {
             variables["OPEN_COMPUTER_USE_GSD1_URL"] = value
@@ -110,6 +114,8 @@ enum GodspeedSettings {
         if let value = flag("background_only") { variables["OPEN_COMPUTER_USE_BACKGROUND_ONLY"] = value }
         if let value = flag("relay_grant") { variables["OPEN_COMPUTER_USE_RELAY_GRANT"] = value }
         if let value = flag("browser") { variables["OPEN_COMPUTER_USE_BROWSER"] = value }
+        // The rim light around the window an agent acts on (default on).
+        if let value = flag("appGlow") ?? flag("app_glow") { variables["OPEN_COMPUTER_USE_APP_GLOW"] = value }
         return variables
     }
 

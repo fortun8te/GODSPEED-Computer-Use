@@ -213,6 +213,11 @@ enum MacOSAppAgentProxy {
                 environment = addingCursorClientName(to: environment, initializeLine: line)
             }
 
+            // The agent exited between calls (a reinstall or its idle exit): nothing was sent on the old
+            // connection, so connect to (or start) the current agent instead of ending this MCP session.
+            if client.peerClosed {
+                client = try connectOrLaunchAgent(socketPath: socketPath)
+            }
             // No run loop drains this thread's autorelease pool either: one per request.
             try autoreleasepool {
                 do {
@@ -248,6 +253,16 @@ enum MacOSAppAgentProxy {
                 } catch let lost as AppAgentConnectionLost {
                     if let id = jsonRPCRequestID(line) {
                         let reply = Self.mcpFailureReply(id: id, message: lost.localizedDescription, delivery: .outcomeUnknown)
+                        if let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
+                            output.writeLine(data)
+                        }
+                    }
+                } catch let closed as AppAgentConnectionClosed {
+                    // The agent went away after this request went out (reinstall, crash or quit). Say so;
+                    // the next request reconnects to (or starts) the current agent, so the session stays alive.
+                    if let id = jsonRPCRequestID(line) {
+                        let reply = Self.mcpFailureReply(id: id, message: closed.errorDescription ?? "restarted",
+                                                         delivery: .outcomeUnknown)
                         if let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
                             output.writeLine(data)
                         }
@@ -683,6 +698,14 @@ private final class AppAgentConnection: @unchecked Sendable {
                     }
                     return ["response": response ?? NSNull()]
                 }
+                // list_apps only reads running apps and Spotlight. It must not queue behind a long desktop or
+                // browser call: a wedged exclusive holder used to make it fail with "app agent is busy" after 45 s.
+                if let payload, AppAgentDiscovery.accepts(payload) {
+                    let response = ClientScope.with(client) {
+                        server.handle(line: line, admissionMs: admissionMs())
+                    }
+                    return ["response": response ?? NSNull()]
+                }
                 let admission = AppAgentAdmission.shared
                 if let payload, let client, !client.isEmpty,
                    let mode = AppAgentBrowserRead.mode(payload, client: ClientScope.sanitized(client),
@@ -897,6 +920,16 @@ private let cursorClientNameEnvironmentKey = "OPEN_COMPUTER_USE_CURSOR_CLIENT_NA
 
 /// Match only canonical requests. Batches and actions with shared side
 /// effects use exclusive admission.
+enum AppAgentDiscovery {
+    /// A plain `list_apps` call: no arguments to act on, nothing to serialize against.
+    static func accepts(_ payload: [String: Any]) -> Bool {
+        guard payload["method"] as? String == "tools/call",
+              let params = payload["params"] as? [String: Any], params["name"] as? String == "list_apps"
+        else { return false }
+        return ((params["arguments"] as? [String: Any]) ?? [:]).isEmpty
+    }
+}
+
 enum AppAgentBrowserRead {
     private static let common: Set<String> = ["action", "tab_id"]
     private static let arguments: [String: Set<String>] = [
@@ -990,6 +1023,13 @@ enum AppAgentEnvironment {
 }
 
 /// The app agent did not answer in time. The call is stopped; the agent and its other work are left running.
+/// The app agent went away mid-call (reinstall, crash or quit). The request was written, so it may have run.
+struct AppAgentConnectionClosed: LocalizedError {
+    var errorDescription: String? {
+        "GODSPEED restarted during this call. It may have acted: read the current state before retrying."
+    }
+}
+
 struct AppAgentResponseTimeout: LocalizedError {
     var errorDescription: String? {
         "Open Computer Use.app did not answer within \(Int(AppAgentSocketClient.responseTimeout)) seconds. The action may have taken effect. Inspect the current state before retrying."
@@ -1150,6 +1190,8 @@ final class AppAgentSocketClient: @unchecked Sendable {
         else {
             invalidateConnection()
             if cancellation?.isCancelled == true { throw RequestCancellation.Cancelled(deliveryState: .outcomeUnknown) }
+            // No reply at all means the agent went away (reinstall, crash or quit); a garbled reply does not.
+            if responseLine == nil { throw AppAgentConnectionClosed() }
             throw AppAgentConnectionLost()
         }
 
@@ -1169,6 +1211,14 @@ final class AppAgentSocketClient: @unchecked Sendable {
                   "kind": "mcp", "line": String(decoding: rpc, as: UTF8.self),
               ]) else { return nil }
         return envelope + Data([10])
+    }
+
+    /// True when the agent has closed this connection (it exited between calls). Never blocks.
+    var peerClosed: Bool {
+        var byte: UInt8 = 0
+        let count = recv(fileno(file), &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+        if count == 0 { return true }
+        return count < 0 && ![EAGAIN, EWOULDBLOCK, EINTR].contains(errno)
     }
 
     func waitForDisconnect() -> Bool {

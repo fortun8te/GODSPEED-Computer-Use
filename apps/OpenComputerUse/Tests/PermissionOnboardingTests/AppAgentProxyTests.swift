@@ -88,6 +88,16 @@ final class AppAgentProxyTests: XCTestCase {
         XCTAssertTrue(client.needsReconnect)
     }
 
+    func testAgentThatGoesAwayMidCallSaysItRestarted() throws {
+        let (client, peer) = try socketPair()
+        shutdown(peer, SHUT_WR)
+        defer { close(peer) }
+        XCTAssertThrowsError(try client.request(["kind": "agentInfo"])) { error in
+            XCTAssertTrue(error is AppAgentConnectionClosed, "\(error)")
+        }
+        XCTAssertTrue(client.needsReconnect)
+    }
+
     func testResponseTimeoutSignalsDisconnectBeforeAnotherRequestArrives() throws {
         let (client, peer) = try socketPair(requestTimeout: timeval(tv_sec: 0, tv_usec: 100_000))
         defer { close(peer) }

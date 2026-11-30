@@ -52,9 +52,10 @@ GODSPEED agent (the app, started by macOS so grants stick to it)
 - **Final reads**. `return_state: false` can skip the final tree when a direct file, exact native field, or URL check supplies the requested evidence. Missing evidence triggers a recovery read. A presence check that was already true before the batch remains weak evidence.
 - **Wait steps**. Godspeed can check for a window, matching text, or busy indicator before taking a full read. The full read still confirms the wait. Busy checks make up to four accessibility reads at a time.
 - **Action readback**. The dialog check reuses the action's window read when available. A verified field write can use the next scheduled read. Batch effect checks can reuse a complete read of the same window when it shows a change. A delayed result or a change of window can require another read.
+- **Delivery in every reply**: a failed call says in plain words whether anything reached the app ("Nothing was sent." or "It may have acted: read the current state before retrying."), and every trajectory row records `delivery_state`. If the app agent restarts mid-session (a reinstall), the MCP connection reconnects by itself; a call that was in flight reports that it may have acted.
 - **Change-only replies**: the final read is compared with what the model last saw for that app. Only changed lines are sent. If an element's number moved, the full state is sent instead. If nothing changed, the reply says so.
 - **Condensed trees**: long rows are collapsed, text is cut at 160 characters, and container noise is dropped. Every element number the model can act on stays the same.
-- **Referee and vision hooks**: both are off by default (see settings). The referee adds one hint line. Vision finds a labelled element on a screenshot when no accessibility element matches, then clicks there.
+- **Referee and vision hooks**: both are off by default (see settings). The referee adds one hint line. Vision finds a labelled element on a screenshot when no accessibility element matches, then clicks there. When the local helper is down or its decision model is not loaded, the hint is skipped at once instead of waiting for the timeout, and the model is warmed for the next batch.
 - The [headless learning bench](../scripts/flywheel/README.md) exports scrubbed fixture receipts on demand and compares local model candidates before any manual update.
 - **Browser**: `browser` with `action`: `open`, `go`, `read`, `click`, `drag`, `type`, `key`, `peek` (up to 6 URLs, 3 parallel lanes), `tabs`, `use_tab`, `wait`, `info`, `upload`. Click and type use the Chrome DevTools Protocol on that one tab, so the tab the user is reading is never touched.
 
@@ -76,7 +77,7 @@ Godspeed uses routes that avoid app activation, temporary key focus, and physica
 
 Focus borrowing is off by default. When explicitly enabled with `OPEN_COMPUTER_USE_FOCUS_BORROW=1`, it can bring an app forward for a dialog or a batch sent with `foreground: true`. Strict background mode and `OPEN_COMPUTER_USE_BACKGROUND_ONLY=1` both disable focus borrowing. Strict mode also refuses routes that temporarily make a background window key.
 
-With borrowing off, the background route is always tried first. A step that fails only because it needs the app in front (a Save, Export or Open menu item or save chord, the save panel's Save As route, typing into a dialog editor, a `foreground: true` batch) returns `BACKGROUND_UNSUPPORTED: This needs focus borrowing: set OPEN_COMPUTER_USE_FOCUS_BORROW=1 or allow it in Settings`.
+With borrowing off, the background route is always tried first. A step that fails only because it needs the app in front (a Save, Export or Open menu item or save chord, the save panel's Save As route, typing into a dialog editor, a `foreground: true` batch) returns `BACKGROUND_UNSUPPORTED: This step needs foreground focus, so no action was sent. Do not bring the app forward; use a background-safe route or leave it pending.`
 
 ### Local action policy
 

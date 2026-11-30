@@ -141,6 +141,18 @@ public struct ToolCallResult: @unchecked Sendable {
         )
     }
 
+    /// A thrown failure as the agent reads it: the message plus one plain sentence on whether anything
+    /// reached the app, unless the message already says so. Agents read the text, not `_meta`; an error
+    /// must never read as proof that nothing happened (30 Nov 2026 audit).
+    static func failureReply(_ error: Error) -> ToolCallResult {
+        let base = failure(error)
+        guard let text = base.primaryText else { return base }
+        let noted = DeliveryState.withNote(text, base.deliveryState)
+        guard noted != text else { return base }
+        return ToolCallResult(content: [.text(noted)], isError: true, failureCode: base.failureCode,
+                              deliveryState: base.deliveryState)
+    }
+
     public static func text(_ text: String, isError: Bool = false, deliveryState: DeliveryState? = nil) -> ToolCallResult {
         ToolCallResult(content: [.text(text)], isError: isError, deliveryState: deliveryState)
     }

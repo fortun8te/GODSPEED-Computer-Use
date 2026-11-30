@@ -7,7 +7,7 @@ Use Godspeed for Mac apps and Chrome.
 - For a bounded Mac task with a concrete final check but unknown steps, use handoff with app, goal, done_when and any text values. It reads and acts locally. If it stops, use its receipt and continue only the remaining work.
 - Keep a stopped batch's token across context resets. Use batch with inspect_resume to recover compact progress, then resume only eligible unsent steps with fresh values. Inspection does not execute or consume the checkpoint.
 - For a single action, use its tool. Use query or compact get_app_state to identify controls and browser find for web controls. Request screenshots when needed.
-- Keep work in the background. Check uncertain delivery before retrying. Sending, deleting or purchasing needs user authorization; honor authorization already given for this task.
+- Keep work in the background. Check uncertain delivery before retrying. Ask before sending, deleting or purchasing.
 """
 
 public final class StdioMCPServer {
@@ -125,7 +125,7 @@ public final class StdioMCPServer {
                         try recordOperations ? withOperationJournal(call) : call()
                     }
                 } catch {
-                    let reply = telemetry.reply(ToolCallResult.failure(error))
+                    let reply = telemetry.reply(ToolCallResult.failureReply(error), startedAt: startedAt)
                     trajectory.recordFailedToolCall(name: name, arguments: arguments, error: error, startedAt: startedAt,
                                                     admissionMs: admissionMs, telemetry: telemetry.snapshot())
                     return try encodeJSONRPCResult(id: id, result: reply)
@@ -142,7 +142,7 @@ public final class StdioMCPServer {
                     }
                     memory.recordShown(app: app, text: state)
                 }
-                let response = telemetry.reply(reply)
+                let response = telemetry.reply(reply, startedAt: startedAt)
                 trajectory.recordToolCall(name: name, arguments: arguments, result: result, startedAt: startedAt,
                                           admissionMs: admissionMs, telemetry: telemetry.snapshot())
                 return try encodeJSONRPCResult(id: id, result: response)
@@ -157,7 +157,7 @@ public final class StdioMCPServer {
                 return try encodeJSONRPCError(id: id, code: -32601, message: "Method not found: \(method ?? "")")
             }
         } catch {
-            return try? encodeJSONRPCResult(id: id, result: ToolCallResult.failure(error).asDictionary)
+            return try? encodeJSONRPCResult(id: id, result: ToolCallResult.failureReply(error).asDictionary)
         }
     }
 

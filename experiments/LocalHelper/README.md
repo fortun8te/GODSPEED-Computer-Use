@@ -39,6 +39,16 @@ The setup adds a loopback helper on port 18765. In a fresh MCP session, `local_d
 
 The adapter and base artifacts carry Liquid AI's LFM Open License terms. See the model release's LICENSE and NOTICE.
 
+## GSD1 Mac candidates
+
+The optional `gsd1_mac_helper.py` serves Mac MLX exports of the trained Action, Read, and Recover adapters. It binds to a separate loopback port. `/gsd1/score` accepts a role, state, and the role's typed choice question. Only one tuned role stays resident at a time; a role switch unloads the previous checkpoint. Once every checkpoint has been idle past its limit, the helper exits so MLX returns its graphics memory, and the next request starts it again.
+
+`GSD1_CHOOSE_MODEL=action` tests the native chooser contract with the Action adapter. The installed chooser stays on stock while the Action candidate admits a wrong action on captured fixture inputs. Read and Recover have their own typed contracts and aren't replacements for the existing four-label completion checker.
+
+The Mac Recover checkpoint passed all 232 held-out typed recovery cases, with zero incorrect retry choices and 106 ms median inference. Use it for typed recovery scoring when independent readback is available.
+
+A build with `local_decision` exposes it when `gsd1_url` in Godspeed settings (or `OPEN_COMPUTER_USE_GSD1_URL`) points to the loopback helper. The tool takes `role`, `state`, and the typed `question`. The installed Mac launcher uses port 18765 in typed-only mode. All clients share one resident tuned checkpoint. The separate stock helper handles standard decisions and vision.
+
 ## Candidate routing
 
 The routine completion checker and vision still use their stock service contracts. Keep stock for autonomous choice and generic completion until alternatives pass their matching live input and outcome checks. For the typed tool, Action needs observed controls, Read needs scoped read evidence, and Recover needs delivery plus independent readback. An uncertain score yields no recommendation; a recommendation carries no input dispatch or completion claim.

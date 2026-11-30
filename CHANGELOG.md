@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.13
+
+- The local decision helper quits after about three idle minutes and starts on demand; the vision model loads only when needed.
+- Every failure says whether anything was sent, and log rows record delivery.
+- A missing app fails at once with "Nothing was sent" instead of waiting.
+- MCP connections survive a Godspeed restart; the local install script restarts only the app agent.
+- Mixed native and browser-helper batches run in order and stop at the first failure; icon-only buttons resolve by accessible name.
+- Background actions never take focus; stale focus-borrowing wording is gone.
+
 ## 1.1.12
 
 ### Install and distribution

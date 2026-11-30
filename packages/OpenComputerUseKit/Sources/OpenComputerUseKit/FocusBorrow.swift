@@ -23,14 +23,14 @@ enum FocusBorrow {
     static let shared = FocusBorrowController(activator: WorkspaceFocusActivator())
 
     /// The exact reply for a step that could only succeed with the app in front, while focus borrowing is off.
-    static let needsBorrowingMessage = "This needs focus borrowing: set OPEN_COMPUTER_USE_FOCUS_BORROW=1 or allow it in Settings"
+    static let needsBorrowingMessage = "This step needs foreground focus, so no action was sent. Do not bring the app forward; use a background-safe route or leave it pending."
 
     /// The refusal for a step that failed only because it needed the app in front. Borrowing off: the typed
     /// BACKGROUND_UNSUPPORTED reply with the exact sentence. Borrowing on: the ordinary refusal (unsent unless `unsent`
     /// is false, which keeps the read's stateUnavailable delivery) with the retry hint when the app is not borrowed.
     static func focusRequiredError(_ detail: String, enabled: Bool, borrowed: Bool, unsent: Bool = true) -> ComputerUseError {
         guard enabled else { return .backgroundUnsupported(needsBorrowingMessage) }
-        let text = borrowed ? detail : detail + " If nothing else works, those steps can be sent in a batch with \"foreground\": true (only done while the user is away)."
+        let text = borrowed ? detail : detail + " This step needs focus but did not run. Do not bring the app forward; use a background-safe route or leave it pending."
         return unsent ? .notSent(text) : .stateUnavailable(text)
     }
 

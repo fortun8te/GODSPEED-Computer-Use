@@ -53,6 +53,15 @@ final class AXSnapshotReadCache: NSObject {
     static func withSnapshot<T>(_ body: () throws -> T) rethrows -> T {
         let cache = RequestConfiguration.environment["OPEN_COMPUTER_USE_DISABLE_AX_READ_CACHE"] == "1"
             ? nil : AXSnapshotReadCache()
+        defer {
+            if let cache, TimingLog.enabled {
+                TimingLog.count("snapshot.ax_batch_reads", cache.batchReads)
+                TimingLog.count("snapshot.ax_single_reads", cache.singleReads)
+                for (name, count) in cache.singleReadNames.sorted(by: { $0.value > $1.value }).prefix(6) {
+                    TimingLog.count("snapshot.ax_single." + name, count)
+                }
+            }
+        }
         return try withCache(cache, body)
     }
 
@@ -64,9 +73,14 @@ final class AXSnapshotReadCache: NSObject {
         return try body()
     }
 
+    /// Round trips to the app made in this walk (OPEN_COMPUTER_USE_DEBUG_TIMING=1 prints them).
+    private(set) var batchReads = 0
+    private(set) var singleReads = 0
+    private(set) var singleReadNames: [String: Int] = [:]
+
     func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         let key = ElementKey(element: element)
-        if prefetched.insert(key).inserted { attributes[key] = batch(element) }
+        if prefetched.insert(key).inserted { attributes[key] = batch(element); batchReads += 1 }
         if Self.arrayNames.contains(name) {
             return array(element, name, limit: Self.maximumArrayRead).values as CFArray
         }
@@ -80,6 +94,8 @@ final class AXSnapshotReadCache: NSObject {
             }
         }
         if let cached = attributes[key]?[name] { return cached.value }
+        singleReads += 1
+        singleReadNames[name, default: 0] += 1
         let (error, value) = single(element, name)
         if error == .success, let value { attributes[key, default: [:]][name] = .value(value); return value }
         if error == .attributeUnsupported || error == .noValue { attributes[key, default: [:]][name] = .absent }

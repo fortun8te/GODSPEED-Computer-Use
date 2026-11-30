@@ -2785,6 +2785,7 @@ public final class ComputerUseService {
             }
 
             delivery = .acknowledged
+            if Self.requiredWindowID != nil { moveVisualCursor(to: cursorTarget) }
             try requireUsableComputerUseSession()
             if Self.requiredWindowID != nil {
                 cursorTarget = visualCursorTarget(for: record, snapshot: snapshot)
@@ -2987,7 +2988,9 @@ public final class ComputerUseService {
                    !SnapshotBuilder.isUsableWindowElement(context.windowElement) {
                     throw windowBindingError(windowID)
                 }
-                return liteSnapshot(context: context, elements: [index: record])
+                let snapshot = liteSnapshot(context: context, elements: [index: record])
+                AgentWindowGlow.noteActionSnapshot(snapshot)
+                return snapshot
             } catch {
                 targetedElements.remove(index)
                 throw error
@@ -3053,6 +3056,16 @@ public final class ComputerUseService {
     func currentSnapshot(for query: String, needScreenshot: Bool = true,
                          recoveryPolicy: SnapshotRecoveryPolicy = .allowActivation,
                          requireStableBounds: Bool = true) throws -> AppSnapshot {
+        let snapshot = try currentSnapshotUnlit(for: query, needScreenshot: needScreenshot, recoveryPolicy: recoveryPolicy,
+                                                requireStableBounds: requireStableBounds)
+        // Only lights while an action tool runs (see AgentWindowGlow.around); reads never do.
+        AgentWindowGlow.noteActionSnapshot(snapshot)
+        return snapshot
+    }
+
+    private func currentSnapshotUnlit(for query: String, needScreenshot: Bool,
+                                      recoveryPolicy: SnapshotRecoveryPolicy,
+                                      requireStableBounds: Bool) throws -> AppSnapshot {
         if let windowID = Self.requiredWindowID {
             try requireUsableComputerUseSession()
             let app: RunningAppDescriptor

@@ -35,6 +35,33 @@ def validate(body):
     return body["role"], state, {"type": "choice", "instructions": instructions, "criteria": options}
 
 
+def sweep(stock, now):
+    """Unload models idle past their limit. True once something was unloaded and nothing is left.
+
+    MLX keeps its graphics memory after an unload (6.9 GB resident was seen on 30 Nov 2026), and only
+    ending the process returns it. The stock janitor ends only under launchd; this helper is started by
+    GODSPEED or its proxy, which start it again on the next request, so it ends whatever its parent.
+    """
+    with stock.lock:
+        freed = False
+        for name in list(stock.models):
+            limit = stock.IDLE_BY_MODEL.get(name, stock.IDLE)
+            if now - stock.last_used.get(name, 0) > limit:
+                del stock.models[name]
+                stock.last_used.pop(name, None)
+                stock.clear_cache()
+                freed = True
+        return freed and not stock.models
+
+
+def janitor(stock, clock=time.time, sleep=time.sleep, leave=os._exit):
+    while True:
+        sleep(30)
+        if sweep(stock, clock()):
+            print("all models idle: exiting to return their memory", flush=True)
+            leave(0)
+
+
 def serve():
     stock = load_stock_service()
     if stock.PORT == 8765:
@@ -103,7 +130,7 @@ def serve():
                 stock.lock.release()
             return self.reply(200, result)
 
-    threading.Thread(target=stock.janitor, daemon=True).start()
+    threading.Thread(target=janitor, args=(stock,), daemon=True).start()
     stock.ThreadingHTTPServer(("127.0.0.1", stock.PORT), Handler).serve_forever()
 
 

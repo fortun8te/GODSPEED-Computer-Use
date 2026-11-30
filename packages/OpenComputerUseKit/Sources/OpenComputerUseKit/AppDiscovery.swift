@@ -176,7 +176,11 @@ enum AppDiscovery {
         if StrictBackground.enabled() {
             throw ComputerUseError.backgroundUnsupported("The requested app is not running.")
         }
-        try launchIfPossible(normalizedQuery)
+        // Nothing to launch (not installed, or blocked): say so now. It used to wait the full 5 s first
+        // (6.6 s for a mistyped app name, measured 30 Nov 2026).
+        guard try launchIfPossible(normalizedQuery) else {
+            throw ComputerUseError.appNotFound(normalizedQuery)
+        }
 
         // Same 5 s limit as before, polled every 50 ms instead of every 250 ms.
         for _ in 0..<100 {
@@ -344,27 +348,24 @@ enum AppDiscovery {
         return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
     }
 
-    private static func launchIfPossible(_ query: String) throws {
+    /// True when a launch was started.
+    private static func launchIfPossible(_ query: String) throws -> Bool {
         if isBundleIdentifierQuery(query) {
-            guard !AppSafetyPolicy.isBlocked(bundleIdentifier: query) else {
-                return
+            guard !AppSafetyPolicy.isBlocked(bundleIdentifier: query),
+                  let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query) else {
+                return false
             }
-
-            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query) {
-                try openApplication(at: appURL)
-            }
-            return
+            try openApplication(at: appURL)
+            return true
         }
 
-        guard let appURL = applicationURL(named: query) else {
-            return
-        }
-
-        if AppSafetyPolicy.isBlocked(bundleIdentifier: Bundle(url: appURL)?.bundleIdentifier) {
-            return
+        guard let appURL = applicationURL(named: query),
+              !AppSafetyPolicy.isBlocked(bundleIdentifier: Bundle(url: appURL)?.bundleIdentifier) else {
+            return false
         }
 
         try openApplication(at: appURL)
+        return true
     }
 
     private static func applicationURL(named query: String) -> URL? {

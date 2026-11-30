@@ -47,6 +47,21 @@ final class AppAgentAdmissionTests: XCTestCase {
         XCTAssertNoThrow(try gate.withAdmission(.exclusive, timeout: 0) {})
     }
 
+    func testListAppsBypassesTheGateButNothingElseDoes() {
+        func call(_ name: String, _ arguments: [String: Any] = [:]) -> [String: Any] {
+            ["method": "tools/call", "params": ["name": name, "arguments": arguments]]
+        }
+        XCTAssertTrue(AppAgentDiscovery.accepts(call("list_apps")))
+        XCTAssertFalse(AppAgentDiscovery.accepts(call("list_apps", ["x": 1])))
+        XCTAssertFalse(AppAgentDiscovery.accepts(call("click", ["app": "Calculator"])))
+        XCTAssertFalse(AppAgentDiscovery.accepts(["method": "tools/list"]))
+        // The gate itself stays exclusive: a held desktop call still refuses a second desktop call.
+        let gate = AppAgentAdmission()
+        XCTAssertNoThrow(try gate.withAdmission(.exclusive) {
+            XCTAssertThrowsError(try gate.withAdmission(.exclusive, timeout: 0) {})
+        })
+    }
+
     func testAllowsThreeDistinctReadersAndOnlyOnePerClient() throws {
         let gate = AppAgentAdmission()
 

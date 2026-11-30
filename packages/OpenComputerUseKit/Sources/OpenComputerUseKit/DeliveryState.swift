@@ -27,6 +27,31 @@ public enum DeliveryState: String, Codable, Sendable {
     /// Compact guidance for an action whose reply could not establish delivery.
     public static let reconcileHint = "Inspect the current state before retrying."
 
+    static let notSentNote = "Nothing was sent."
+    static let unknownNote = "It may have acted: read the current state before retrying."
+
+    /// `message` with a plain delivery sentence, unless it already states delivery.
+    static func withNote(_ message: String, _ state: DeliveryState) -> String {
+        let lower = message.lowercased()
+        let sentence: String
+        switch state {
+        case .notSent:
+            let says = ["nothing was sent", "not sent", "no steps", "nothing ran", "was not run", "no input"]
+            guard !says.contains(where: lower.contains) else { return message }
+            sentence = notSentNote
+        case .outcomeUnknown:
+            let says = ["before retrying", "may have", "inspect", "read the app state", "read the current", "it may"]
+            guard !says.contains(where: lower.contains) else { return message }
+            sentence = unknownNote
+        case .acknowledged, .verified:
+            return message
+        }
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return sentence }
+        let ends = trimmed.last.map { ".!?)\"".contains($0) } ?? false
+        return trimmed + (ends ? " " : ". ") + sentence
+    }
+
     public var metadata: [String: String] {
         var fields = ["delivery_state": rawValue, "safe_retry": safeRetry.rawValue]
         if self == .outcomeUnknown { fields["reconcile"] = Self.reconcileHint }

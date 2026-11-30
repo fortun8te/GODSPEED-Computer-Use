@@ -42,10 +42,21 @@ final class ToolTelemetry: @unchecked Sendable {
     }
 
     func reply(_ result: ToolCallResult) -> [String: Any] {
+        reply(result, floorMs: nil)
+    }
+
+    /// Same reply, for callers whose own start (for example before admission) precedes this
+    /// telemetry's creation. The monotonic measurement stays the floor if the wall clock moved back.
+    func reply(_ result: ToolCallResult, startedAt callerStart: Date) -> [String: Any] {
+        reply(result, floorMs: Date().timeIntervalSince(callerStart) * 1_000)
+    }
+
+    private func reply(_ result: ToolCallResult, floorMs: Double?) -> [String: Any] {
         // Elapsed execution must survive a system-clock adjustment. Finalize before the
         // trajectory is written so a measured zero-helper call is distinguishable from
         // legacy rows that did not collect telemetry.
-        let elapsed = (clock() - startedAt) * 1_000
+        var elapsed = (clock() - startedAt) * 1_000
+        if let floorMs, floorMs.isFinite, floorMs > elapsed { elapsed = floorMs }
         lock.lock()
         if elapsed.isFinite { counters["wall_ms"] = max(0, elapsed) }
         let measurements = counters
