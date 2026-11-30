@@ -110,12 +110,15 @@ enum CursorStatus: String, Equatable, Sendable {
     case done
     /// The step failed. Nothing is retried by the cursor; it only says so.
     case failed
+    /// A key or shortcut was pressed: a keycap with the key shows beside the arrow.
+    case pressing
 
     /// How long a one-shot mark stays; nil while it lasts until replaced.
     var lifetime: CFTimeInterval? {
         switch self {
         case .done: PureCursorLook.doneDuration
         case .failed: PureCursorLook.problemDuration
+        case .pressing: PureCursorLook.keyDuration
         case .hovering, .thinking: nil
         }
     }
@@ -390,6 +393,8 @@ enum SoftwareCursorGlyphRenderer {
                 glow = PureCursorLook.fullGlowAlpha * m.arrowAlpha * (status.age > 0.7 ? 1 : 0)
             case .failed:
                 tip.x += PureCursorLook.shake(at: status.age) * size
+            case .pressing:
+                arrowScale = PureCursorLook.keyMorph(at: status.age).arrowScale
             }
         }
         let typing = PureCursorLook.typingMorph(blend: beam)
@@ -478,6 +483,10 @@ enum SoftwareCursorGlyphRenderer {
             context.restoreGState()
         }
 
+        if let status, status.kind == .pressing, let label = keyLabel {
+            let m = PureCursorLook.keyMorph(at: status.age)
+            if m.capAlpha > 0.01 { drawKeycap(label, beside: home, size: size, alpha: m.capAlpha, scale: m.capScale, context: context) }
+        }
         if let indicator, indicator.feedback != .typing {
             drawPureIndicator(indicator, tip: tip, size: size, context: context)
         }
@@ -491,6 +500,40 @@ enum SoftwareCursorGlyphRenderer {
         }
     }
 
+
+    /// The key being pressed, for the `pressing` state (one cursor per process, set by the overlay).
+    nonisolated(unsafe) static var keyLabel: String?
+
+    /// A small black keycap in Flow's look beside the arrow's lower right, with the key on it.
+    private static func drawKeycap(_ label: String, beside art: CGRect, size: CGFloat, alpha: CGFloat, scale: CGFloat, context: CGContext) {
+        let text = NSAttributedString(string: label, attributes: [
+            .font: NSFont.systemFont(ofSize: 11 * size, weight: .semibold),
+            .foregroundColor: NSColor.white.withAlphaComponent(alpha),
+        ])
+        let textSize = text.size()
+        let h = 19 * size, w = max(h, textSize.width + 12 * size)
+        let center = CGPoint(x: art.maxX + w / 2 - 2 * size, y: art.minY + art.height * 0.32)
+        let frame = CGRect(x: center.x - w * scale / 2, y: center.y - h * scale / 2, width: w * scale, height: h * scale)
+        let r = 5.5 * size * scale
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -2 * size), blur: 5 * size, color: CGColor(gray: 0, alpha: 0.35 * alpha))
+        context.setFillColor(CGColor(gray: 0.04, alpha: 0.94 * alpha))
+        context.addPath(CGPath(roundedRect: frame, cornerWidth: r, cornerHeight: r, transform: nil))
+        context.fillPath()
+        context.restoreGState()
+        context.saveGState()
+        context.setStrokeColor(CGColor(gray: 1, alpha: 0.3 * alpha))
+        context.setLineWidth(0.75 * size)
+        context.addPath(CGPath(roundedRect: frame.insetBy(dx: 0.4 * size, dy: 0.4 * size), cornerWidth: r, cornerHeight: r, transform: nil))
+        context.strokePath()
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        context.translateBy(x: frame.midX, y: frame.midY)
+        context.scaleBy(x: scale, y: scale)
+        text.draw(at: CGPoint(x: -textSize.width / 2, y: -textSize.height / 2))
+        NSGraphicsContext.restoreGraphicsState()
+        context.restoreGState()
+    }
 
     /// Scroll and drag marks, thin and pale like the click ring.
     private static func drawPureIndicator(_ indicator: CursorInteractionIndicator, tip: CGPoint, size: CGFloat, context: CGContext) {

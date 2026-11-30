@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.18
+
+- Key presses get their own cursor state: the arrow ducks aside and a small black keycap with the key ("⌘C", "↩", "esc", "⇧⌘T") pops in beside it, presses down, lets go and leaves (0.7 s).
+
 ## 1.1.17
 
 - No more stars or sparks: a click is a soft pink pulse under three rippling rings, and done is a clean tick.

@@ -2475,6 +2475,10 @@ public final class ComputerUseService {
     }
 
     public func pressKey(app query: String, key: String, keyMethod: KeyMethod = .auto) throws -> ToolCallResult {
+        // The cursor shows the key as a keycap beside the arrow (when the cursor is on screen).
+        if VisualCursorSupport.isEnabled {
+            VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.showKey(key) }
+        }
         let recoveryPolicy = backgroundOnlyMode() ? .readOnly : keyActionSnapshotRecoveryPolicy(for: keyMethod)
         let snapshot = try currentSnapshot(for: query, needScreenshot: false, recoveryPolicy: recoveryPolicy)
         if let action = PrivateClipboard.Action(key: key) {
