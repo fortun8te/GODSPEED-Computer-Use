@@ -391,7 +391,10 @@ enum SkyKeyboardDispatcher {
         try validate(target: target)
         try delivery.check()
 
-        if try ForegroundApplication.pid() == target.pid {
+        guard let foreground = try? ForegroundApplication.pid() else {
+            throw ComputerUseError.notSent("Cannot determine the current foreground application.")
+        }
+        if foreground == target.pid {
             try body()
             return
         }

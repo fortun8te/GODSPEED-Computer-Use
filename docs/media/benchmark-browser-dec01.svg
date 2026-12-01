@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="242" viewBox="0 0 720 242" role="img">
+<title>Matched Godspeed browser form benchmark</title>
+<rect width="720" height="242" rx="14" fill="#14171d"/>
+<g font-family="system-ui, sans-serif" fill="#f3f5f8">
+<text x="22" y="27" font-size="16" font-weight="650">Median time · verified form</text>
+<text x="22" y="59" font-size="13">Chrome</text>
+<rect x="168" y="47" width="410.0" height="15" rx="3" fill="#92a5ba"/>
+<text x="588.0" y="59" font-size="13">1.88 s</text>
+<text x="22" y="88" font-size="13">Ardia</text>
+<rect x="168" y="76" width="115.1" height="15" rx="3" fill="#60d8b8"/>
+<text x="293.1" y="88" font-size="13">0.53 s</text>
+<text x="22" y="139" font-size="16" font-weight="650">Median reply length</text>
+<text x="22" y="171" font-size="13">Chrome</text>
+<rect x="168" y="159" width="306.6" height="15" rx="3" fill="#92a5ba"/>
+<text x="484.6" y="171" font-size="13">516 characters</text>
+<text x="22" y="200" font-size="13">Ardia</text>
+<rect x="168" y="188" width="410.0" height="15" rx="3" fill="#60d8b8"/>
+<text x="588.0" y="200" font-size="13">690 characters</text>
+</g></svg>

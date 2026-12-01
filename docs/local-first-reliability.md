@@ -66,6 +66,10 @@ Optional helper requests share the enclosing task's deadline. Encoding, admissio
 | A save sheet shows only a folder basename | Do not infer the destination from that name. Require the accepted full-path filename or an observed absolute destination before pressing Save. |
 | A saved pending step or completion check contains user values | Require fresh value slots. Normalize aliases before storage, keep completion operators separate from their values and refuse legacy unslotted values. |
 
+In the Mac proxy, a mixed Mac and Ardia batch holds its browser session's place in line while it switches between backends. Other connections can work in their own tabs. Each Ardia stage is checked for unsupported arguments before the batch sends its first action. Cancellation removes queued work and stops a running mixed batch at the next stage boundary. An already dispatched stage may finish, so the receipt preserves what it reported.
+
+A native checkpoint can use the operating system's process start time when Launch Services has no launch date. It still requires the original process lifetime and window. In the menu bar, the mixed batch reports the current backend and step range. A missing completion check is shown as a failed action instead of a finished one.
+
 Recipe replay remains evidence-based. A previous successful recipe is a reusable plan, not proof that the present task is already done or permission to repeat an uncertain side effect. Existing action policy and delivery receipts continue to apply.
 
 The settling budget is a maximum of 700 ms of deliberate delay plus at most three local reads. It is used after an acknowledged but unchanged action, stops early on progress, and does not repeat the action. It is not a measured latency improvement across applications.

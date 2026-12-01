@@ -142,9 +142,24 @@ struct BatchCompletion {
         guard let before, let after, before.target == after.target else { return false }
         switch condition {
         case .appeared(let text):
-            guard before.canProveAbsence, let previous = before.screen, let current = after.screen else { return false }
-            return !DoneCheck.textMatches(previous, text) && DoneCheck.textMatches(current, text)
+            guard let previous = before.screen, let current = after.screen else { return false }
+            let displayPrefix = "Edit field "
+            if case .native = before.target, text.hasPrefix(displayPrefix),
+               DoneCheck.isPlainNumber(String(text.dropFirst(displayPrefix.count))),
+               let oldDisplay = BatchTool.calculatorDisplay(previous),
+               let newDisplay = BatchTool.calculatorDisplay(current) {
+                // Both reads contain the unique Calculator display. Other controls can be omitted
+                // without weakening a check for a change in that display.
+                return !DoneCheck.textMatches(displayPrefix + oldDisplay.input, text)
+                    && DoneCheck.textMatches(displayPrefix + newDisplay.input, text)
+            }
+            return before.canProveAbsence && !DoneCheck.textMatches(previous, text) && DoneCheck.textMatches(current, text)
         case .fieldChanged(let label, let value):
+            if case .native = before.target, DoneCheck.normalizedFieldLabel(label) == "edit field",
+               let previous = before.screen.flatMap(BatchTool.calculatorDisplay),
+               let current = after.screen.flatMap(BatchTool.calculatorDisplay) {
+                return current.input == value && previous.input != current.input
+            }
             if case .browser = before.target {
                 guard let document = before.browserDocument, document == after.browserDocument else { return false }
             } else {
@@ -190,7 +205,7 @@ struct BatchCompletion {
 
     static func native(app: String, windowID: UInt32?) -> Observation? {
         guard let running = try? AppDiscovery.resolveRunning(app),
-              let launch = running.runningApplication.launchDate else { return nil }
+              let launch = running.processLaunchDate else { return nil }
         return SnapshotBuilder.$publishesElementNumbers.withValue(false) {
             guard let snapshot = try? SnapshotBuilder.build(
                 for: running, recoveryPolicy: .readOnly, observation: .init(includeScreenshot: false), windowID: windowID

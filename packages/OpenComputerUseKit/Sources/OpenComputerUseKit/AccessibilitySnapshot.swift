@@ -2677,7 +2677,15 @@ extension SnapshotBuilder {
         let focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
 
         let rootWindow: AXUIElement
-        if let windowID, let named = selectNativeWindow(
+        if let windowID, let matchingRoot,
+           pid(of: matchingRoot) == app.pid,
+           stringValue(of: matchingRoot, attribute: kAXRoleAttribute) == kAXWindowRole as String,
+           boolValue(of: matchingRoot, attribute: kAXMinimizedAttribute) != true,
+           SkyLightSPI.shared.windowID(for: matchingRoot) == windowID {
+            // A live observed top-level window already proves its identity. Re-enumerating
+            // AXWindows can transiently omit it even while the exact root still answers.
+            rootWindow = matchingRoot
+        } else if let windowID, let named = selectNativeWindow(
             listed: copyArray(appElement, attribute: kAXWindowsAttribute) ?? [],
             focused: {
                 // AXWindows leaves sheets out. Check the focus sources that can

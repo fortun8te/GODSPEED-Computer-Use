@@ -62,6 +62,24 @@ final class DoneCheckTests: XCTestCase {
                        .verified(met: ["\"Edit field 69104\" is on screen"]))
     }
 
+    func testPartialCalculatorObservationsCanVerifyOnlyTheUniqueDisplayChange() {
+        let target = BatchCompletion.Target.native(pid: 12, launch: Date(), window: 6)
+        func screen(_ input: String) -> String {
+            "App=com.apple.calculator (pid 12)\n4 text Description: Edit field \(input)"
+        }
+        let before = BatchCompletion.Observation(target: target, screen: screen("34"), canProveAbsence: false)
+        var after = BatchCompletion.Observation(target: target, screen: screen("408"), canProveAbsence: false)
+        let text = DoneCheck.Condition.text("Edit field 408")
+        let field = DoneCheck.Condition.fieldChanged(label: "Edit field", equals: "408")
+        let baseline = BatchCompletion(conditions: [text, field], startedAt: Date(), before: before)
+        XCTAssertTrue(baseline.confirmsTransition(text, after: after))
+        XCTAssertTrue(baseline.meets(field, after: after))
+        XCTAssertFalse(baseline.confirmsTransition(.text("Edit field 40"), after: after))
+        XCTAssertFalse(baseline.meets(.disappeared("Edit field 34"), after: after))
+        after.screen = "4 text Description: Edit field 408"
+        XCTAssertFalse(baseline.confirmsTransition(text, after: after))
+    }
+
     func testTemporalFieldAndURLRequireExactNewValues() throws {
         let field = try XCTUnwrap(DoneCheck.parse(["field": "Name", "equals": "Ada", "since_start": "changed"]).first)
         XCTAssertEqual(try DoneCheck.parse(field.arguments), [field])

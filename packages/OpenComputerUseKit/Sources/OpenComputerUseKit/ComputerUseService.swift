@@ -1119,6 +1119,27 @@ public final class ComputerUseService {
         return nil
     }
 
+    static func calculatorKey(for identifier: String?) -> String? {
+        switch identifier {
+        case "Zero": return "0"
+        case "One": return "1"
+        case "Two": return "2"
+        case "Three": return "3"
+        case "Four": return "4"
+        case "Five": return "5"
+        case "Six": return "6"
+        case "Seven": return "7"
+        case "Eight": return "8"
+        case "Nine": return "9"
+        case "Add": return "+"
+        case "Subtract": return "-"
+        case "Multiply": return "*"
+        case "Divide": return "/"
+        case "Equals": return "="
+        default: return nil
+        }
+    }
+
     public func click(
         app query: String,
         elementIndex: String?,
@@ -1169,12 +1190,29 @@ public final class ComputerUseService {
             let record = try lookupElement(snapshot: snapshot, index: elementIndex)
             try refuseDisabledControl(record, elementIndex: elementIndex)
             let button = MouseButtonKind(rawValue: mouseButton.lowercased()) ?? .left
-            guard try performAXClickSequence(on: record, snapshot: snapshot, button: button, clickCount: clickCount,
-                                             includeNearbyHitTesting: false, allowActivationFallback: false) else {
-                throw ComputerUseError.notSent("The observed control could not be clicked through accessibility.")
-            }
             let target = visualCursorTarget(for: record, snapshot: snapshot)
-            moveVisualCursor(to: target)
+            if backgroundOnlyMode(), requestedMethod == .auto, button == .left, clickCount == 1,
+               snapshot.app.bundleIdentifier == "com.apple.calculator",
+               record.role == kAXButtonRole as String,
+               let windowID = Self.requiredWindowID,
+               let key = Self.calculatorKey(for: record.identifier),
+               SkyLightSPI.shared.capability.isAvailable {
+                // Calculator can process AXPress and still leave the caller waiting.
+                // Choose window-pinned keyboard delivery before sending any action.
+                try requireBoundFocusedWindow(in: snapshot)
+                moveVisualCursor(to: target)
+                try SkyKeyboardDispatcher.pressKey(
+                    target: SkyKeyboardTarget(windowID: windowID, pid: snapshot.app.pid),
+                    key: key,
+                    allowMenuEquivalent: false
+                )
+            } else {
+                guard try performAXClickSequence(on: record, snapshot: snapshot, button: button, clickCount: clickCount,
+                                                 includeNearbyHitTesting: false, allowActivationFallback: false) else {
+                    throw ComputerUseError.notSent("The observed control could not be clicked through accessibility.")
+                }
+                moveVisualCursor(to: target)
+            }
             pulseVisualCursor(at: target, clickCount: clickCount, mouseButton: button)
             return try actionResult(for: query, recoveryPolicy: .readOnly)
         }

@@ -1,5 +1,6 @@
 import AppKit
 import CoreServices
+import Darwin
 import Foundation
 
 public struct RunningAppDescriptor {
@@ -7,6 +8,17 @@ public struct RunningAppDescriptor {
     public let bundleIdentifier: String?
     public let pid: pid_t
     public let runningApplication: NSRunningApplication
+
+    /// Directly launched apps can have a window before Launch Services reports a launch date.
+    var processLaunchDate: Date? {
+        guard !runningApplication.isTerminated else { return nil }
+        if let date = runningApplication.launchDate { return date }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_start_tvsec > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
+    }
 }
 
 struct ListedAppDescriptor {

@@ -20,17 +20,40 @@ struct SkyLightSyntheticFocusContext {
 /// happened while the agent's target was processing its last input event.
 enum ForegroundApplication {
     static func pid() throws -> pid_t {
+        if let pid = accessibilityPID() ?? processManagerPID() { return pid }
+        throw ComputerUseError.stateUnavailable("Cannot determine the current foreground application.")
+    }
+
+    private static func accessibilityPID() -> pid_t? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.2)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            throw ComputerUseError.stateUnavailable("Cannot determine the current foreground application.")
-        }
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         var pid: pid_t = 0
-        guard AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0 else {
-            throw ComputerUseError.stateUnavailable("Cannot determine the current foreground PID.")
-        }
+        guard AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0 else { return nil }
+        return pid
+    }
+
+    private static func processManagerPID() -> pid_t? {
+        // AX can temporarily fail while the target is otherwise responsive. Ask the process
+        // manager directly, and reject a switch that occurs while translating its identifier.
+        typealias GetFront = @convention(c) (UnsafeMutableRawPointer) -> Int16
+        typealias GetPID = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<pid_t>) -> Int32
+        let path = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+        guard let handle = dlopen(path, RTLD_LAZY) else { return nil }
+        defer { dlclose(handle) }
+        guard let getFrontSymbol = dlsym(handle, "GetFrontProcess"),
+              let getPIDSymbol = dlsym(handle, "GetProcessPID") else { return nil }
+        let getFront = unsafeBitCast(getFrontSymbol, to: GetFront.self)
+        let getPID = unsafeBitCast(getPIDSymbol, to: GetPID.self)
+        var serial = ProcessSerialNumber()
+        var after = ProcessSerialNumber()
+        var pid: pid_t = 0
+        guard getFront(&serial) == 0, getPID(&serial, &pid) == 0, pid > 0,
+              getFront(&after) == 0,
+              serial.highLongOfPSN == after.highLongOfPSN,
+              serial.lowLongOfPSN == after.lowLongOfPSN else { return nil }
         return pid
     }
 }

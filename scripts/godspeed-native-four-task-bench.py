@@ -213,7 +213,7 @@ def resume_trial(client, app, root, pinned=False):
         "steps": [
             {"tool": "click", "label": "Digit 3"},
             {"tool": "set_value", "label": "Folder name", "value": "Benchmark folder"},
-            {"tool": "wait", "text": "Folder created", "timeout_ms": 250},
+            {"tool": "wait", "text": "Folder created", "timeout_ms": 1500},
             *({"tool": "click", "label": key} for key in ("Digit 7", "Multiply", "Digit 2", "Digit 4", "Equals")),
         ],
         "done_when": {"appeared": "Result: 888"}, "compact": True,
@@ -223,7 +223,7 @@ def resume_trial(client, app, root, pinned=False):
     if not initial["error"] or not token or "3. wait" not in initial["reply"]:
         return {"task": "Resume a stopped local workflow", "independent_pass": False, "calls": calls}
     calls.append(client.call("click", {"app": app, "label": "Create folder"}))
-    resume_args = {"resume": token[1], "values": {"step-3-text": "Folder created"}}
+    resume_args = {"resume": token[1], "values": {"step-3-text": "Folder created", "batch-done-1-appeared": "Result: 888"}}
     resumed = client.call("batch", resume_args)
     duplicate = client.call("batch", resume_args)
     calls.extend((resumed, duplicate))

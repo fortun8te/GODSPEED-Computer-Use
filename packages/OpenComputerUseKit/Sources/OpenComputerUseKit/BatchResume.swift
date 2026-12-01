@@ -358,7 +358,7 @@ enum BatchResume {
     static func liveState(app: String?, windowID: UInt32?) -> (processID: Int32?, windowID: UInt32?, processLaunchDate: Date?) {
         guard let app, let descriptor = try? AppDiscovery.resolveRunning(app) else { return (nil, nil, nil) }
         let window = (try? SnapshotBuilder.resolveTargetWindow(for: descriptor, windowID: windowID))?.windowID
-        return (descriptor.pid, window, descriptor.runningApplication.launchDate)
+        return (descriptor.pid, window, descriptor.processLaunchDate)
     }
 
     private static func prune(_ folder: URL, now: Date) {

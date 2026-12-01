@@ -6,8 +6,7 @@ import Foundation
 /// crisp at any scale: the art's traced outline, its gradient stops sampled from menu-cursor@3x.png, and the
 /// soft light along its edges. Units below are the art's 54-pixel square, y down.
 enum PureCursorArt {
-    /// The art's square in points. The arrow inside is about 94% of it: 20.7 pt tall.
-    /// 30 Nov 2026: the Mac's own pointer size (about 18 pt tip to tail).
+    /// The unscaled artwork box in points.
     static let side: CGFloat = 19
     /// The tip, as a fraction of the square from its top left.
     static let tipFraction = CGPoint(x: 0.05, y: 0.07)
@@ -83,7 +82,7 @@ enum PureCursorArt {
 
     /// The art's square for a tip at `tip` (y up), at `scale` times its size.
     static func rect(tip: CGPoint, unit: CGFloat, scale: CGFloat = 1) -> CGRect {
-        let size = side * unit * scale
+        let size = side * 0.85 * unit * scale
         return CGRect(x: tip.x - tipFraction.x * size, y: tip.y - (1 - tipFraction.y) * size, width: size, height: size)
     }
 

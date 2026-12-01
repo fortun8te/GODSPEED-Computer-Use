@@ -2,6 +2,34 @@
 
 For bounded local parameter search with matched controls, explicit measurement coverage and held-out qualification, see [Local evaluation and hill climbing](local-evaluation.md). The runner produces an evaluated recommendation; it does not apply settings or change code automatically.
 
+## Matched workflows, 1 December 2026
+
+### Native Codex Computer Use and Godspeed
+
+Both tools passed all four measured runs on an isolated AppKit fixture. The checker read the fixture’s saved result and verified the created folder on disk. Neither fixture recorded an activation.
+
+![Bar charts showing a median of 6.02 seconds for Native Codex and 13.68 seconds for Godspeed, with 2,232 and 1,748 payload tokens respectively](media/benchmark-native-dec01.svg)
+
+| Workload | Native Codex | Godspeed | Runs per tool |
+| --- | ---: | ---: | ---: |
+| 13 actions: calculate, edit a document, select a file and create a folder | 8.59 s | 7.14 s | 1 |
+| 36 actions: repeated document edits and file selections with three checks | 6.02 s | 13.68 s | 3 |
+| 36-action request and reply text | 2,232 tokens | 1,748 tokens | 3 |
+
+The 36-action test varied run order and reports medians. From request through result, Native Codex was 2.27× as fast in this workload and Godspeed used 22% fewer payload tokens. Native grouped actions between three state checks. Godspeed ran one batch with three local waits. The test excluded fixture setup and independent grading. One preliminary native selector miss sent no input and preceded the measured trials.
+
+Both arms executed supplied plans. The reference tokenizer was `o200k_base`, applied separately to the serialized tool arguments and returned text. Provider billing, cached context, reasoning, and open-ended planning are outside this measurement.
+
+### Godspeed browser routes
+
+Ardia and the Chrome bridge each passed three runs of the same localhost form with a visible confirmation. Ardia took 72% less time at the median. Chrome returned 25% fewer characters.
+
+![Bar charts showing verified form time of 1.88 seconds in Chrome and 0.53 seconds in Ardia, with 516 and 690 reply characters respectively](media/benchmark-browser-dec01.svg)
+
+The Ardia route was the local optional proxy integration. These measurements include each route’s own receipt and action overhead. The CSV contains numeric results without the local paths or raw accessibility trees.
+
+[Download the matched benchmark data](media/benchmark-dec01.csv)
+
 ## Release checks
 
 These runs measure the UTF-8 text passed back to the agent. Input token counts depend on the host model and how it serializes tool results.

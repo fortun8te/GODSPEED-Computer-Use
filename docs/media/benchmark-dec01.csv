@@ -1,0 +1,15 @@
+workload,stack,run,wall_seconds,verified,logical_actions,tool_calls,request_tokens,reply_tokens,reply_bytes,reply_characters
+Mac 13 actions,native,13-action,8.587,True,13,1,517,3626,13988,
+Mac 13 actions,godspeed,13-action,7.144,True,13,1,333,929,3382,
+Mac 36 actions,godspeed,36-action-0,13.165,True,36,1,737,1011,3396,
+Mac 36 actions,native,36-action-0,8.067,True,36,1,1100,1150,4467,
+Mac 36 actions,native,36-action-10,5.226,True,36,1,1102,1130,4365,
+Mac 36 actions,godspeed,36-action-10,13.684,True,36,1,737,1011,3412,
+Mac 36 actions,godspeed,36-action-20,14.922,True,36,1,737,1011,3412,
+Mac 36 actions,native,36-action-20,6.022,True,36,1,1102,1130,4367,
+Browser form,Chrome,1,1.884,True,4,1,,,,516
+Browser form,Ardia,2,0.511,True,4,1,,,,690
+Browser form,Ardia,3,0.641,True,4,1,,,,690
+Browser form,Chrome,4,2.017,True,4,1,,,,516
+Browser form,Ardia,5,0.529,True,4,1,,,,690
+Browser form,Chrome,6,1.522,True,4,1,,,,516

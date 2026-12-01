@@ -1734,7 +1734,6 @@ extension ComputerUseToolDispatcher {
                         return evidence.isEmpty ? nil : evidence
                     }
                     guard let state = LeanOutput.stateText(of: result),
-                          DoneCheck.supportsAbsenceCheck(state),
                           !state.contains(SnapshotObservationOptions.accessibilityOmittedNote),
                           !state.contains("the app hides its web content") else { return nil }
                     if let expectedWindow = replayed?.window, BatchRecipes.Window(state: state) != expectedWindow { return nil }
@@ -1743,8 +1742,20 @@ extension ComputerUseToolDispatcher {
                         guard header.count == 3,
                               header.last.map(String.init) == "Window ID: \(verificationWindow)" else { return nil }
                     }
+                    // A partial tree can show a control, but cannot prove a control is absent
+                    // or that a field label is unique.
+                    if !DoneCheck.supportsAbsenceCheck(state) {
+                        let rows = state.split(separator: "\n").filter { LeanOutput.leadingIndex(String($0)) != nil }
+                        guard !rows.isEmpty else { return nil }
+                        if BatchTool.calculatorDisplay(state) != nil, let header = state.split(separator: "\n").first {
+                            return ([header] + rows).joined(separator: "\n")
+                        }
+                        return rows.joined(separator: "\n")
+                    }
                     return state
                 }
+                let completeNativeState = finalScreen != nil
+                    && observation.flatMap(LeanOutput.stateText).map(DoneCheck.supportsAbsenceCheck) == true
                 let evidence = DoneCheck.Evidence(
                     screenText: finalScreen,
                     pageURL: {
@@ -1753,9 +1764,9 @@ extension ComputerUseToolDispatcher {
                         }
                         return pageURL()
                     },
-                    supportsAbsence: lastAttemptedStep?.tool != "browser",
-                    observedFields: lastAttemptedStep?.tool == "browser" || finalScreen != nil
-                        ? (observation?.observedFields ?? []) : nil,
+                    supportsAbsence: lastAttemptedStep?.tool != "browser" && completeNativeState,
+                    observedFields: lastAttemptedStep?.tool == "browser" || completeNativeState
+                        ? (observation?.observedFields ?? []) : [],
                     directlyVerified: browserTextChecks.filter { $0.1 == observation?.browserEvidenceScope }.map(\.0)
                 )
                 let after = temporalEvidence()
