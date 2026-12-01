@@ -41,6 +41,7 @@ public struct ToolCallResult: @unchecked Sendable {
     let browserEvidenceScope: BrowserEvidenceScope?
     let browserFullObservationText: String?
     let observedFields: [DoneCheck.Field]?
+    let nativeCompletion: BatchCompletion.Observation?
     let browserContinuationTabID: Int?
     let browserPreviewPages: [[String: Any]]?
 
@@ -54,7 +55,8 @@ public struct ToolCallResult: @unchecked Sendable {
         browserObservationURL: String? = nil, browserContinuationTabID: Int? = nil,
         browserPreviewPages: [[String: Any]]? = nil, browserFullObservationText: String? = nil,
         browserEvidenceScope: BrowserEvidenceScope? = nil, observedFields: [DoneCheck.Field]? = nil,
-        deliveryState: DeliveryState? = nil, handoffMetrics: [String: Int]? = nil
+        deliveryState: DeliveryState? = nil, handoffMetrics: [String: Int]? = nil,
+        nativeCompletion: BatchCompletion.Observation? = nil
     ) {
         self.content = content
         self.isError = isError
@@ -65,6 +67,7 @@ public struct ToolCallResult: @unchecked Sendable {
         self.browserObservationURL = browserObservationURL
         self.browserEvidenceScope = browserEvidenceScope
         self.observedFields = observedFields
+        self.nativeCompletion = nativeCompletion
         self.browserFullObservationText = browserFullObservationText
         self.browserContinuationTabID = browserContinuationTabID
         self.browserPreviewPages = browserPreviewPages
@@ -123,7 +126,7 @@ public struct ToolCallResult: @unchecked Sendable {
             browserObservationURL: browserObservationURL, browserContinuationTabID: browserContinuationTabID,
             browserPreviewPages: browserPreviewPages, browserFullObservationText: browserFullObservationText,
             browserEvidenceScope: browserEvidenceScope, observedFields: observedFields, deliveryState: deliveryState ?? self.deliveryState,
-            handoffMetrics: handoffMetrics
+            handoffMetrics: handoffMetrics, nativeCompletion: nativeCompletion
         )
     }
 

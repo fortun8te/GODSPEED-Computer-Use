@@ -35,6 +35,11 @@ proxy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proxy)
 proxy.record_godspeed_failure = lambda *args: None
 proxy.ensure_gsd1_ready = lambda: (root / "helper-started").touch()
+original_glow = proxy.Glow
+def legacy_glow():
+    (root / "legacy-glow-started").touch()
+    return original_glow()
+proxy.Glow = legacy_glow
 proxy.main()
 """
 DRIVER = """
@@ -172,6 +177,24 @@ class InstalledProxyWorkflows(unittest.TestCase):
         self.assertEqual(state["tool"], "batch")
         self.assertEqual(state["detail"], "Ardia steps 1-2 of 2")
 
+
+    def test_native_driver_owns_its_window_glow(self):
+        (self.root / "release").touch()
+        self.send(1, "query", {"app": "Finder"})
+        self.assertEqual(self.reply()["id"], 1)
+        self.assertFalse((self.root / "legacy-glow-started").exists())
+
+
+    def test_native_pin_refuses_a_mixed_workflow_before_dispatch(self):
+        (self.root / "release").touch()
+        self.send(1, "batch", {"app":"Finder","pin_window":True,"steps":[
+            {"tool":"click","label":"A fixture control"},
+            {"tool":"browser","action":"read"}]})
+        reply = self.reply()["result"]
+        self.assertTrue(reply["isError"])
+        self.assertIn("pin_window", reply["content"][0]["text"])
+        self.assertFalse((self.root / "native-started").exists())
+        self.assertFalse((self.root / "browser-actions").exists())
 
 if __name__ == "__main__":
     unittest.main()

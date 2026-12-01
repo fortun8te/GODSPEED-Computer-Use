@@ -265,8 +265,7 @@ enum SnapshotBuilder {
 
         try requireUsableComputerUseSession()
 
-        let permissions = PermissionDiagnostics.current()
-        guard permissions.accessibilityTrusted else {
+        guard PermissionDiagnostics.accessibilityGranted else {
             throw ComputerUseError.permissionDenied("Accessibility permission is required. Run `open-computer-use doctor` and grant access to Open Computer Use.")
         }
 
@@ -696,25 +695,30 @@ struct WindowCapture {
 
     /// Exact binding: the window the AX tree was walked from.
     static func resolve(for pid: pid_t, exactWindowID: CGWindowID?, capture: Bool = true) -> WindowCapture? {
-        guard let exactWindowID,
-              let infoList = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]
-        else {
+        guard let exactWindowID else { return nil }
+
+        func resolve(_ options: CGWindowListOption, relativeTo id: CGWindowID) -> WindowCapture? {
+            guard let infoList = CGWindowListCopyWindowInfo(options, id) as? [[String: Any]] else { return nil }
+            for info in infoList {
+                guard
+                    let number = info[kCGWindowNumber as String] as? NSNumber, number.uint32Value == exactWindowID,
+                    let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid,
+                    let layer = info[kCGWindowLayer as String] as? Int,
+                    let boundsDictionary = info[kCGWindowBounds as String] as? NSDictionary,
+                    let bounds = CGRect(dictionaryRepresentation: boundsDictionary), WindowCaptureGeometry.isValid(bounds)
+                else {
+                    continue
+                }
+                let config = capture ? ImageCaptureConfig.current : .defaults
+                return WindowCapture(windowID: exactWindowID, layer: layer, bounds: bounds, image: capture ? captureImage(windowID: exactWindowID, bounds: bounds, config: config) : nil, imageConfig: config)
+            }
             return nil
         }
-        for info in infoList {
-            guard
-                let number = info[kCGWindowNumber as String] as? NSNumber, number.uint32Value == exactWindowID,
-                let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid,
-                let layer = info[kCGWindowLayer as String] as? Int,
-                let boundsDictionary = info[kCGWindowBounds as String] as? NSDictionary,
-                let bounds = CGRect(dictionaryRepresentation: boundsDictionary), WindowCaptureGeometry.isValid(bounds)
-            else {
-                continue
-            }
-            let config = capture ? ImageCaptureConfig.current : .defaults
-            return WindowCapture(windowID: exactWindowID, layer: layer, bounds: bounds, image: capture ? captureImage(windowID: exactWindowID, bounds: bounds, config: config) : nil, imageConfig: config)
-        }
-        return nil
+
+        // Rechecking a pinned window normally needs just that compositor row.
+        // Fall back to the full list if the narrow read cannot confirm it.
+        return resolve(.optionIncludingWindow, relativeTo: exactWindowID)
+            ?? resolve(.optionAll, relativeTo: kCGNullWindowID)
     }
 
     static func resolve(for pid: pid_t, titleHint: String?, capture: Bool = true) -> WindowCapture? {
@@ -2662,30 +2666,41 @@ extension SnapshotBuilder {
             throw ComputerUseError.message("targeted lookup is not supported for fixture apps")
         }
 
-        guard PermissionDiagnostics.current().accessibilityTrusted else {
+        guard PermissionDiagnostics.accessibilityGranted else {
             throw ComputerUseError.permissionDenied("Accessibility permission is required. Run `open-computer-use doctor` and grant access to Open Computer Use.")
         }
 
         let appElement = AXUIElementCreateApplication(app.pid)
         AXUIElementSetMessagingTimeout(appElement, 0.1)
-        // Revalidation must keep the same AX tree.
-        if matchingRoot == nil { _ = enableBestEffortAccessibilityModes(appElement) }
-        let systemWide = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(systemWide, 0.1)
-        // This object changes the process-wide timeout, not just one AX reference.
-        defer { AXUIElementSetMessagingTimeout(systemWide, 0) }
-        let focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
-
-        let rootWindow: AXUIElement
         if let windowID, let matchingRoot,
            pid(of: matchingRoot) == app.pid,
            stringValue(of: matchingRoot, attribute: kAXRoleAttribute) == kAXWindowRole as String,
            boolValue(of: matchingRoot, attribute: kAXMinimizedAttribute) != true,
-           SkyLightSPI.shared.windowID(for: matchingRoot) == windowID {
-            // A live observed top-level window already proves its identity. Re-enumerating
-            // AXWindows can transiently omit it even while the exact root still answers.
-            rootWindow = matchingRoot
-        } else if let windowID, let named = selectNativeWindow(
+           SkyLightSPI.shared.windowID(for: matchingRoot) == windowID,
+           let meta = WindowCapture.resolve(for: app.pid, exactWindowID: windowID, capture: false) {
+            AXUIElementSetMessagingTimeout(matchingRoot, 0.1)
+            // The caller is revalidating an observed window, not finding keyboard
+            // focus. Its AX identity and live compositor geometry are enough.
+            return TargetedAX.WindowContext(
+                app: app, appElement: appElement, windowElement: matchingRoot,
+                windowID: meta.windowID, windowLayer: meta.layer, windowBounds: meta.bounds,
+                focusedElement: nil
+            )
+        }
+
+        // Revalidation must keep the same AX tree.
+        if matchingRoot == nil { _ = enableBestEffortAccessibilityModes(appElement) }
+        let systemWide = AXUIElementCreateSystemWide()
+        // A timeout on the system-wide object also changes the timeout for
+        // another worker's in-flight AX press. Parallel native batches only
+        // set timeouts on their own application and window objects.
+        let setsGlobalTimeout = ParallelNativeTarget.current == nil
+        if setsGlobalTimeout { AXUIElementSetMessagingTimeout(systemWide, 0.1) }
+        defer { if setsGlobalTimeout { AXUIElementSetMessagingTimeout(systemWide, 0) } }
+        let focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
+
+        let rootWindow: AXUIElement
+        if let windowID, let named = selectNativeWindow(
             listed: copyArray(appElement, attribute: kAXWindowsAttribute) ?? [],
             focused: {
                 // AXWindows leaves sheets out. Check the focus sources that can
@@ -2712,11 +2727,12 @@ extension SnapshotBuilder {
         }
 
         AXUIElementSetMessagingTimeout(rootWindow, 0.1)
-        guard let axWindowID = SkyLightSPI.shared.windowID(for: rootWindow),
+        guard matchingRoot == nil || isUsableWindowElement(rootWindow),
+              let axWindowID = SkyLightSPI.shared.windowID(for: rootWindow),
               let meta = WindowCapture.resolve(for: app.pid, exactWindowID: axWindowID, capture: false) else {
             throw ComputerUseError.stateUnavailable("query could not bind this AX window to its current window geometry")
         }
-        let focusedElement = preferredFocusedElement(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
+        let focusedElement = matchingRoot == nil ? preferredFocusedElement(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide) : nil
 
         return TargetedAX.WindowContext(
             app: app,
@@ -2772,7 +2788,12 @@ extension SnapshotBuilder {
         if CFEqual(element, window) { return true }
         // AppKit sheet controls can report the enclosing document as AXWindow.
         // A different AXWindow is not decisive: verify the bounded parent chain.
-        if let owner = copyElement(element, attribute: kAXWindowAttribute), CFEqual(owner, window) { return true }
+        return belongsToWindow(element, window: window, reportedOwner: copyElement(element, attribute: kAXWindowAttribute))
+    }
+
+    static func belongsToWindow(_ element: AXUIElement, window: AXUIElement, reportedOwner: AXUIElement?) -> Bool {
+        if CFEqual(element, window) { return true }
+        if let reportedOwner, CFEqual(reportedOwner, window) { return true }
         var current = element
         let deadline = ProcessInfo.processInfo.systemUptime + 1
         for _ in 0..<64 {

@@ -7,6 +7,28 @@ import XCTest
 /// Pure-logic tests for the lean batch/referee/browser helpers. Nothing here opens a window,
 /// touches accessibility, the network or a child process.
 final class GodspeedLeanTests: XCTestCase {
+    func testRangeTemplateExpandsValuesAndCheckpointsInOrder() throws {
+        let steps = try BatchTool.expandTemplates(
+            [["use": "edit", "range": [7, 9], "values": ["Draft {n}"],
+              "checkpoint": ["every": 2, "text": "Draft {n}", "timeout_ms": 4000]]],
+            definitions: ["edit": [["set_value": "Document"], ["click": "Save"]]]
+        )
+        let plan = try BatchTool.parseSteps(steps, defaultApp: "Notes")
+        XCTAssertEqual(plan.map(\.tool), ["set_value", "click", "set_value", "click", "wait", "set_value", "click"])
+        XCTAssertEqual(plan.compactMap { $0.arguments["value"] as? String }, ["Draft 7", "Draft 8", "Draft 9"])
+        XCTAssertEqual(plan[4].arguments["text"] as? String, "Draft 8")
+        XCTAssertEqual(plan[4].arguments["timeout_ms"] as? Int, 4000)
+    }
+
+    func testRangeTemplateRejectsInvalidBoundsAndTooManyExpandedActions() {
+        let definition = ["edit": [["set_value": "Document"], ["click": "Save"]]]
+        for bounds: [Any] in [[true, 5], [1.5, 5], [6, 5], [1, 21]] {
+            XCTAssertThrowsError(try BatchTool.expandTemplates(
+                [["use": "edit", "range": bounds, "values": ["Draft {n}"]]], definitions: definition
+            ))
+        }
+    }
+
     // MARK: - Helpers
 
     private func parse(_ raw: Any?, app: String? = nil) throws -> [BatchTool.Step] {

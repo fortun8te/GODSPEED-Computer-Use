@@ -1,0 +1,10 @@
+trial,profile,receipt,verified_submissions,tool_calls,model_requests,first_input_tokens,second_input_tokens,total_input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens,total_model_tokens,tool_ms,turn_ms
+1,default,detailed,8,1,2,22473,23766,46239,22272,362,77,46601,1398,11393
+2,default,compact,8,1,2,22473,23066,45539,22272,358,63,45897,1210,11951
+3,default,compact,8,1,2,26483,27080,53563,33280,586,54,54149,1682,16066
+4,default,detailed,8,1,2,22473,23776,46249,22272,1297,34,47546,3414,30913
+5,default,detailed,8,1,2,22473,23756,46229,44544,409,116,46638,1026,11849
+6,default,compact,8,1,2,22473,23062,45535,29184,359,87,45894,1286,12315
+1,short_base,compact,8,1,2,18969,19527,38496,22144,533,21,39029,1204,14688
+2,short_base,compact,8,1,2,18969,19522,38491,18816,310,20,38801,2096,15563
+3,short_base,compact,8,1,2,18969,19537,38506,18816,555,19,39061,1365,14863

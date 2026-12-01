@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="648pt" height="194.4pt" viewBox="0 0 648 194.4" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title>GODSPEED and Native Codex model benchmark</title>
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:title>GODSPEED and Native Codex model benchmark</dc:title>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.9.4, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 194.4
+L 648 194.4
+L 648 0
+L 0 0
+z
+" style="fill: #f5f7fb"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 116.64 159.408
+L 307.812414 159.408
+L 307.812414 54.432
+L 116.64 54.432
+z
+" style="fill: #f5f7fb"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 116.64 93.27312
+L 261.467586 93.27312
+L 261.467586 68.07888
+L 116.64 68.07888
+z
+" clip-path="url(#p32b0fd28d3)" style="fill: #48617b"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 116.64 145.76112
+L 221.893992 145.76112
+L 221.893992 120.56688
+L 116.64 120.56688
+z
+" clip-path="url(#p32b0fd28d3)" style="fill: #087f73"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1"/>
+    <g id="xtick_2"/>
+    <g id="xtick_3"/>
+    <g id="xtick_4"/>
+    <g id="xtick_5"/>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="text_1">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans'; text-anchor: end" x="105.14" y="84.095297" transform="rotate(-0 105.14 84.095297)">Native Codex</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="text_2">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans'; text-anchor: end" x="105.14" y="136.583297" transform="rotate(-0 105.14 136.583297)">GODSPEED</text>
+     </g>
+    </g>
+   </g>
+   <g id="text_3">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans'; text-anchor: start" x="265.088276" y="83.435375" transform="rotate(-0 265.088276 83.435375)">35.81 s</text>
+   </g>
+   <g id="text_4">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans'; text-anchor: start" x="225.514682" y="135.923375" transform="rotate(-0 225.514682 135.923375)">26.03 s</text>
+   </g>
+   <g id="text_5">
+    <text style="fill: #172237; font: 700 11px 'DejaVu Sans'; text-anchor: start" x="116.64" y="45.432" transform="rotate(-0 116.64 45.432)">Time to final reply</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_5">
+    <path d="M 424.427586 159.408
+L 615.6 159.408
+L 615.6 54.432
+L 424.427586 54.432
+z
+" style="fill: #f5f7fb"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 424.427586 93.27312
+L 561.601014 93.27312
+L 561.601014 68.07888
+L 424.427586 68.07888
+z
+" clip-path="url(#paa79a56a9a)" style="fill: #48617b"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 424.427586 145.76112
+L 569.255172 145.76112
+L 569.255172 120.56688
+L 424.427586 120.56688
+z
+" clip-path="url(#paa79a56a9a)" style="fill: #087f73"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_6"/>
+    <g id="xtick_7"/>
+    <g id="xtick_8"/>
+    <g id="xtick_9"/>
+    <g id="xtick_10"/>
+    <g id="xtick_11"/>
+   </g>
+   <g id="matplotlib.axis_4">
+    <g id="ytick_3">
+     <g id="text_6">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans'; text-anchor: end" x="412.927586" y="84.095297" transform="rotate(-0 412.927586 84.095297)">Native Codex</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="text_7">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans'; text-anchor: end" x="412.927586" y="136.583297" transform="rotate(-0 412.927586 136.583297)">GODSPEED</text>
+     </g>
+    </g>
+   </g>
+   <g id="text_8">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans'; text-anchor: start" x="565.221704" y="83.435375" transform="rotate(-0 565.221704 83.435375)">76.4k</text>
+   </g>
+   <g id="text_9">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans'; text-anchor: start" x="572.875862" y="135.923375" transform="rotate(-0 572.875862 135.923375)">80.7k</text>
+   </g>
+   <g id="text_10">
+    <text style="fill: #172237; font: 700 11px 'DejaVu Sans'; text-anchor: start" x="424.427586" y="45.432" transform="rotate(-0 424.427586 45.432)">Total model tokens</text>
+   </g>
+  </g>
+  <g id="text_11">
+   <text style="fill: #172237; font: 700 15px 'DejaVu Sans'; text-anchor: start" x="24.624" y="17.496" transform="rotate(-0 24.624 17.496)">108 actions and 9 verified checkpoints</text>
+  </g>
+  <g id="text_12">
+   <text style="fill: #495769; font: 9px 'DejaVu Sans'; text-anchor: start" x="24.624" y="182.736" transform="rotate(-0 24.624 182.736)">Medians of two runs per tool · lower is better</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p32b0fd28d3">
+   <rect x="116.64" y="54.432" width="191.172414" height="104.976"/>
+  </clipPath>
+  <clipPath id="paa79a56a9a">
+   <rect x="424.427586" y="54.432" width="191.172414" height="104.976"/>
+  </clipPath>
+ </defs>
+</svg>

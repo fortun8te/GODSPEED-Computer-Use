@@ -300,10 +300,14 @@ final class AXChangeMonitor: @unchecked Sendable {
 /// AXObserver-backed source. Every observer's run loop source lives on one dedicated thread.
 final class AXObserverSource: AXChangeMonitor.NotificationSource, @unchecked Sendable {
     func subscribe(pid: pid_t, names: [String], handler: @escaping (String) -> Void) -> AXChangeMonitor.Subscription? {
+        subscribe(pid: pid, element: AXUIElementCreateApplication(pid), names: names, handler: handler)
+    }
+
+    func subscribe(pid: pid_t, element: AXUIElement, names: [String],
+                   handler: @escaping (String) -> Void) -> AXChangeMonitor.Subscription? {
         let box = HandlerBox(handler: handler)
         var observer: AXObserver?
         guard AXObserverCreate(pid, axObserverCallback, &observer) == .success, let observer else { return nil }
-        let element = AXUIElementCreateApplication(pid)
         let refcon = Unmanaged.passUnretained(box).toOpaque()
         let added = names.filter { AXObserverAddNotification(observer, element, $0 as CFString, refcon) == .success }
         guard !added.isEmpty else { return nil }

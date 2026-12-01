@@ -136,23 +136,87 @@ enum BatchResume {
         return []
     }
 
-    private static func completionTemplate(_ raw: Any?) throws -> [Completion] {
+    private static func completionEntries(_ raw: Any?) throws -> [[String: String]] {
         // Validate the whole list first, including its entry limit. Canonicalize
         // within each entry so multiple predicates remain grouped on resume.
         _ = try DoneCheck.parse(raw)
         guard let raw, !(raw is NSNull) else { return [] }
         let entries = (raw as? [Any]) ?? [raw]
-        return try entries.enumerated().map { index, entry in
+        return try entries.map { entry in
             var arguments: [String: String] = [:]
             for condition in try DoneCheck.parse(entry) {
                 arguments.merge(condition.arguments) { _, new in new }
             }
+            return arguments
+        }
+    }
+
+    private static func completionTemplate(_ raw: Any?) throws -> [Completion] {
+        completionTemplate(entries: try completionEntries(raw))
+    }
+
+    private static func completionTemplate(entries: [[String: String]]) -> [Completion] {
+        entries.enumerated().map { index, arguments in
             let fixed = arguments.filter { $0.key == "since_start" }
             let slots = Dictionary(uniqueKeysWithValues: arguments.keys.filter { $0 != "since_start" }.map {
                 ($0, "batch-done-\(index + 1)-\($0)")
             })
             return Completion(fixed: fixed, slots: slots)
         }
+    }
+
+    /// Recover only the slots requested by the checkpoint. The plan stays
+    /// caller-owned, and no typed values are added to the checkpoint store.
+    static func values(fromSavedPlan source: [String: Any], for record: Record) throws -> [String: Any] {
+        func mismatch() -> ComputerUseError {
+            .notSent("The saved plan does not match the checkpoint. Supply the original batch or parallel batch plan.")
+        }
+        if record.sent.contains(where: { $0.state == .outcomeUnknown }) {
+            throw ComputerUseError.notSent("Inspect the saved step with uncertain delivery in the app before continuing.")
+        }
+        guard let app = record.app, app != "browser", record.doneWhen == nil,
+              !record.sent.contains(where: { $0.tool == "browser" }),
+              !record.pending.isEmpty else { throw mismatch() }
+        _ = try pendingStructure(of: record)
+        let plan: [String: Any]
+        if let jobs = source["jobs"] as? [[String: Any]] {
+            let matches = jobs.filter { $0["app"] as? String == app }
+            guard matches.count == 1, let match = matches.first else { throw mismatch() }
+            plan = match
+        } else {
+            plan = source
+        }
+        guard plan["app"] as? String == app, let raw = plan["steps"] as? [Any], !raw.isEmpty else { throw mismatch() }
+        if let rawWindow = plan["window_id"] {
+            guard let window = try validatedQueryWindowID(rawWindow), window == record.windowID else { throw mismatch() }
+        }
+        let limit = (plan["extended"] as? Bool) == true ? BatchTool.maxExtendedSteps : BatchTool.maxSteps
+        let expanded = try plan["templates"].map { try BatchTool.expandTemplates(raw, definitions: $0, limit: limit) } ?? raw
+        let steps = try BatchTool.binding(BatchTool.parseSteps(expanded, defaultApp: app, limit: limit),
+                                         to: record.windowID, app: app)
+        guard steps.count == record.total, record.sent.allSatisfy({
+            $0.number > 0 && steps.indices.contains($0.number - 1) && steps[$0.number - 1].tool == $0.tool
+        }) else { throw mismatch() }
+        var result: [String: Any] = [:]
+        for saved in record.pending {
+            guard saved.number > 0, steps.indices.contains(saved.number - 1) else { throw mismatch() }
+            let step = steps[saved.number - 1]
+            guard let shape = stored(step, number: saved.number, batchWindowID: record.windowID),
+                  shape.tool == saved.tool, shape.arguments == saved.arguments, shape.slots == saved.slots
+            else { throw mismatch() }
+            let arguments = ArgumentNormalizer.normalize(tool: step.tool, arguments: step.arguments, lastApp: nil)
+            for (key, slot) in saved.slots { result[slot] = arguments[key] }
+        }
+        let completion = record.completion ?? []
+        let entries = try completionEntries(plan["done_when"])
+        let originalChecks = completionTemplate(entries: entries)
+        guard completion.count == originalChecks.count,
+              zip(completion, originalChecks).allSatisfy({ $0.0.fixed == $0.1.fixed && $0.0.slots == $0.1.slots })
+        else { throw mismatch() }
+        for (check, entry) in zip(completion, entries) {
+            for (key, slot) in check.slots { result[slot] = entry[key] }
+        }
+        return result
     }
 
     /// Reconstruct the original predicate structure before preflight or claim.

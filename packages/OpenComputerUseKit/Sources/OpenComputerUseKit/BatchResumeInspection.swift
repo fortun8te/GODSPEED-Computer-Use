@@ -53,7 +53,7 @@ extension BatchResume {
                 "uncertain_steps": uncertain,
                 "pending_steps": record.pending.map(\.number),
             ],
-            "pending_tools": record.pending.prefix(BatchTool.maxSteps).map {
+            "pending_tools": record.pending.prefix(BatchTool.maxExtendedSteps).map {
                 ["step": $0.number, "tool": short($0.tool, limit: 40)] as [String: Any]
             },
             "required_values": record.slotNames,

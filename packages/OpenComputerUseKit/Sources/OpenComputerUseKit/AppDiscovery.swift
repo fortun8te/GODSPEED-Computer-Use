@@ -3,6 +3,30 @@ import CoreServices
 import Darwin
 import Foundation
 
+/// Pins a shared-admission request to the exact process lifetime selected by the app agent.
+public struct ParallelNativeTarget: Sendable {
+    public let pid: pid_t
+    private let bundleID: String
+    private let launch: Date
+    @TaskLocal static var current: ParallelNativeTarget?
+
+    public static func resolve(_ bundleID: String) -> Self? {
+        guard let app = AppDiscovery.singleRunningBundle(bundleID), let launch = app.processLaunchDate,
+              let identifier = app.bundleIdentifier else { return nil }
+        return Self(pid: app.pid, bundleID: identifier, launch: launch)
+    }
+
+    public func withScope<T>(_ body: () throws -> T) rethrows -> T {
+        try Self.$current.withValue(self, operation: body)
+    }
+
+    func validate(_ app: RunningAppDescriptor) throws {
+        guard app.pid == pid, app.bundleIdentifier == bundleID, app.processLaunchDate == launch else {
+            throw ComputerUseError.notSent("The app process changed while this background batch was queued or running.")
+        }
+    }
+}
+
 public struct RunningAppDescriptor {
     public let name: String
     public let bundleIdentifier: String?
@@ -167,19 +191,36 @@ enum AppDiscovery {
         if let bundleIdentifier = blockedBundleIdentifier(forQuery: query) {
             throw AppSafetyPolicy.permissionDenied(bundleIdentifier: bundleIdentifier)
         }
+        if applications == nil, let exact = singleRunningBundle(query) {
+            try ParallelNativeTarget.current?.validate(exact)
+            return exact
+        }
         guard let app = resolvedRunningApp(in: applications ?? runningApps(), matching: query) else {
             throw ComputerUseError.appNotFound(query)
         }
+        try ParallelNativeTarget.current?.validate(app)
         return app
+    }
+
+    // Exact IDs are normally unique. Use the existing ordered resolver for
+    // names, guesses, and multiple instances so target selection stays consistent.
+    fileprivate static func singleRunningBundle(_ query: String) -> RunningAppDescriptor? {
+        guard isBundleIdentifierQuery(query) else { return nil }
+        let exact = NSRunningApplication.runningApplications(withBundleIdentifier: query)
+            .filter { !$0.isTerminated && $0.bundleIdentifier?.caseInsensitiveCompare(query) == .orderedSame }
+        guard exact.count == 1, let app = exact.first else { return nil }
+        return RunningAppDescriptor(name: appName(app), bundleIdentifier: app.bundleIdentifier,
+                                    pid: app.processIdentifier, runningApplication: app)
     }
 
     static func resolve(_ query: String) throws -> RunningAppDescriptor {
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let running = runningApps()
 
         if let bundleIdentifier = blockedBundleIdentifier(forQuery: normalizedQuery) {
             throw AppSafetyPolicy.permissionDenied(bundleIdentifier: bundleIdentifier)
         }
+        if let exact = singleRunningBundle(normalizedQuery) { return exact }
+        let running = runningApps()
 
         if let match = resolvedRunningApp(in: running, matching: normalizedQuery) {
             return match

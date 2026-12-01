@@ -23,6 +23,19 @@ final class TrajectoryLogTests: XCTestCase {
         XCTAssertNotEqual(first.sessionID, second.sessionID)
     }
 
+    func testBatchTemplateValuesAreOmittedFromContentTrace() throws {
+        let log = makeLog()
+        log.recordToolCall(name: "batch", arguments: [
+            "templates": ["entry": [["set_value": "Password"]]],
+            "steps": [["use": "entry", "values": ["fixture secret"]]],
+        ], result: .text("ok"), startedAt: started())
+        let record = try XCTUnwrap(records(log).first { $0["event"] as? String == "tool_call" })
+        let arguments = try XCTUnwrap(record["arguments"] as? [String: Any])
+        let steps = try XCTUnwrap(arguments["steps"] as? [[String: Any]])
+        XCTAssertEqual(steps.first?["use"] as? String, "entry")
+        XCTAssertEqual(steps.first?["values"] as? String, TrajectoryLog.redactedValue)
+    }
+
     private func makeLog(runID: String? = "bench-7", maxBytes: UInt64 = TrajectoryLog.defaultMaxBytes) -> TrajectoryLog {
         var environment = [TrajectoryLog.enabledVariable: "1", TrajectoryLog.contentVariable: "1"]
         if let runID { environment[TrajectoryLog.runIDVariable] = runID }

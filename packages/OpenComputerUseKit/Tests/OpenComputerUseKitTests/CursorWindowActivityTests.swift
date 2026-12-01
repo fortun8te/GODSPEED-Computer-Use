@@ -4,6 +4,82 @@ import XCTest
 
 @MainActor
 final class CursorWindowActivityTests: XCTestCase {
+    func testGlowKeepsItsPlaceBesideOtherAgentPanels() {
+        func window(_ number: Int, _ owner: pid_t) -> [String: Any] {
+            [kCGWindowNumber as String: number, kCGWindowOwnerPID as String: owner]
+        }
+        let rim = window(12, 4)
+        let cursor = window(14, 4)
+        let otherApp = window(16, 8)
+        XCTAssertTrue(AgentWindowGlowStage.isStableStack(panelNumber: 12, above: [otherApp, rim, cursor], overlayPID: 4))
+        XCTAssertFalse(AgentWindowGlowStage.isStableStack(panelNumber: 12, above: [rim, otherApp, cursor], overlayPID: 4))
+        XCTAssertFalse(AgentWindowGlowStage.isStableStack(panelNumber: 12, above: [cursor], overlayPID: 4))
+    }
+
+    func testOneMissDoesNotRetireTheWindowGlow() {
+        var visibility = AgentGlowVisibility()
+        XCTAssertEqual(visibility.poll(true), .visible)
+        XCTAssertEqual(visibility.poll(nil), .indeterminate)
+        XCTAssertEqual(visibility.poll(true), .visible)
+        XCTAssertEqual(visibility.poll(false), .hidden)
+        XCTAssertEqual(visibility.poll(nil), .indeterminate)
+        XCTAssertEqual(visibility.poll(nil), .gone)
+    }
+
+    func testRepeatedGlowActionsMoveTheRimWithoutPollingVisibility() throws {
+        guard NSScreen.screens.first != nil else { throw XCTSkip("A display is required") }
+        let targetPanel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                  backing: .buffered, defer: false)
+        let id = CGWindowID(targetPanel.windowNumber)
+        let bounds = CGRect(x: 120, y: 120, width: 240, height: 180)
+        var liveFrame = bounds
+        var visibilityReads = 0
+        var onScreen = true
+        let target = AgentGlowTarget(windowID: id, layer: 0, bounds: bounds, element: nil)
+        let stage = AgentWindowGlowStage(target: target, readWindowInfo: { _ in
+            visibilityReads += 1
+            return [kCGWindowIsOnscreen as String: onScreen]
+        }, onFinished: { _ in })
+        CursorWindowFrameTracker.installFrameOverrideForTesting { _ in liveFrame }
+        defer { stage.teardown(); CursorWindowFrameTracker.installFrameOverrideForTesting(nil) }
+
+        stage.light(target: target, held: true)
+        let number = try XCTUnwrap(stage.panelWindowNumber)
+        let rim = try XCTUnwrap(NSApplication.shared.window(withWindowNumber: number))
+        let start = rim.frame
+        liveFrame = bounds.offsetBy(dx: 20, dy: 35)
+        for _ in 0..<8 { stage.light(target: target, held: true) }
+
+        XCTAssertEqual(visibilityReads, 1)
+        XCTAssertEqual(stage.panelWindowNumber, number)
+        XCTAssertEqual(rim.frame.minX, start.minX + 20, accuracy: 0.5)
+        XCTAssertEqual(rim.frame.minY, start.minY - 35, accuracy: 0.5)
+
+        func waitForVisibility(_ visible: Bool) {
+            let deadline = Date().addingTimeInterval(0.8)
+            while (stage.panelWindowNumber != nil) != visible && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+        }
+        onScreen = false
+        waitForVisibility(false)
+        XCTAssertNil(stage.panelWindowNumber)
+        onScreen = true
+        waitForVisibility(true)
+        XCTAssertEqual(stage.panelWindowNumber, number)
+    }
+
+    func testResizingKeepsTheSameStaticRimLayer() throws {
+        let view = AgentGlowView(frame: .zero)
+        view.configure(windowSize: CGSize(width: 350, height: 240), radius: 12, scale: 2, inset: false)
+        let rim = try XCTUnwrap(view.glowLayerForTesting.sublayers?.first)
+        view.configure(windowSize: CGSize(width: 430, height: 260), radius: 12, scale: 2, inset: false)
+        XCTAssertEqual(view.glowLayerForTesting.sublayers?.count, 1)
+        XCTAssertTrue(view.glowLayerForTesting.sublayers?.first === rim)
+        XCTAssertTrue(rim.animationKeys()?.isEmpty ?? true)
+        XCTAssertTrue(view.glowLayerForTesting.animationKeys()?.isEmpty ?? true)
+    }
+
     func testWindowFrameKeepsFullGeometryAcrossOffsetDisplays() throws {
         let mappings = [
             VisualCursorScreenMapping(screenStateFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),

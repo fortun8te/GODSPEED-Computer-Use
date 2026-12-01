@@ -46,6 +46,37 @@ final class BatchEffectsTests: XCTestCase {
         XCTAssertEqual(fullReads, 1)
     }
 
+    func testMultilineTextWaitUsesObservedFieldValue() {
+        var wait = BatchEffects.Wait(kind: .text("Draft\nStatus: filed"), timeoutMs: 1_000)
+        let screen = state(["1 text field Document = Draft\\nStatus: filed"])
+        XCTAssertFalse(wait.isMet(state: screen))
+        XCTAssertTrue(wait.isMet(state: screen, observedFields: [
+            DoneCheck.Field(label: "Document", value: "Draft\nStatus: filed"),
+        ]))
+        XCTAssertFalse(wait.isMet(state: screen, observedFields: [
+            DoneCheck.Field(label: "Document", value: "Draft\\nStatus: filed"),
+        ]))
+    }
+
+    func testDirectCheckpointOnlyUsesTheLatestVerifiedWriteOfTheWholeValue() {
+        let wanted = "Draft\nStatus: filed"
+        let write = BatchTool.Step(tool: "set_value", arguments: ["label": "Document", "value": wanted])
+        let click = BatchTool.Step(tool: "click", arguments: ["label": "Save"])
+        let later = BatchTool.Step(tool: "set_value", arguments: ["label": "Document", "value": "Changed"])
+        let verified = TrajectoryLog.BatchReceipt.Step(deliveryState: .verified)
+        let acknowledged = TrajectoryLog.BatchReceipt.Step(deliveryState: .acknowledged)
+        XCTAssertEqual(BatchTool.checkpointFieldLabel(.text(wanted),
+            preceding: [write, click][...], receipts: [verified, acknowledged]), "Document")
+        XCTAssertNil(BatchTool.checkpointFieldLabel(.text(wanted),
+            preceding: [write, click][...], receipts: [acknowledged, acknowledged]))
+        XCTAssertNil(BatchTool.checkpointFieldLabel(.text(wanted),
+            preceding: [write, later][...], receipts: [verified, verified]))
+        XCTAssertNil(BatchTool.checkpointFieldLabel(.text("Status: filed"),
+            preceding: [write][...], receipts: [verified]))
+        XCTAssertNil(BatchTool.checkpointFieldLabel(.gone(wanted),
+            preceding: [write][...], receipts: [verified]))
+    }
+
     func testWaitStillTakesFullReadOnUnknownOrAtFallbackDeadline() {
         var gate = BatchEffects.WaitReadGate(nextFullRead: 0.75)
         XCTAssertTrue(gate.shouldRead(at: 0.2) { nil })

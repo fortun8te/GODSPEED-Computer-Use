@@ -465,7 +465,7 @@ public final class ComputerUseToolDispatcher {
     /// one it means (noted in the reply). Several close matches are listed, never guessed between.
     private func resolveLabelHealing(app: String, labels: [String], log: SmartLog, forValue: Bool = false) throws -> ElementRecord {
         if ComputerUseService.requiredWindowID != nil {
-            return try service.resolveLabel(app: app, labels: labels)
+            return try service.resolveLabel(app: app, labels: labels, allowCachedLabelForAction: true, writingValue: forValue)
         }
         do {
             return try service.resolveLabel(app: app, labels: labels)
@@ -1109,10 +1109,19 @@ public func runOpenComputerUseCall(
 
     switch invocation {
     case let .single(toolName, argumentsJSON, argumentsFile):
-        let arguments = try readOpenComputerUseToolArguments(
+        var arguments = try readOpenComputerUseToolArguments(
             json: argumentsJSON,
             file: argumentsFile
         )
+        if toolName == BatchTool.name, let rawPlan = arguments.removeValue(forKey: "resume_plan") {
+            guard let plan = rawPlan as? [String: Any], let token = arguments["resume"] as? String,
+                  Set(arguments.keys).isSubset(of: ["resume", "strict_background", "compact", "return_state"])
+            else {
+                throw ComputerUseError.notSent("Provide a resume token and the original saved batch in resume_plan.")
+            }
+            arguments["values"] = try BatchResume.values(fromSavedPlan: plan, for: BatchResume.load(token))
+            arguments["strict_background"] = true
+        }
         let result = dispatcher.callToolAsResult(name: toolName, arguments: arguments)
         return OpenComputerUseCallOutput(
             jsonObject: result.asDictionary,

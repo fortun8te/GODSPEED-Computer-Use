@@ -1,3 +1,5 @@
+import ApplicationServices
+import CoreFoundation
 import Foundation
 
 /// One call, many steps. Runs tool calls in order, stops at the first failure, and reads the final
@@ -5,6 +7,7 @@ import Foundation
 enum BatchTool {
     static let name = "batch"
     static let maxSteps = 40
+    static let maxExtendedSteps = 120
     /// Seconds a batch may run before it stops between steps.
     static let timeBudget: TimeInterval = 75
 
@@ -29,6 +32,44 @@ enum BatchTool {
 
     /// Tools that only read; a batch made only of these never triggers the unchanged-screen note.
     static let readOnlyTools: Set<String> = ["query", "list_apps", "get_app_state", "wait_for", LocalDecisionTool.name]
+
+    static func checkpointFieldLabel(_ kind: BatchEffects.Wait.Kind, preceding: ArraySlice<Step>,
+                                     receipts: [TrajectoryLog.BatchReceipt.Step]) -> String? {
+        guard case .text(let text) = kind, text.contains("\n"),
+              let index = preceding.lastIndex(where: { $0.tool == "set_value" }),
+              receipts.indices.contains(index), receipts[index].deliveryState == .verified,
+              receipts[index].failureCode == nil, preceding[index].arguments["value"] as? String == text else { return nil }
+        return preceding[index].arguments["label"] as? String
+    }
+
+    static func validateAutomaticPin(_ steps: [Step], app: String, background: Bool) throws {
+        guard background else {
+            throw ComputerUseError.backgroundUnsupported("pin_window requires background-only delivery.")
+        }
+        let allowed: Set<String> = ["click", "set_value", waitName]
+        for (offset, step) in steps.enumerated() {
+            guard allowed.contains(step.tool), (step.arguments["app"] as? String) == app,
+                  step.arguments["window_id"] == nil, step.arguments["ref"] == nil,
+                  step.arguments["element_index"] == nil, step.arguments["x"] == nil,
+                  step.arguments["y"] == nil else {
+                throw ComputerUseError.invalidArguments("Step \(offset + 1): pin_window accepts named clicks, named field writes and waits in one app.")
+            }
+            if step.tool == waitName {
+                _ = try BatchEffects.Wait(arguments: step.arguments)
+                if step.arguments["window"] != nil || BatchEffects.Wait.keyAliases.contains(where: {
+                    $0.value == "window" && step.arguments[$0.key] != nil
+                }) {
+                    throw ComputerUseError.invalidArguments("A pinned batch cannot wait for another window.")
+                }
+            } else {
+                guard let label = step.arguments["label"] as? String,
+                      !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !ActionOptions.usesStrictRoute(step.tool, step.arguments) else {
+                    throw ComputerUseError.invalidArguments("Step \(offset + 1): pin_window requires an ordinary label target.")
+                }
+            }
+        }
+    }
 
     /// Use the same binding before claiming a continuation and when building
     /// its execution plan. The plan pin also binds waits and final checks.
@@ -110,7 +151,7 @@ enum BatchTool {
             let line = lines[index]
             guard !hasAttachedNote(after: index), !line.contains("\n"), line.hasSuffix(": ok"),
                   let separator = line.range(of: ". "),
-                  let first = Int(line[..<separator.lowerBound]), (1...maxSteps).contains(first) else {
+                  let first = Int(line[..<separator.lowerBound]), (1...maxExtendedSteps).contains(first) else {
                 output.append(line)
                 index += 1
                 continue
@@ -128,7 +169,7 @@ enum BatchTool {
 
     /// Group consecutive successful steps and omit effects that the final state or goal check supersedes.
     /// Keep notices, unconfirmed steps and informational results at their original positions.
-    static func compactSuccessfulLines(_ lines: [String]) -> [String] {
+    static func compactSuccessfulLines(_ lines: [String], successfulCheckpoints: [Int: Int] = [:]) -> [String] {
         var output: [String] = []
         var first: Int?
         var last: Int?
@@ -138,11 +179,18 @@ enum BatchTool {
             first = nil
             last = nil
         }
-        for line in lines {
+        for (offset, line) in lines.enumerated() {
             if line.hasPrefix("   effect: ") || line.hasPrefix("   new: ") || line.hasPrefix("   gone: ")
                 || line.hasPrefix("   screen changed a lot: ") || line == "   no visible change" { continue }
-            if !line.contains("\n"), line.hasSuffix(": ok"), let separator = line.range(of: ". "),
-               let number = Int(line[..<separator.lowerBound]), (1...maxSteps).contains(number) {
+            let stepNumber: Int?
+            if let checkpoint = successfulCheckpoints[offset] {
+                stepNumber = checkpoint
+            } else if !line.contains("\n"), line.hasSuffix(": ok"), let separator = line.range(of: ". ") {
+                stepNumber = Int(line[..<separator.lowerBound])
+            } else {
+                stepNumber = nil
+            }
+            if let number = stepNumber, (1...maxExtendedSteps).contains(number) {
                 if let last, last + 1 != number { appendRun() }
                 if first == nil { first = number }
                 last = number
@@ -152,6 +200,8 @@ enum BatchTool {
             output.append(line)
         }
         appendRun()
+        if successfulCheckpoints.count == 1 { output.append("1 checkpoint passed.") }
+        else if !successfulCheckpoints.isEmpty { output.append("\(successfulCheckpoints.count) checkpoints passed.") }
         return output
     }
 
@@ -194,15 +244,112 @@ enum BatchTool {
         return toolAliases[key] ?? key
     }
 
-    static func parseSteps(_ raw: Any?, defaultApp: String?) throws -> [Step] {
+    /// Expand named native actions and optional checkpoints before dispatch.
+    /// Only value and checkpoint text can substitute the range number.
+    static func expandTemplates(_ raw: Any?, definitions: Any, limit: Int = BatchTool.maxSteps) throws -> [Any] {
+        guard let definitions = definitions as? [String: [[String: String]]],
+              !definitions.isEmpty, definitions.count <= maxSteps,
+              let steps = raw as? [Any], !steps.isEmpty, steps.count <= maxSteps else {
+            throw ComputerUseError.invalidArguments("templates requires a map of native step lists and at most \(maxSteps) steps.")
+        }
+        var templates: [String: [(tool: String, label: String)]] = [:]
+        for (name, commands) in definitions {
+            guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !commands.isEmpty, commands.count <= maxSteps else {
+                throw ComputerUseError.invalidArguments("Each template needs a name and 1–\(maxSteps) actions.")
+            }
+            templates[name] = try commands.map { command in
+                guard command.count == 1, let (tool, label) = command.first,
+                      tool == "click" || tool == "set_value",
+                      !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ComputerUseError.invalidArguments("Template '\(name)' accepts only {\"click\":\"Label\"} and {\"set_value\":\"Label\"}.")
+                }
+                return (tool, label)
+            }
+        }
+        var expanded: [Any] = []
+        for (offset, rawStep) in steps.enumerated() {
+            if let step = rawStep as? [String: Any], let use = step["use"] {
+                guard Set(step.keys).isSubset(of: ["use", "values", "range", "checkpoint"]),
+                      let name = use as? String, let commands = templates[name],
+                      let values = step["values"] as? [String] else {
+                    throw ComputerUseError.invalidArguments("Step \(offset + 1) requires a known template name in use and an array of string values.")
+                }
+                let expected = commands.count { $0.tool == "set_value" }
+                guard values.count == expected else {
+                    throw ComputerUseError.invalidArguments("Step \(offset + 1): template '\(name)' requires \(expected) values.")
+                }
+                let range: ClosedRange<Int>?
+                if let rawRange = step["range"] {
+                    guard let bounds = rawRange as? [Any], bounds.count == 2,
+                          let start = templateInteger(bounds[0]), let end = templateInteger(bounds[1]),
+                          start <= end, end - start < limit else {
+                        throw ComputerUseError.invalidArguments("Step \(offset + 1): range needs two inclusive integer bounds spanning at most \(limit) iterations.")
+                    }
+                    range = start...end
+                } else {
+                    range = nil
+                }
+                let checkpoint: (every: Int, pattern: String, timeout: Any?)?
+                if let rawCheckpoint = step["checkpoint"] {
+                    guard range != nil, let check = rawCheckpoint as? [String: Any],
+                          Set(check.keys).isSubset(of: ["every", "text", "timeout_ms"]),
+                          let every = templateInteger(check["every"]), (1...limit).contains(every),
+                          let pattern = check["text"] as? String, !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw ComputerUseError.invalidArguments("Step \(offset + 1): checkpoint requires a range, a positive every and text.")
+                    }
+                    checkpoint = (every, pattern, check["timeout_ms"])
+                } else {
+                    checkpoint = nil
+                }
+                let count = range?.count ?? 1
+                let checks = checkpoint.map { count / $0.every } ?? 0
+                guard expanded.count + count * commands.count + checks <= limit else {
+                    throw ComputerUseError.invalidArguments("Templates expand past \(limit) actions. Split the work into several batches.")
+                }
+                for iteration in 0..<count {
+                    func render(_ pattern: String) -> String {
+                        guard let range else { return pattern }
+                        return pattern.replacingOccurrences(of: "{n}", with: String(range.lowerBound + iteration))
+                    }
+                    var nextValue = values.makeIterator()
+                    for (tool, label) in commands {
+                        var action = ["tool": tool, "label": label]
+                        if tool == "set_value" { action["value"] = nextValue.next().map(render) }
+                        expanded.append(action)
+                    }
+                    if let checkpoint, (iteration + 1).isMultiple(of: checkpoint.every) {
+                        var wait: [String: Any] = ["tool": waitName, "text": render(checkpoint.pattern)]
+                        wait["timeout_ms"] = checkpoint.timeout
+                        expanded.append(wait)
+                    }
+                }
+            } else {
+                expanded.append(rawStep)
+            }
+            guard expanded.count <= limit else {
+                throw ComputerUseError.invalidArguments("Templates expand past \(limit) actions. Split the work into several batches.")
+            }
+        }
+        return expanded
+    }
+
+    private static func templateInteger(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let value = number.doubleValue
+        guard value >= Double(Int32.min), value <= Double(Int32.max), value.rounded() == value else { return nil }
+        return Int(value)
+    }
+
+    static func parseSteps(_ raw: Any?, defaultApp: String?, limit: Int = BatchTool.maxSteps) throws -> [Step] {
         guard let array = raw as? [Any], !array.isEmpty else {
             throw ComputerUseError.invalidArguments(
                 "steps must be a non-empty array like [{\"tool\": \"click\", \"label\": \"Send\"}]"
             )
         }
-        guard array.count <= maxSteps else {
+        guard array.count <= limit else {
             throw ComputerUseError.invalidArguments(
-                "steps allows at most \(maxSteps) entries; split the work into several batch calls"
+                "steps allows at most \(limit) entries; split the work into several batch calls"
             )
         }
 
@@ -351,9 +498,9 @@ enum BatchTool {
             }
             return [Step(tool: tool, arguments: arguments)]
         }
-        guard expanded.count <= maxSteps else {
+        guard expanded.count <= limit else {
             throw ComputerUseError.invalidArguments(
-                "these steps expand to \(expanded.count) actions; at most \(maxSteps) per batch, so split the work"
+                "these steps expand to \(expanded.count) actions; at most \(limit) per batch, so split the work"
             )
         }
         return expanded
@@ -638,7 +785,8 @@ extension ComputerUseToolDispatcher {
         }
         // A resumed batch keeps the stopped batch's goal, done_when and window pin, and runs only the steps
         // that never ran. A step that may have been sent is never included (see BatchResume).
-        guard arguments["steps"] == nil, arguments["app"] == nil, arguments["window_id"] == nil else {
+        guard arguments["steps"] == nil, arguments["templates"] == nil, arguments["app"] == nil, arguments["window_id"] == nil,
+              arguments["pin_window"] == nil, arguments["extended"] == nil else {
             throw ComputerUseError.invalidArguments("A resume takes its steps, app and window from the stopped batch. Send only resume, plus values if the batch needs them.")
         }
         try BatchResume.checkRequest(deadline: inheritedDeadline)
@@ -717,7 +865,38 @@ extension ComputerUseToolDispatcher {
         if foreground && backgroundOnlyMode() {
             throw ComputerUseError.backgroundUnsupported("This Godspeed connection is background-only and will never bring an app in front.")
         }
-        let pinnedWindow = try validatedQueryWindowID(arguments["window_id"])
+        var pinnedWindow = try validatedQueryWindowID(arguments["window_id"])
+        let automaticPin: Bool
+        if let value = arguments["pin_window"] {
+            guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+                throw ComputerUseError.invalidArguments("pin_window must be true or false.")
+            }
+            automaticPin = flag.boolValue
+        } else {
+            automaticPin = false
+        }
+        let stepLimit: Int
+        if let value = arguments["extended"] {
+            guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+                throw ComputerUseError.invalidArguments("extended must be true or false.")
+            }
+            if flag.boolValue {
+                guard automaticPin, arguments["templates"] != nil else {
+                    throw ComputerUseError.invalidArguments("extended requires pin_window: true and templates.")
+                }
+                stepLimit = BatchTool.maxExtendedSteps
+            } else {
+                stepLimit = BatchTool.maxSteps
+            }
+        } else {
+            stepLimit = BatchTool.maxSteps
+        }
+        if automaticPin {
+            guard pinnedWindow == nil, defaultApp != nil, !foreground, resumed == nil,
+                  (arguments["steps"] as? [Any])?.isEmpty == false else {
+                throw ComputerUseError.invalidArguments("pin_window requires app and explicit steps. Omit window_id and foreground.")
+            }
+        }
         if pinnedWindow != nil {
             let hasSteps = resumed.map { !$0.steps.isEmpty }
                 ?? ((arguments["steps"] as? [Any]).map { !$0.isEmpty } ?? false)
@@ -729,6 +908,7 @@ extension ComputerUseToolDispatcher {
         var doneConditions = try DoneCheck.parse(arguments["done_when"])
 
         var lines: [String] = []
+        var successfulCheckpoints: [Int: Int] = [:]
         if let resumed {
             lines.append("Resumed for \"\(resumed.record.goal)\": steps \(BatchResume.ranges(resumed.record.pending.map(\.number))) of \(resumed.record.total).")
         }
@@ -749,6 +929,12 @@ extension ComputerUseToolDispatcher {
         recipeRun.store = recipeStore
         // A goal with no steps replays the recipe saved for it.
         var rawSteps = arguments["steps"]
+        if let definitions = arguments["templates"] {
+            guard automaticPin else {
+                throw ComputerUseError.invalidArguments("templates requires pin_window: true.")
+            }
+            rawSteps = try BatchTool.expandTemplates(rawSteps, definitions: definitions, limit: stepLimit)
+        }
         var replayed: BatchRecipes.Recipe?
         if resumed == nil, (rawSteps == nil || (rawSteps as? [Any])?.isEmpty == true), !goal.isEmpty, BatchRecipes.isEnabled {
             // Both entry points check the current window, version and slots before loading steps.
@@ -791,9 +977,28 @@ extension ComputerUseToolDispatcher {
         }
         recipeRun.doneWhen = doneConditions
         let parsedSteps: [BatchTool.Step]
-        if let resumed { parsedSteps = resumed.steps } else { parsedSteps = try BatchTool.parseSteps(rawSteps, defaultApp: defaultApp) }
+        if let resumed { parsedSteps = resumed.steps }
+        else { parsedSteps = try BatchTool.parseSteps(rawSteps, defaultApp: defaultApp, limit: stepLimit) }
         if replayed != nil, let defaultApp, !parsedSteps.allSatisfy({ HandoffTool.isSafeRecipeStep($0, app: defaultApp) }) {
             throw ComputerUseError.invalidArguments("Some saved steps need fresh instructions. Read the app and provide explicit steps.")
+        }
+        var pinObservation: BatchCompletion.Observation?
+        var checkpointSnapshot: AppSnapshot?
+        if automaticPin, let app = defaultApp {
+            try BatchTool.validateAutomaticPin(parsedSteps, app: app, background: backgroundOnlyMode())
+            try RequestCancellation.check()
+            guard clock.systemUptime < actionDeadline else {
+                throw ComputerUseError.notSent("The batch budget expired before observing the window.")
+            }
+            try authorizeNativeAction(name: "get_app_state", arguments: ["app": app, "include_screenshot": false])
+            let (id, snapshot) = try service.observeWindowForBatch(app: app)
+            pinnedWindow = id
+            if (arguments["return_state"] as? Bool) == false, replayed == nil, resumed == nil {
+                checkpointSnapshot = snapshot
+            }
+            if doneConditions.contains(where: \.needsVerificationScreen) {
+                pinObservation = BatchCompletion.native(snapshot: snapshot)
+            }
         }
         let steps = try BatchTool.binding(parsedSteps, to: pinnedWindow, app: defaultApp)
         // Check explicit target arguments before any step can change an app or a page.
@@ -956,7 +1161,8 @@ extension ComputerUseToolDispatcher {
             if optionalEffect, effectBudget.exhausted || clock.systemUptime >= actionDeadline { return nil }
             let began = clock.systemUptime
             var readArguments: [String: Any] = ["app": app, "include_screenshot": NSNumber(value: false)]
-            if let pinnedWindow = pinnedWindow ?? replayed?.window?.id, app == defaultApp { readArguments["window_id"] = pinnedWindow }
+            let targetWindowID = app == defaultApp ? pinnedWindow ?? replayed?.window?.id : nil
+            if let targetWindowID { readArguments["window_id"] = targetWindowID }
             if settleMs > 0 { readArguments["settle_ms"] = settleMs }
             // Track the app so a notification after this read marks it dirty for a later quiet-read check.
             let readPid = BatchTool.runningPid(app)
@@ -977,7 +1183,7 @@ extension ComputerUseToolDispatcher {
                                                   complete: text.map(BatchEffects.Watch.isComplete) ?? false)
             }
             guard let text else { return nil }
-            return .init(text: text, sig: BatchEffects.windowSig(state: text, id: windowID(app)), result: read)
+            return .init(text: text, sig: BatchEffects.windowSig(state: text, id: targetWindowID ?? windowID(app)), result: read)
         }
         /// Effect and window lines for a step that took `before` to `after`; follows a dialog, remembers a move.
         /// `noEffect` is true when the step should have changed something and nothing visible did: the step
@@ -1044,7 +1250,9 @@ extension ComputerUseToolDispatcher {
             let window = replayed?.window?.id ?? pinnedWindow ?? (try? validatedQueryWindowID(finalStep?.arguments["window_id"]))
                 ?? finalStep.flatMap { observedNativeRefWindow(in: $0.arguments) }
             let tab = try? Self.validatedBrowserTabID(finalStep?.arguments["tab_id"])
-            let before = completionObservation(step: finalStep, app: finalApp, window: window, tab: tab)
+            // The pin read was taken before input, on the same target. Incomplete trees still get a private read.
+            let before = pinObservation.flatMap { $0.canProveAbsence ? $0 : nil }
+                ?? completionObservation(step: finalStep, app: finalApp, window: window, tab: tab)
             completionBaseline = BatchCompletion(conditions: doneConditions, startedAt: startedOnDisk, before: before)
         } else {
             completionBaseline = nil
@@ -1092,14 +1300,48 @@ extension ComputerUseToolDispatcher {
                 let budgetCut = limit < Double(wait.timeoutMs) / 1000
                 var met = false
                 var observed = false
+                // A receipt-only intermediate text wait can verify the exact
+                // value of a recently written field without building a tree.
+                // A refusal, stale root, or uncertain match takes the full path.
+                if offset + 1 < steps.count, !wantsScreenshot, remember != true,
+                   waitDeadline - clock.systemUptime > 0.3,
+                   let snapshot = checkpointSnapshot, let root = snapshot.windowElement, let pinnedWindow,
+                   case .text(let expected) = wait.kind,
+                   let field = BatchTool.checkpointFieldLabel(wait.kind, preceding: steps[..<offset], receipts: receipt.steps) {
+                    let value = TimingLog.measure("batch.wait_direct_field") {
+                        guard !snapshot.app.runningApplication.isTerminated,
+                              (try? requireUsableComputerUseSession()) != nil,
+                              (try? authorizeNativeAction(name: "get_app_state", arguments: ["app": app])) != nil,
+                              let context = try? SnapshotBuilder.resolveTargetWindow(
+                                for: snapshot.app, windowID: pinnedWindow, matchingRoot: root),
+                              CFEqual(context.windowElement, root) else { return nil as String? }
+                        // The targeted scan gives its nodes a 50 ms read budget.
+                        // Restore the window resolver's timeout on this retained root.
+                        defer { AXUIElementSetMessagingTimeout(root, 0.1) }
+                        return SnapshotBuilder.directFieldValue(field, in: context)
+                    }
+                    met = value == expected && clock.systemUptime < waitDeadline
+                        && (try? requireUsableComputerUseSession()) != nil
+                    if met { ToolTelemetry.current?.add("native_checkpoint_direct") }
+                }
                 // Shallow checks can defer an expensive read. Only full state
                 // can satisfy the original wait predicate or bind its window.
                 let fallbackInterval = BatchEffects.WaitReadGate.fallbackInterval
-                let firstFullRead = limit <= fallbackInterval ? waitStart : waitStart + fallbackInterval
+                let smallPinnedTextWait: Bool
+                if automaticPin, case .text = wait.kind, let pinnedWindow {
+                    smallPinnedTextWait = service.hasSmallPinnedObservation(
+                        app: app, windowID: pinnedWindow, limit: BatchEffects.WaitReadGate.shallowNodeLimit
+                    )
+                } else {
+                    smallPinnedTextWait = false
+                }
+                // A shallow probe may walk an entire small tree anyway. Try a full
+                // read first, then use the ordinary polling schedule on a miss.
+                let firstFullRead = smallPinnedTextWait || limit <= fallbackInterval ? waitStart : waitStart + fallbackInterval
                 var readGate = BatchEffects.WaitReadGate(nextFullRead: firstFullRead)
                 // A notification for this app ends the poll sleep early. Without one, the sleep is unchanged.
                 let waitPid = BatchTool.runningPid(app)
-                while !RequestCancellation.requested, clock.systemUptime < waitDeadline {
+                while !met, !RequestCancellation.requested, clock.systemUptime < waitDeadline {
                     let waitToken = waitPid.map { AXChangeMonitor.shared.track($0) }
                     let shouldRead = readGate.shouldRead(at: clock.systemUptime) {
                         TimingLog.measure("batch.wait_readiness") {
@@ -1114,7 +1356,7 @@ extension ComputerUseToolDispatcher {
                         let busy = wait.kind == .settle
                             && BatchEffects.waitMayBeReady(.settle, app: app, windowID: read.sig.id) != true
                         if clock.systemUptime < waitDeadline,
-                           wait.isMet(state: busy ? "" : read.text, id: read.sig.id),
+                           wait.isMet(state: busy ? "" : read.text, id: read.sig.id, observedFields: read.result.observedFields),
                            clock.systemUptime < waitDeadline {
                             met = true
                             if !wantsScreenshot { trailingObservation = read.result }
@@ -1142,10 +1384,11 @@ extension ComputerUseToolDispatcher {
                 }
                 let waited = Int((clock.systemUptime - waitStart) * 1000)
                 if met {
+                    successfulCheckpoints[lines.count] = number
                     lines.append("\(number). \(lastStepText): ok (\(waited) ms)")
                     lastResultText = "ok"
                     stepResults.append((lastStepText, "ok"))
-                    receipt.steps.append(.init())
+                    receipt.steps.append(.init(durationMs: Double(waited)))
                     continue
                 }
                 let detail = observed ? wait.timeoutReason : "the app state could not be read"
@@ -1303,16 +1546,22 @@ extension ComputerUseToolDispatcher {
                     Self.$clipsBrowserStepObservation.withValue(step.tool == "browser" && !isLastStep) {
                         ComputerUseService.$awaitsModalTextFocus.withValue(awaitsPathEditor) {
                             ComputerUseService.$defersVerifiedSetValueObservation.withValue(deferValueRead) {
-                                callStepAsResult(name: step.tool, arguments: stepArguments, log: stepLog, notesInResult: false) {
-                                    // An authorized step may borrow focus. Strict and window-bound steps skip this hook.
-                                    guard !backgroundOnlyMode(), replayed == nil, validatedHandoffRecipe == nil,
-                                      !hasPinnedSteps, resumed == nil, FocusBorrow.isEnabled,
-                                      !ActionOptions.usesStrictRoute(step.tool, step.arguments),  // L9: checked actions never borrow focus
-                                          let app = step.arguments["app"] as? String, !app.isEmpty,
-                                          let pid = (try? AppDiscovery.resolveRunning(app))?.pid,
-                                          foreground || self.stepOpensDialog(step, pid: pid) || BatchTool.dialogWasShown(app: app) else { return }
-                                    if !focus.ensure(pid: pid) {
-                                        stepLog.note("Could not bring \(app) to the front. The step ran in the background.")
+                                ComputerUseService.$skipsVerifiedSelectionSettle.withValue(
+                                    (arguments["effects"] as? Bool) == false && backgroundOnlyMode()
+                                ) {
+                                    ComputerUseService.$mayResolvePinnedLabelBeforeValidation.withValue(automaticPin) {
+                                        callStepAsResult(name: step.tool, arguments: stepArguments, log: stepLog, notesInResult: false) {
+                                            // An authorized step may borrow focus. Strict and window-bound steps skip this hook.
+                                            guard !backgroundOnlyMode(), replayed == nil, validatedHandoffRecipe == nil,
+                                              !hasPinnedSteps, resumed == nil, FocusBorrow.isEnabled,
+                                              !ActionOptions.usesStrictRoute(step.tool, step.arguments),  // L9: checked actions never borrow focus
+                                                  let app = step.arguments["app"] as? String, !app.isEmpty,
+                                                  let pid = (try? AppDiscovery.resolveRunning(app))?.pid,
+                                                  foreground || self.stepOpensDialog(step, pid: pid) || BatchTool.dialogWasShown(app: app) else { return }
+                                            if !focus.ensure(pid: pid) {
+                                                stepLog.note("Could not bring \(app) to the front. The step ran in the background.")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1399,7 +1648,11 @@ extension ComputerUseToolDispatcher {
                 // Keep the action's own receipt even when general effect reads are disabled.
                 lines.append("\(number). \(BatchTool.describe(step)): \(BatchTool.firstLine(result.textContent))")
             } else {
-                lines.append("\(number). \(BatchTool.describe(step)): ok")
+                // Keep successful writes on one line so a compact verified
+                // receipt can group them without repeating the submitted value.
+                let description = compactReply && step.tool == "set_value"
+                    ? "set_value" : BatchTool.describe(step)
+                lines.append("\(number). \(description): ok")
             }
             lines += stepNotes
 
@@ -1559,8 +1812,11 @@ extension ComputerUseToolDispatcher {
             let read = browserObservation("location")
             return read.isError ? nil : read.browserObservationURL
         }
-        func temporalEvidence() -> BatchCompletion.Observation? {
-            guard completionBaseline?.before != nil else { return nil }
+        func temporalEvidence(using finalNative: BatchCompletion.Observation? = nil) -> BatchCompletion.Observation? {
+            guard clock.systemUptime < deadline, let before = completionBaseline?.before else { return nil }
+            if let finalNative, finalNative.target == before.target, finalNative.canProveAbsence {
+                return finalNative
+            }
             return completionObservation(step: lastAttemptedStep, app: lastApp, window: verificationWindow,
                                          tab: finalBrowserTab as? Int ?? (try? Self.validatedBrowserTabID(finalBrowserTab)))
         }
@@ -1769,7 +2025,7 @@ extension ComputerUseToolDispatcher {
                         ? (observation?.observedFields ?? []) : [],
                     directlyVerified: browserTextChecks.filter { $0.1 == observation?.browserEvidenceScope }.map(\.0)
                 )
-                let after = temporalEvidence()
+                let after = temporalEvidence(using: automaticPin ? observation?.nativeCompletion : nil)
                 if replayed != nil {
                     return recipeRun.checkReplay(evidence: evidence, baseline: completionBaseline, after: after)
                 }
@@ -1881,8 +2137,21 @@ extension ComputerUseToolDispatcher {
         let calculator = compactReply && settled && trimObservation && simpleClicks
             ? observation.flatMap { result in result.isError ? nil : LeanOutput.stateText(of: result) }
                 .flatMap(BatchTool.calculatorDisplay) : nil
-        var replyLines = compactVerified || compactClicks || calculator != nil ? BatchTool.compactSuccessfulLines(lines) : lines
-        if simpleClicks, receipt.fullStepReport == nil, compactClicks || compactVerified || calculator != nil {
+        // The form of the receipt can be compact while the evidence remains weak.
+        // Keep the warning while collapsing acknowledged actions.
+        let compactAcknowledgements = compactReply && settled && (arguments["effects"] as? Bool) == false
+            && receipt.doneCheck == .weakEvidence
+        let explicitReadStep = lastAttemptedStep.map { $0.isReadOnly && $0.tool != BatchTool.waitName } == true
+        let receiptOnly = (arguments["return_state"] as? Bool) == false && settled && compactReply && pinnedWindow != nil
+            && !wantsScreenshot && !explicitReadStep && movedTo == nil && stuckLine == nil
+            && (verifiedDone || receipt.doneCheck == .weakEvidence) && observation?.isError == false
+        // Pinned batches have no post-action effect inserts. Keep the original
+        // checkpoint descriptions and timing for traces when grouping the reply.
+        let groupCheckpoints = receiptOnly && pendingLastEffect == nil && !successfulCheckpoints.isEmpty
+        var replyLines = compactVerified || compactClicks || compactAcknowledgements || calculator != nil || groupCheckpoints
+            ? BatchTool.compactSuccessfulLines(lines, successfulCheckpoints: groupCheckpoints ? successfulCheckpoints : [:]) : lines
+        if receipt.fullStepReport == nil,
+           groupCheckpoints || (simpleClicks && (compactClicks || compactVerified || calculator != nil)) {
             receipt.fullStepReport = lines.joined(separator: "\n")
         }
         // A foreground batch that failed with borrowing off says what it needed, in the sentence the caller can act on.
@@ -1890,7 +2159,10 @@ extension ComputerUseToolDispatcher {
             replyLines.insert(note, at: 0)
         }
         var content: [ToolResultContentItem] = [.text(replyLines.joined(separator: "\n"))]
-        if let observation {
+        if receiptOnly {
+            receipt.observation = .omitted
+            if let memoryKey { BatchObservationMemory.shared.clearShown(app: memoryKey) }
+        } else if let observation {
             receipt.observation = observation.isError ? .failed : .returned
             let presented = compactReply && settled && !observation.isError && trimObservation
                 && (verifiedDone || (doneConditions.isEmpty && movedTo == nil && stuckLine == nil))

@@ -14,7 +14,10 @@ final class FourTaskFixture: NSObject, NSApplicationDelegate {
     private var multiplicand: Int?
     private var answer: Int?
     private var selected: String?
+    private var selectionHistory: [[String: String]] = []
     private var activations = 0
+    private var foregroundChanges = 0
+    private var lastForegroundPID: pid_t?
     private var lastWrite: Data?
     private var heartbeat: Timer?
 
@@ -64,6 +67,7 @@ final class FourTaskFixture: NSObject, NSApplicationDelegate {
         window.contentView = content
         window.makeFirstResponder(document)
 
+        lastForegroundPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activated(_:)),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
         window.orderBack(nil)
@@ -102,6 +106,7 @@ final class FourTaskFixture: NSObject, NSApplicationDelegate {
     @objc private func selectFile(_ sender: NSButton) {
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent(sender.title).path) else { return }
         selected = sender.title
+        selectionHistory.append(["file": sender.title, "document": document.string])
         selectionStatus.stringValue = "Selected: \(sender.title)"
         publish()
     }
@@ -109,12 +114,24 @@ final class FourTaskFixture: NSObject, NSApplicationDelegate {
     @objc private func activated(_ note: Notification) {
         let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         if app?.processIdentifier == ProcessInfo.processInfo.processIdentifier { activations += 1 }
+        if let pid = app?.processIdentifier, pid != lastForegroundPID {
+            foregroundChanges += 1
+            lastForegroundPID = pid
+        }
         publish()
     }
 
     @objc private func publish() {
+        if ProcessInfo.processInfo.environment["GODSPEED_TEST_CLOSE_WINDOW"] == "1",
+           window?.isVisible == true, FileManager.default.fileExists(atPath: root.appendingPathComponent("close-window").path) {
+            window.isReleasedWhenClosed = false
+            window.close()
+        }
+
         let value: [String: Any] = ["answer": answer as Any? ?? NSNull(), "document": document.string,
-                                   "selected": selected as Any? ?? NSNull(), "activations": activations,
+                                   "selected": selected as Any? ?? NSNull(), "selectionHistory": selectionHistory,
+                                   "activations": activations,
+                                   "foregroundChanges": foregroundChanges,
                                    "active": NSApp.isActive,
                                    "frontPID": NSWorkspace.shared.frontmostApplication?.processIdentifier as Any? ?? NSNull()]
         guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), data != lastWrite else { return }

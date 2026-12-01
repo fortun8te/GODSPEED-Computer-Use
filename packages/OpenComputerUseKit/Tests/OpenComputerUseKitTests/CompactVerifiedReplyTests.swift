@@ -2,6 +2,20 @@ import XCTest
 @testable import OpenComputerUseKit
 
 final class CompactVerifiedReplyTests: XCTestCase {
+    func testCompactSuccessCountsOnlyRecordedCheckpoints() {
+        let detailed = [
+            "1. set_value: ok",
+            "2. wait text \"Draft\nStatus: filed\": ok (58 ms)",
+            "3. click \"Save\": ok",
+            "4. wait text \"Final\": ok (44 ms)",
+            "Weak evidence: the result was already present.",
+        ]
+        XCTAssertEqual(BatchTool.compactSuccessfulLines(detailed, successfulCheckpoints: [1: 2, 3: 4]),
+                       ["Steps 1–4 ok", "Weak evidence: the result was already present.", "2 checkpoints passed."])
+        XCTAssertTrue(BatchTool.compactSuccessfulLines(detailed).contains(detailed[1]))
+        XCTAssertTrue(BatchTool.compactSuccessfulLines(detailed).contains(detailed[3]))
+    }
+
     func testFinalBrowserImageSuppressesOnlyTheImplicitRead() {
         XCTAssertFalse(BatchTool.needsTrailingBrowserRead(finalStepReturnedImage: true, hasFinalCheck: false,
                                                           explicitState: false, stopped: false))
@@ -38,6 +52,41 @@ final class CompactVerifiedReplyTests: XCTestCase {
         }
         receipt.steps[39].deliveryState = .outcomeUnknown
         XCTAssertEqual(try (metadata(receipt)["steps"] as? [[String: Any]])?.count, 40)
+    }
+
+    func testReceiptOnlyWeakEvidenceKeepsWarningAndSummarizesCleanDelivery() throws {
+        var receipt = TrajectoryLog.BatchReceipt(totalSteps: 3)
+        receipt.wantsCompactMetadata = true
+        receipt.doneCheck = .weakEvidence
+        receipt.steps = [.init(deliveryState: .verified), .init(), .init()]
+
+        func metadata(_ receipt: TrajectoryLog.BatchReceipt, isError: Bool = false) throws -> [String: Any] {
+            let result = ToolCallResult(content: [.text("Weak evidence: the result was already present.")],
+                                        isError: isError, batchReceipt: receipt, deliveryState: receipt.deliveryState)
+            let meta = try XCTUnwrap(result.asDictionary["_meta"] as? [String: Any])
+            XCTAssertEqual(meta["godspeed/delivery_state"] as? String, "acknowledged")
+            return try XCTUnwrap(meta["godspeed/batch"] as? [String: Any])
+        }
+
+        receipt.observation = .returned
+        XCTAssertNotNil(try metadata(receipt)["steps"])
+        receipt.observation = .omitted
+        let summary = try metadata(receipt)
+        XCTAssertNil(summary["steps"])
+        XCTAssertEqual(summary["step_summary"] as? [String: Int], ["completed": 3, "verified": 1])
+        XCTAssertEqual(summary["completion"] as? String, "weak_evidence")
+        XCTAssertEqual((summary["recovery"] as? [String: String])?["action"], "inspect_result")
+        XCTAssertNotNil(try metadata(receipt, isError: true)["steps"])
+
+        receipt.steps[1].verification = .noEffectSeen
+        XCTAssertNotNil(try metadata(receipt)["steps"])
+        receipt.steps[1].verification = .unknown
+        XCTAssertNotNil(try metadata(receipt)["steps"])
+        receipt.steps[1].verification = nil
+        receipt.steps[1].deliveryState = .notSent
+        XCTAssertNotNil(try metadata(receipt)["steps"])
+        receipt.steps[1] = .init(observation: .noEffectSeen)
+        XCTAssertNotNil(try metadata(receipt)["steps"])
     }
 
     func testCalculatorTimeoutNeedsSameWindowAndFreshExpression() {

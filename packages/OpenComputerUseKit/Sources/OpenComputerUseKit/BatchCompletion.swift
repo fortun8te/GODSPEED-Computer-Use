@@ -204,24 +204,29 @@ struct BatchCompletion {
     }
 
     static func native(app: String, windowID: UInt32?) -> Observation? {
-        guard let running = try? AppDiscovery.resolveRunning(app),
-              let launch = running.processLaunchDate else { return nil }
+        guard let running = try? AppDiscovery.resolveRunning(app) else { return nil }
         return SnapshotBuilder.$publishesElementNumbers.withValue(false) {
             guard let snapshot = try? SnapshotBuilder.build(
                 for: running, recoveryPolicy: .readOnly, observation: .init(includeScreenshot: false), windowID: windowID
-            ), let id = snapshot.observedWindowID else { return nil }
-            let screen = snapshot.treeLines.filter { LeanOutput.leadingIndex($0) != nil }
-            guard !screen.isEmpty else { return nil }
-            let complete = DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n"))
-                && !screen.contains { $0.count >= defaultTextLimit && $0.contains("...") }
-            let appHeader = running.bundleIdentifier == "com.apple.calculator"
-                ? "App=com.apple.calculator (pid \(running.pid))\n" : ""
-            return Observation(
-                target: .native(pid: running.pid, launch: launch, window: id),
-                screen: appHeader + screen.joined(separator: "\n"), canProveAbsence: complete,
-                observedFields: snapshot.completionFields
-            )
+            ) else { return nil }
+            return native(snapshot: snapshot)
         }
+    }
+
+    static func native(snapshot: AppSnapshot) -> Observation? {
+        guard snapshot.observation.includeAX, let binding = snapshot.nativeWindow,
+              let launch = binding.app.launchedAt ?? snapshot.app.processLaunchDate else { return nil }
+        let screen = snapshot.treeLines.filter { LeanOutput.leadingIndex($0) != nil }
+        guard !screen.isEmpty else { return nil }
+        let complete = DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n"))
+            && !screen.contains { $0.count >= defaultTextLimit && $0.contains("...") }
+        let appHeader = snapshot.app.bundleIdentifier == "com.apple.calculator"
+            ? "App=com.apple.calculator (pid \(binding.app.pid))\n" : ""
+        return Observation(
+            target: .native(pid: binding.app.pid, launch: launch, window: binding.id),
+            screen: appHeader + screen.joined(separator: "\n"), canProveAbsence: complete,
+            observedFields: snapshot.completionFields
+        )
     }
 
     static func browser(tabID: Int?, needsText: Bool, needsFields: Bool, deadline: TimeInterval) -> Observation? {

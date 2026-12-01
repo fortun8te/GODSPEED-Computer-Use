@@ -28,6 +28,21 @@ final class DoneCheckTests: XCTestCase {
 
     // MARK: - Parsing
 
+    func testMultilineCompletionChecksLiveValueWithoutDecodingTheTree() {
+        let value = "Draft 3\nStatus: filed"
+        let check = DoneCheck.Condition.text(value)
+        let rendered = #"9 text entry area Description: Document Draft 3\nStatus: filed"#
+        var observation = evidence(screen: rendered)
+        observation.observedFields = [.init(label: "Document", value: value)]
+        XCTAssertEqual(DoneCheck.check([check], evidence: observation), .weak(met: [check.summary]))
+
+        observation.observedFields = [.init(label: "Document", value: #"Draft 3\nStatus: filed"#)]
+        XCTAssertEqual(DoneCheck.check([check], evidence: observation), .missing(unmet: [check.summary]))
+
+        observation.observedFields = nil
+        XCTAssertEqual(DoneCheck.check([check], evidence: observation), .missing(unmet: [check.summary]))
+    }
+
     func testAppearedRequiresACompleteBaselineFromTheSameTarget() throws {
         let checks = try DoneCheck.parse(["appeared": "Message sent"])
         let target = BatchCompletion.Target.browser(tab: 7, generation: 1)

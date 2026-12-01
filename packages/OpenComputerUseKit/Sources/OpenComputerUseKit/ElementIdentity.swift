@@ -40,40 +40,53 @@ struct ElementIdentity: Equatable {
     /// Read identity without walking or rebinding to a different, same-named control.
     /// Read the current role/subrole before requesting any value, preserving password protection.
     static func read(_ element: AXUIElement) throws -> ElementIdentity? {
-        let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXIdentifierAttribute] as [String]
+        try readAttributes(element, includeWindow: false).identity
+    }
+
+    /// For an ordinary control whose identity excludes AXValue, read the
+    /// identity and window owner together. Never read a value on this path:
+    /// the caller has yet to confirm window membership.
+    static func readWithWindow(_ element: AXUIElement) throws -> (identity: ElementIdentity?, window: AXUIElement?) {
+        try readAttributes(element, includeWindow: true)
+    }
+
+    private static func readAttributes(_ element: AXUIElement, includeWindow: Bool) throws
+        -> (identity: ElementIdentity?, window: AXUIElement?) {
+        let identityNames = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXIdentifierAttribute] as [String]
+        let names = includeWindow ? identityNames + [kAXWindowAttribute as String] : identityNames
         var values: CFArray?
         let result = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(), &values)
         var read: [String: String] = [:]
-        // Read the same way the snapshot did: a string attribute counts, anything else (an error for one
-        // attribute, a non-string value) is absent. Treating those as "unreadable" refused every edit of
-        // TextEdit's text view by number.
-        if result == .success, let list = values as? [AnyObject], list.count == names.count {
-            for (name, value) in zip(names, list) {
-                if CFGetTypeID(value) == CFStringGetTypeID(), let text = value as? String,
-                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    read[name] = text
-                }
+        var window: AXUIElement?
+        func store(_ name: String, _ value: CFTypeRef) {
+            if name == kAXWindowAttribute as String, CFGetTypeID(value) == AXUIElementGetTypeID() {
+                window = (value as! AXUIElement)
+            } else if CFGetTypeID(value) == CFStringGetTypeID(), let text = value as? String,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                read[name] = text
             }
+        }
+        // An unsupported attribute is absent, just as on the snapshot path.
+        if result == .success, let list = values as? [AnyObject], list.count == names.count {
+            for (name, value) in zip(names, list) { store(name, value) }
         } else {
             for name in names {
                 var raw: CFTypeRef?
-                if AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success, let raw,
-                   CFGetTypeID(raw) == CFStringGetTypeID(), let text = raw as? String,
-                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    read[name] = text
+                if AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success, let raw {
+                    store(name, raw)
                 }
             }
         }
         let role = read[kAXRoleAttribute], subrole = read[kAXSubroleAttribute]
-        guard role != nil else { return nil }
+        guard let role else { return (nil, window) }
         var value: String?
-        if valueIsName.contains(role!), !isSecureTextField(subrole: subrole) {
+        if !includeWindow, valueIsName.contains(role), !isSecureTextField(subrole: subrole) {
             var raw: CFTypeRef?
             let error = AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &raw)
-            guard error == .success || error == .attributeUnsupported || error == .noValue else { return nil }
+            guard error == .success || error == .attributeUnsupported || error == .noValue else { return (nil, window) }
             value = raw as? String
         }
-        return ElementIdentity(role: role, subrole: subrole, title: read[kAXTitleAttribute],
-                               description: read[kAXDescriptionAttribute], identifier: read[kAXIdentifierAttribute], value: value)
+        return (ElementIdentity(role: role, subrole: subrole, title: read[kAXTitleAttribute],
+                                description: read[kAXDescriptionAttribute], identifier: read[kAXIdentifierAttribute], value: value), window)
     }
 }
