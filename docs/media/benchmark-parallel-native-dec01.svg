@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="756pt" height="255.6pt" viewBox="0 0 756 255.6" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title>Parallel native job benchmark</title>
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:title>Parallel native job benchmark</dc:title>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.9.4, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 255.6
+L 756 255.6
+L 756 0
+L 0 0
+z
+" style="fill: #f5f7fb"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 136.08 217.26
+L 347.76 217.26
+L 347.76 63.9
+L 136.08 63.9
+z
+" style="fill: #f5f7fb"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 136.08 120.6432
+L 298.910769 120.6432
+L 298.910769 83.8368
+L 136.08 83.8368
+z
+" clip-path="url(#pd9041370a5)" style="fill: #48617b"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 136.08 197.3232
+L 198.24883 197.3232
+L 198.24883 160.5168
+L 136.08 160.5168
+z
+" clip-path="url(#pd9041370a5)" style="fill: #087f73"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1"/>
+    <g id="xtick_2"/>
+    <g id="xtick_3"/>
+    <g id="xtick_4"/>
+    <g id="xtick_5"/>
+    <g id="xtick_6"/>
+    <g id="xtick_7"/>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="text_1">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end" x="124.58" y="105.659297" transform="rotate(-0 124.58 105.659297)">Native Codex</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="text_2">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end" x="124.58" y="182.339297" transform="rotate(-0 124.58 182.339297)">GODSPEED</text>
+     </g>
+    </g>
+   </g>
+   <g id="text_3">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="302.981538" y="104.999375" transform="rotate(-0 302.981538 104.999375)">25.33 s</text>
+   </g>
+   <g id="text_4">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="202.3196" y="181.679375" transform="rotate(-0 202.3196 181.679375)">9.67 s</text>
+   </g>
+   <g id="text_5">
+    <text style="fill: #172237; font: 700 11px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="136.08" y="54.9" transform="rotate(-0 136.08 54.9)">Driver time</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_5">
+    <path d="M 506.52 217.26
+L 718.2 217.26
+L 718.2 63.9
+L 506.52 63.9
+z
+" style="fill: #f5f7fb"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 506.52 101.7288
+L 669.350769 101.7288
+L 669.350769 77.1912
+L 506.52 77.1912
+z
+" clip-path="url(#pe6dc72d10c)" style="fill: #48617b"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 506.52 152.8488
+L 646.579568 152.8488
+L 646.579568 128.3112
+L 506.52 128.3112
+z
+" clip-path="url(#pe6dc72d10c)" style="fill: #518d86"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 506.52 203.9688
+L 593.448768 203.9688
+L 593.448768 179.4312
+L 506.52 179.4312
+z
+" clip-path="url(#pe6dc72d10c)" style="fill: #087f73"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_8"/>
+    <g id="xtick_9"/>
+    <g id="xtick_10"/>
+    <g id="xtick_11"/>
+    <g id="xtick_12"/>
+    <g id="xtick_13"/>
+   </g>
+   <g id="matplotlib.axis_4">
+    <g id="ytick_3">
+     <g id="text_6">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end" x="495.02" y="92.879297" transform="rotate(-0 495.02 92.879297)">Native Codex</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="text_7">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end" x="495.02" y="143.999297" transform="rotate(-0 495.02 143.999297)">GODSPEED</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="text_8">
+      <text style="fill: #172237; font: 9px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end" x="495.02" y="195.119297" transform="rotate(-0 495.02 195.119297)">GODSPEED prototype</text>
+     </g>
+    </g>
+   </g>
+   <g id="text_9">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="673.421538" y="92.219375" transform="rotate(-0 673.421538 92.219375)">40.45 s</text>
+   </g>
+   <g id="text_10">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="650.650337" y="143.339375" transform="rotate(-0 650.650337 143.339375)">34.79 s</text>
+   </g>
+   <g id="text_11">
+    <text style="fill: #172237; font: 10px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="597.519537" y="194.459375" transform="rotate(-0 597.519537 194.459375)">21.59 s</text>
+   </g>
+   <g id="text_12">
+    <text style="fill: #172237; font: 700 11px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="506.52" y="54.9" transform="rotate(-0 506.52 54.9)">Time to final reply</text>
+   </g>
+  </g>
+  <g id="text_13">
+   <text style="fill: #172237; font: 700 15px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="24.192" y="17.892" transform="rotate(-0 24.192 17.892)">Two 108-action native jobs</text>
+  </g>
+  <g id="text_14">
+   <text style="fill: #495769; font: 9px 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="24.192" y="240.7752" transform="rotate(-0 24.192 240.7752)">Medians of two runs per route · all actions and checkpoints verified</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pd9041370a5">
+   <rect x="136.08" y="63.9" width="211.68" height="153.36"/>
+  </clipPath>
+  <clipPath id="pe6dc72d10c">
+   <rect x="506.52" y="63.9" width="211.68" height="153.36"/>
+  </clipPath>
+ </defs>
+</svg>

@@ -68,6 +68,12 @@ public struct PermissionDiagnostics: Sendable {
     public let accessibilityTrusted: Bool
     public let screenCaptureGranted: Bool
 
+    /// Read-only AX callers do not need screen capture diagnostics. A live
+    /// grant already satisfies the same policy as the full diagnostics.
+    static var accessibilityGranted: Bool {
+        AXIsProcessTrusted() || TCCAuthorizationStore.current.accessibility == true
+    }
+
     public static func current() -> PermissionDiagnostics {
         let persisted = TCCAuthorizationStore.current
         let runtimeAccessibilityTrusted = AXIsProcessTrusted()

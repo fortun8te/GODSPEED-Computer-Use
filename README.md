@@ -55,7 +55,7 @@ The optional GSD1 Action, Read, and Recover models score choices on Apple Silico
 
 ## When to use it
 
-Use Godspeed when an agent needs to operate an existing Mac app or Chrome tab while you keep using the Mac. Named controls often give the agent enough context to act without passing a full screenshot on each step. In a reproducible 80-control fixture, an explicitly compact batch with a verified result returned **105 bytes of tool text**, compared with **1,959 bytes** for the full reply. That measures reply size. A matched run is still needed to compare task success, speed, and model tokens against other tools. [Benchmark methods and results](docs/benchmarks.md)
+Use Godspeed when an agent needs to operate an existing Mac app or Chrome tab while you keep using the Mac. Named controls often give the agent enough context to act without passing a full screenshot on each step. In a reproducible 80-control fixture, an explicitly compact batch with a verified result returned **105 bytes of tool text**, compared with **1,959 bytes** for the full reply. That measures reply size. In a separate 36-action comparison, native Codex finished faster and Godspeed passed less tool text to the model. The comparison measured the tool payload with a reference tokenizer. [Benchmark methods and results](docs/benchmarks.md)
 
 Some apps expose limited controls. Chrome extension overlays and native file pickers can also block a background route. Godspeed reports incomplete or uncertain steps so the client can check the current state before retrying.
 

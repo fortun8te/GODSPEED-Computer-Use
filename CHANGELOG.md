@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.22
+
+- Verify Calculator results from its display when the accessibility snapshot is partial. Keep pinned keypad clicks and window revalidation local.
+- Recover the process start time for native resume when Launch Services omits it. Refuse resume when the original process or window cannot be confirmed.
+- Make the agent cursor arrow 15% smaller while keeping its tip anchored.
+- Publish matched native and browser benchmark charts with raw timing and payload counts.
+
 ## 1.1.21
 
 - Parallel agents: each cursor keeps its own state pill label, so two agents pressing keys or menu commands at once no longer show each other's.

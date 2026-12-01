@@ -5,6 +5,73 @@ import XCTest
 @testable import OpenComputerUse
 
 final class AppAgentAdmissionTests: XCTestCase {
+    func testNativeGroupReservesEveryProcessAndWorkerSlot() throws {
+        let gate = AppAgentAdmission(environment: ["OPEN_COMPUTER_USE_PARALLEL_READS": "3"])
+        try gate.withAdmission(.nativeGroup(client: "group", pids: [100, 200])) {
+            XCTAssertThrowsError(try gate.withAdmission(.nativeBatch(client: "other", pid: 200), timeout: 0) {})
+            XCTAssertThrowsError(try gate.withAdmission(.nativeGroup(client: "other", pids: [300, 400]), timeout: 0) {})
+            XCTAssertNoThrow(try gate.withAdmission(.nativeBatch(client: "other", pid: 300), timeout: 0) {})
+        }
+        XCTAssertNoThrow(try gate.withAdmission(.nativeBatch(client: "other", pid: 200), timeout: 0) {})
+    }
+
+    func testNativeGroupPreflightsEveryJobBeforeDispatch() throws {
+        let first: [String: Any] = ["app": "dev.fixture.first", "steps": [["tool": "click", "label": "Save"]],
+                                    "done_when": ["text": "Saved"]]
+        var second = first
+        second["app"] = "dev.fixture.second"
+        XCTAssertEqual(try AppAgentNativeGroup.prepare(["jobs": [first, second]]).map(\.app),
+                       ["dev.fixture.first", "dev.fixture.second"])
+        XCTAssertThrowsError(try AppAgentNativeGroup.prepare(["jobs": [first, first]]))
+        var malformed = second
+        malformed["steps"] = [["tool": "wait", "text": "Saved", "timeout_ms": true]]
+        XCTAssertThrowsError(try AppAgentNativeGroup.prepare(["jobs": [first, malformed]]))
+        malformed = second
+        malformed["done_when"] = ["file_exists": "/tmp/out"]
+        XCTAssertThrowsError(try AppAgentNativeGroup.prepare(["jobs": [first, malformed]]))
+        malformed = second
+        malformed["foreground"] = true
+        XCTAssertThrowsError(try AppAgentNativeGroup.prepare(["jobs": [first, malformed]]))
+    }
+
+    func testNativeBatchAdmissionIsExclusiveWithinOneProcess() throws {
+        let gate = AppAgentAdmission(environment: [:])
+        try gate.withAdmission(.nativeBatch(client: "first", pid: 101)) {
+            XCTAssertNoThrow(try gate.withAdmission(.nativeBatch(client: "second", pid: 202), timeout: 0) {})
+            XCTAssertThrowsError(try gate.withAdmission(.nativeBatch(client: "second", pid: 101), timeout: 0) {})
+            XCTAssertThrowsError(try gate.withAdmission(.nativeBatch(client: "first", pid: 202), timeout: 0) {})
+            XCTAssertThrowsError(try gate.withAdmission(.nativeRead(client: "second"), timeout: 0) {})
+            XCTAssertThrowsError(try gate.withAdmission(.exclusive, timeout: 0) {})
+        }
+    }
+
+    func testNativeParallelEligibilityRefusesUnpinnedAndNonAccessibilityInput() {
+        let parameters: [String: Any] = [
+            "app": "dev.fixture.editor", "parallel": true, "strict_background": true, "pin_window": true,
+            "steps": [["tool": "click", "label": "Save"]],
+        ]
+        func eligible(_ changes: [String: Any]) -> String? {
+            AppAgentNativeBatch.eligibleApp([
+                "method": "tools/call",
+                "params": ["name": "batch", "arguments": parameters.merging(changes) { _, last in last }],
+            ])
+        }
+        XCTAssertEqual(eligible([:]), "dev.fixture.editor")
+        XCTAssertEqual(eligible(["goal": "Save the draft", "done_when": ["appeared": "Saved"]]),
+                       "dev.fixture.editor")
+        XCTAssertEqual(eligible(["goal": "Save the draft", "done_when": [["appeared": "Saved"]]]),
+                       "dev.fixture.editor")
+        for changes: [String: Any] in [
+            ["pin_window": false], ["strict_background": 1], ["screenshot": true],
+            ["goal": "Save the draft"], ["goal": "Save the draft", "done_when": []],
+            ["steps": [["tool": "press_key", "key": "Return"]]],
+            ["steps": [["tool": "click", "label": "Save", "app": "Finder"]]],
+            ["steps": [["tool": "click", "label": "Save", "click_method": "sky_click"]]],
+        ] {
+            XCTAssertNil(eligible(changes), "\(changes)")
+        }
+    }
+
     private final class Clock: @unchecked Sendable {
         private let lock = NSLock()
         private var value: TimeInterval = 100

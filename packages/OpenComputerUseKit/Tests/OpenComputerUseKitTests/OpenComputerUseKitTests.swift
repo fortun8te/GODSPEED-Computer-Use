@@ -774,6 +774,21 @@ final class OpenComputerUseKitTests: XCTestCase {
         XCTAssertTrue(batch.contains("\"tool\": \"wait\""))
     }
 
+    func testBackgroundBatchDiscoveryKeepsTheCoreContractInACompactSchema() throws {
+        let definitions = ToolDefinitions.configured(virtualDisplayEnabled: false, backgroundOnly: true)
+        let batch = try XCTUnwrap(definitions.first { $0.name == "batch" })
+        let serialized = try JSONSerialization.data(withJSONObject: batch.asDictionary, options: .withoutEscapingSlashes)
+        XCTAssertLessThan(serialized.count, 3_400)
+        let properties = try XCTUnwrap(batch.inputSchema["properties"] as? [String: [String: Any]])
+        for key in ["pin_window", "extended", "templates", "steps", "done_when", "resume", "inspect_resume", "return_state"] {
+            XCTAssertNotNil(properties[key], key)
+        }
+        let items = try XCTUnwrap(properties["steps"]?["items"] as? [String: Any])
+        let fields = try XCTUnwrap(items["properties"] as? [String: [String: Any]])
+        XCTAssertTrue((fields["checkpoint"]?["description"] as? String)?.contains("literal") == true)
+        XCTAssertNotNil(items["anyOf"])
+    }
+
     func testMCPTurnEndedNotificationResetsBackgroundStateWithoutResponse() {
         // Other test classes leave recent client activity behind; this one needs "no other agent active".
         ClientScope.forgetActivityForTesting()

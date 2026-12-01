@@ -139,7 +139,7 @@ enum DoneCheck {
         return try entries.flatMap { entry -> [Condition] in
             guard var object = entry as? [String: Any] else {
                 throw ComputerUseError.invalidArguments(
-                    "done_when entries are objects like {\"text\": \"Message sent\"} or {\"file_exists\": \"~/x.pdf\"}"
+                    "done_when needs check objects. For a replacement, use set_value and check {\"field\":\"Field label\",\"equals\":\"exact value\",\"since_start\":\"changed\"}. Other examples are {\"text\": \"Message sent\"} or {\"file_exists\": \"~/x.pdf\"}"
                 )
             }
             for (alias, key) in Self.keyAliases where object[key] == nil {
@@ -210,7 +210,9 @@ enum DoneCheck {
             case .fileExists(let path):
                 ok = evidence.fileExists(path)
             case .text(let text):
-                ok = evidence.screenText.map { textMatches($0, text) } ?? false
+                ok = evidence.screenText.map {
+                    textMatches($0, text, observedFields: evidence.observedFields)
+                } ?? false
             case .field(let label, let value):
                 if normalizedFieldLabel(label) == "edit field",
                    let screen = evidence.screenText, BatchTool.calculatorDisplay(screen) != nil {
@@ -308,8 +310,14 @@ enum DoneCheck {
         return text.lowercased().split(separator: "\n").contains { $0.contains(needle) }
     }
 
-    static func textMatches(_ screen: String, _ text: String) -> Bool {
-        isPlainNumber(text) ? containsNumber(screen, text) : (contains(screen, text) || containsLabeledNumber(screen, text))
+    static func textMatches(_ screen: String, _ text: String, observedFields: [Field]? = nil) -> Bool {
+        if isPlainNumber(text) { return containsNumber(screen, text) }
+        if contains(screen, text) || containsLabeledNumber(screen, text) { return true }
+        // The rendered tree escapes newlines. Live fields distinguish a line
+        // break from the two literal characters backslash and n.
+        return text.contains("\n") && observedFields?.contains { field in
+            field.value.map { contains($0, text) } == true
+        } == true
     }
 
     static func normalizedFieldLabel(_ label: String) -> String {

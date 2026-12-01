@@ -82,6 +82,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(measured["candidate"]["unmeasured_criteria"]["pointer"], 1)
         self.assertEqual(measured["full_pass_delta_percentage_points"], -7.5)
         self.assertIsNone(measured["paired_metric_deltas"]["input_tokens"]["median_candidate_minus_baseline"])
+        self.assertEqual(measured["candidate"]["metrics"]["total_model_tokens"], {"median": None, "observed": 0})
 
     def test_cached_tokens_are_reported_with_paired_coverage(self):
         for row in self.baseline:
@@ -95,10 +96,48 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(metrics["cached_input_tokens"]["median_candidate_minus_baseline"], 5)
         self.assertEqual(metrics["reasoning_output_tokens"]["median_candidate_minus_baseline"], -2)
         self.assertEqual(metrics["cache_write_input_tokens"]["matched_observations"], 0)
+        self.assertEqual(metrics["total_model_tokens"]["median_candidate_minus_baseline"], -10)
+        candidate = json.loads(result.stdout)["conditions"]["background"]["candidate"]
+        self.assertEqual(candidate["metrics"]["total_model_tokens"], {"median": 112, "observed": 40})
 
     def test_cached_tokens_cannot_exceed_input(self):
         self.candidate[0]["metrics"].update(input_tokens=100, cached_input_tokens=101)
         self.assert_blocked("cached input exceeds total input")
+
+    def test_per_task_ratios_require_verified_runs_and_complete_measurements(self):
+        for older, newer in zip(self.baseline, self.candidate):
+            older["metrics"].update(input_tokens=178)
+            newer["metrics"].update(duration_ms=6, input_tokens=78)
+        tasks = [row for row in self.candidate if row["mode"] == "background"]
+        failed_task = tasks[0]["task"]
+        tasks[0]["checker_pass"] = False
+        missing = next(row for row in tasks if row["task"] != failed_task)
+        missing["metrics"]["input_tokens"] = None
+        complete_task = next(row["task"] for row in tasks if row["task"] not in (failed_task, missing["task"]))
+        result = self.run_comparison()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)["conditions"]["background"]["verified_ratios_by_task"]
+        self.assertEqual(report[complete_task], {"verified_pairs": 5, "scheduled": 5,
+                                                "duration_ratio": 2.0, "model_token_ratio": 2.0,
+                                                "model_tokens_at_most_half": True})
+        self.assertEqual(report[failed_task]["verified_pairs"], 4)
+        self.assertIsNone(report[failed_task]["duration_ratio"])
+        self.assertEqual(report[missing["task"]]["duration_ratio"], 2.0)
+        self.assertIsNone(report[missing["task"]]["model_token_ratio"])
+        self.assertIsNone(report[missing["task"]]["model_tokens_at_most_half"])
+
+    def test_zero_candidate_model_tokens_meets_target_against_a_positive_baseline(self):
+        baseline_zero = self.baseline[0]["task"]
+        for older, newer in zip(self.baseline, self.candidate):
+            older["metrics"].update(input_tokens=0, output_tokens=0 if older["task"] == baseline_zero else 22)
+            newer["metrics"].update(input_tokens=0, output_tokens=0)
+        result = self.run_comparison()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)["conditions"]["foreground"]["verified_ratios_by_task"]
+        self.assertIsNone(report[baseline_zero]["model_tokens_at_most_half"])
+        compared = next(row for name, row in report.items() if name != baseline_zero)
+        self.assertIsNone(compared["model_token_ratio"])
+        self.assertTrue(compared["model_tokens_at_most_half"])
 
     def test_missing_both_arms_is_not_valid(self):
         self.baseline.pop()

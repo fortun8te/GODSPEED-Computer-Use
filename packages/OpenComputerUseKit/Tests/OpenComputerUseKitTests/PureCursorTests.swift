@@ -121,10 +121,13 @@ final class PureCursorTests: XCTestCase {
         }
     }
 
-    /// 30 Nov 2026 ("accurately sized"): the arrow is the Mac's own pointer size, about 18 points tip to tail.
-    func testCursorIsTheMacPointersSize() throws {
-        XCTAssertGreaterThanOrEqual(PureCursorArt.side * 0.94, 17)
-        XCTAssertLessThanOrEqual(PureCursorArt.side * 0.94, 19)
+    func testCursorIsFifteenPercentSmallerAndKeepsItsTipOnTarget() {
+        let target = CGPoint(x: 96, y: 120)
+        let rect = PureCursorArt.rect(tip: target, unit: 1)
+        XCTAssertEqual(rect.width, 16.15, accuracy: 0.001)
+        XCTAssertEqual(rect.height, 16.15, accuracy: 0.001)
+        XCTAssertEqual(rect.minX + rect.width * PureCursorArt.tipFraction.x, target.x, accuracy: 0.001)
+        XCTAssertEqual(rect.maxY - rect.height * PureCursorArt.tipFraction.y, target.y, accuracy: 0.001)
     }
 
     /// Typing: a clean crossfade (30 Nov 2026: the squeeze read as a glitch). The arrow shrinks evenly and fades as the

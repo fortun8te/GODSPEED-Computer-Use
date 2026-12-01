@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="242" viewBox="0 0 720 242" role="img">
+<title>Matched 36-action Mac benchmark</title>
+<rect width="720" height="242" rx="14" fill="#14171d"/>
+<g font-family="system-ui, sans-serif" fill="#f3f5f8">
+<text x="22" y="27" font-size="16" font-weight="650">Median time · 36-action Mac workflow</text>
+<text x="22" y="59" font-size="13">Native Codex</text>
+<rect x="168" y="47" width="180.4" height="15" rx="3" fill="#92a5ba"/>
+<text x="358.4" y="59" font-size="13">6.02 s</text>
+<text x="22" y="88" font-size="13">Godspeed</text>
+<rect x="168" y="76" width="410.0" height="15" rx="3" fill="#60d8b8"/>
+<text x="588.0" y="88" font-size="13">13.68 s</text>
+<text x="22" y="139" font-size="16" font-weight="650">Median tool payload · request and reply</text>
+<text x="22" y="171" font-size="13">Native Codex</text>
+<rect x="168" y="159" width="410.0" height="15" rx="3" fill="#92a5ba"/>
+<text x="588.0" y="171" font-size="13">2,232 tokens</text>
+<text x="22" y="200" font-size="13">Godspeed</text>
+<rect x="168" y="188" width="321.1" height="15" rx="3" fill="#60d8b8"/>
+<text x="499.1" y="200" font-size="13">1,748 tokens</text>
+</g></svg>

@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 let computerUseServerInstructions = """
@@ -67,7 +68,8 @@ public final class StdioMCPServer {
         }
     }
 
-    public func handle(line: String, toolListingEnvironment: [String: String]? = nil, admissionMs: Double? = nil) -> String? {
+    public func handle(line: String, toolListingEnvironment: [String: String]? = nil, admissionMs: Double? = nil,
+                       additionalTools: [ToolDefinition] = []) -> String? {
         var id: Any?
         do {
             guard let payload = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
@@ -109,7 +111,7 @@ public final class StdioMCPServer {
                 return try encodeJSONRPCResult(
                     id: id,
                     result: [
-                        "tools": definitions.map(\.asDictionary),
+                        "tools": (definitions + additionalTools).map(\.asDictionary),
                     ],
                     stableOrder: true
                 )
@@ -118,6 +120,7 @@ public final class StdioMCPServer {
                 let arguments = params["arguments"] as? [String: Any] ?? [:]
                 let startedAt = Date()
                 let telemetry = ToolTelemetry()
+                if ParallelNativeTarget.current != nil { telemetry.add("parallel_native_batch") }
                 let result: ToolCallResult
                 let signalsCursor = CursorCallSignal.begin(tool: name)
                 do {
@@ -173,6 +176,40 @@ public final class StdioMCPServer {
 
     public func flushTrajectory() {
         trajectory.sessionEnded()
+    }
+
+    /// Validate the shape and checks of a native job before admitting a whole group.
+    public static func preflightParallelBatch(_ arguments: [String: Any], app: String) throws {
+        let conditions = try DoneCheck.parse(arguments["done_when"])
+        guard !conditions.isEmpty, conditions.allSatisfy({ condition in
+            switch condition {
+            case .text, .field, .fieldChanged, .appeared, .disappeared, .gone: true
+            default: false
+            }
+        }) else {
+            throw ComputerUseError.invalidArguments("Each parallel job needs a native window completion check in done_when.")
+        }
+        var limit = BatchTool.maxSteps
+        if let raw = arguments["extended"] {
+            guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+                throw ComputerUseError.invalidArguments("extended must be true or false.")
+            }
+            if flag.boolValue {
+                guard arguments["templates"] != nil else {
+                    throw ComputerUseError.invalidArguments("extended requires templates.")
+                }
+                limit = BatchTool.maxExtendedSteps
+            }
+        }
+        var rawSteps = arguments["steps"]
+        if let templates = arguments["templates"] {
+            rawSteps = try BatchTool.expandTemplates(rawSteps, definitions: templates, limit: limit)
+        }
+        let steps = try BatchTool.parseSteps(rawSteps, defaultApp: app, limit: limit)
+        try BatchTool.validateAutomaticPin(steps, app: app, background: true)
+        for step in steps where step.tool == BatchTool.waitName {
+            _ = try BatchEffects.Wait(arguments: step.arguments)
+        }
     }
 
     public func endSession() {

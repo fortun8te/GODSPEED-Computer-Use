@@ -738,6 +738,8 @@ public final class ComputerUseService {
     @TaskLocal static var awaitsModalTextFocus = false
     @TaskLocal static var actionObservation: NativeActionObservation?
     @TaskLocal static var defersVerifiedSetValueObservation = false
+    @TaskLocal static var skipsVerifiedSelectionSettle = false
+    @TaskLocal static var mayResolvePinnedLabelBeforeValidation = false
 
     private var snapshotsByApp: [String: AppSnapshot] = [:]
     /// Counts stored reads; the label-miss cache treats each count as one snapshot generation.
@@ -849,7 +851,7 @@ public final class ComputerUseService {
         if windowPlacement == .agentDisplay { try VirtualDisplayConfig.current.requireEnabled() }
         try observation.validate()
         func render(_ snapshot: AppSnapshot) -> ToolCallResult {
-            let result = snapshotResult(for: snapshot, style: .fullState)
+            let result = snapshotResult(for: snapshot, style: .fullState, includeNativeCompletion: windowID != nil)
             guard compact else { return result }
             let kept = snapshot.elements.values.compactMap { record -> String? in
                 let isFocused = record.element.map { element in
@@ -1119,6 +1121,27 @@ public final class ComputerUseService {
         return nil
     }
 
+    static func calculatorKey(for identifier: String?) -> String? {
+        switch identifier {
+        case "Zero": return "0"
+        case "One": return "1"
+        case "Two": return "2"
+        case "Three": return "3"
+        case "Four": return "4"
+        case "Five": return "5"
+        case "Six": return "6"
+        case "Seven": return "7"
+        case "Eight": return "8"
+        case "Nine": return "9"
+        case "Add": return "+"
+        case "Subtract": return "-"
+        case "Multiply": return "*"
+        case "Divide": return "/"
+        case "Equals": return "="
+        default: return nil
+        }
+    }
+
     public func click(
         app query: String,
         elementIndex: String?,
@@ -1169,12 +1192,29 @@ public final class ComputerUseService {
             let record = try lookupElement(snapshot: snapshot, index: elementIndex)
             try refuseDisabledControl(record, elementIndex: elementIndex)
             let button = MouseButtonKind(rawValue: mouseButton.lowercased()) ?? .left
-            guard try performAXClickSequence(on: record, snapshot: snapshot, button: button, clickCount: clickCount,
-                                             includeNearbyHitTesting: false, allowActivationFallback: false) else {
-                throw ComputerUseError.notSent("The observed control could not be clicked through accessibility.")
-            }
             let target = visualCursorTarget(for: record, snapshot: snapshot)
-            moveVisualCursor(to: target)
+            if !strict, backgroundOnlyMode(), requestedMethod == .auto, button == .left, clickCount == 1,
+               snapshot.app.bundleIdentifier == "com.apple.calculator",
+               record.role == kAXButtonRole as String,
+               let windowID = Self.requiredWindowID,
+               let key = Self.calculatorKey(for: record.identifier),
+               SkyLightSPI.shared.capability.isAvailable {
+                // Calculator can process AXPress and still leave the caller waiting.
+                // Choose window-pinned keyboard delivery before sending any action.
+                try requireBoundFocusedWindow(in: snapshot)
+                moveVisualCursor(to: target)
+                try SkyKeyboardDispatcher.pressKey(
+                    target: SkyKeyboardTarget(windowID: windowID, pid: snapshot.app.pid),
+                    key: key,
+                    allowMenuEquivalent: false
+                )
+            } else {
+                guard try performAXClickSequence(on: record, snapshot: snapshot, button: button, clickCount: clickCount,
+                                                 includeNearbyHitTesting: false, allowActivationFallback: false) else {
+                    throw ComputerUseError.notSent("The observed control could not be clicked through accessibility.")
+                }
+                moveVisualCursor(to: target)
+            }
             pulseVisualCursor(at: target, clickCount: clickCount, mouseButton: button)
             return try actionResult(for: query, recoveryPolicy: .readOnly)
         }
@@ -1687,7 +1727,10 @@ public final class ComputerUseService {
     }
 
     func waitForControl(app query: String, wait: ControlWait) throws -> ToolCallResult {
-        let snapshot = try currentSnapshot(for: query, needScreenshot: false, recoveryPolicy: .readOnly)
+        // A label wait searches live AX controls in the same bound root on each poll.
+        // Layout changes while a control appears do not invalidate window identity.
+        let snapshot = try currentSnapshot(for: query, needScreenshot: false, recoveryPolicy: .readOnly,
+                                           requireStableBounds: false)
         return .text(try waitForControl(in: snapshot, wait: wait))
     }
 
@@ -3118,7 +3161,7 @@ public final class ComputerUseService {
                 } catch ComputerUseError.stateUnavailable(let reason) {
                     return reason
                 }
-                guard live.windowID == windowID, SnapshotBuilder.isUsableWindowElement(live.windowElement) else {
+                guard live.windowID == windowID else {
                     return "observed root is no longer usable"
                 }
                 guard !requireStableBounds || live.windowBounds == snapshot.windowBounds else {
@@ -3162,7 +3205,8 @@ public final class ComputerUseService {
     /// step (an opened menu) is found. Returns the record too, so callers can see role and value.
     /// `recoveryPolicy` is `.readOnly` for policy classification, so judging an action never raises an app.
     func resolveLabel(app query: String, labels: [String], strict: Bool = false,
-                      recoveryPolicy: SnapshotRecoveryPolicy = .allowActivation) throws -> ElementRecord {
+                      recoveryPolicy: SnapshotRecoveryPolicy = .allowActivation,
+                      allowCachedLabelForAction: Bool = false, writingValue: Bool = false) throws -> ElementRecord {
         // Compared without spaces, so "All Clear" matches the identifier "AllClear".
         func norm(_ s: String?) -> String {
             (s ?? "").replacingOccurrences(of: " External link", with: "").lowercased().filter { !$0.isWhitespace }
@@ -3301,7 +3345,16 @@ public final class ComputerUseService {
 
         // A cached state may list controls that are gone, so an ambiguity there is checked against a fresh read.
         let fresh: AppSnapshot
-        if Self.requiredWindowID != nil {
+        if let windowID = Self.requiredWindowID {
+            // A named action can choose its index from the already pinned tree.
+            // click/set_value still check the live window and the element identity
+            // before sending input. Toggle writes may return without dispatching
+            // an action, so they keep the original observation path.
+            if Self.mayResolvePinnedLabelBeforeValidation, allowCachedLabelForAction,
+               let cached = snapshotsByApp[query.lowercased()], cached.observedWindowID == windowID,
+               let hit = try? find(in: cached), !writingValue || !Self.isToggleRole(hit.role) {
+                return hit
+            }
             fresh = try currentSnapshot(for: query, needScreenshot: false, requireStableBounds: false)
             if let hit = try find(in: fresh) { return hit }
         } else {
@@ -3389,6 +3442,29 @@ public final class ComputerUseService {
         return snapshot
     }
 
+    /// Store the exact native window for a batch without rendering a model-visible tree.
+    func observeWindowForBatch(app query: String) throws -> (CGWindowID, AppSnapshot) {
+        let app = try AppDiscovery.resolveRunning(query)
+        let snapshot = try SnapshotBuilder.build(
+            for: app, recoveryPolicy: .readOnly,
+            observation: SnapshotObservationOptions(includeAX: true, includeScreenshot: false)
+        )
+        guard let id = snapshot.observedWindowID, snapshot.nativeWindow != nil,
+              snapshot.windowElement != nil else {
+            throw ComputerUseError.notSent("Could not observe a native window to pin. Read the intended app first.")
+        }
+        rememberSnapshot(snapshot, for: query)
+        return (id, snapshot)
+    }
+
+    /// Scheduling hint only. The wait still needs a fresh read of this window.
+    func hasSmallPinnedObservation(app: String, windowID: CGWindowID, limit: Int) -> Bool {
+        guard let snapshot = snapshotsByApp[app.lowercased()], snapshot.observedWindowID == windowID,
+              snapshot.observation.includeAX, !snapshot.treeLines.isEmpty,
+              snapshot.treeLines.count <= limit else { return false }
+        return DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n"))
+    }
+
     func rememberSnapshot(_ snapshot: AppSnapshot, for query: String) {
         let app = snapshot.app
         // Remember each element's role and name per number (for "gone" messages and restore healing), for every
@@ -3455,9 +3531,27 @@ public final class ComputerUseService {
             throw ComputerUseError.invalidArguments("unknown element_index '\(index)'")
         }
 
+        var liveIdentity: ElementIdentity?
+        var readIdentity = false
         if let windowID = Self.requiredWindowID {
-            guard let element = record.element, let window = snapshot.windowElement,
-                  SnapshotBuilder.belongsToWindow(element, window: window) else {
+            guard let element = record.element, let window = snapshot.windowElement else {
+                throw windowBindingError(windowID)
+            }
+            let belongs: Bool
+            if let role = record.identity?.role, !ElementIdentity.valueIsName.contains(role) {
+                let read = try ElementIdentity.readWithWindow(element)
+                liveIdentity = read.identity
+                readIdentity = true
+                if let reportedOwner = read.window {
+                    belongs = SnapshotBuilder.belongsToWindow(element, window: window, reportedOwner: reportedOwner)
+                } else {
+                    // Some apps only answer AXWindow when it is requested on its own.
+                    belongs = SnapshotBuilder.belongsToWindow(element, window: window)
+                }
+            } else {
+                belongs = SnapshotBuilder.belongsToWindow(element, window: window)
+            }
+            guard belongs else {
                 debugClickDecision("window pin: selected accessibility element is outside the observed root")
                 throw windowBindingError(windowID)
             }
@@ -3466,17 +3560,18 @@ public final class ComputerUseService {
             var pid: pid_t = 0
             guard let element = record.element, let identity = record.identity, identity.role != nil,
                   AXUIElementGetPid(element, &pid) == .success, pid == snapshot.app.pid,
-                  try ElementIdentity.read(element) == identity else {
+                  (readIdentity ? liveIdentity : try ElementIdentity.read(element)) == identity else {
                 throw ComputerUseError.staleRef
             }
             return record
         }
-        return try keptRecord(record, index: index, snapshot: snapshot)
+        return try keptRecord(record, index: index, snapshot: snapshot, read: readIdentity ? { liveIdentity } : nil)
     }
 
-    private func keptRecord(_ record: ElementRecord, index: String, snapshot: AppSnapshot) throws -> ElementRecord {
+    private func keptRecord(_ record: ElementRecord, index: String, snapshot: AppSnapshot,
+                            read: (() throws -> ElementIdentity?)? = nil) throws -> ElementRecord {
         guard let recorded = record.identity, let element = record.element else { return record }
-        let now = try ElementIdentity.read(element)
+        let now = try (read ?? { try ElementIdentity.read(element) })()
         // An element that cannot be read at all has left the app: say so plainly (the number is never reused).
         if now == nil, snapshot.numberingHighWater != nil, Self.elementIsGone(element) {
             throw ComputerUseError.elementGone(ElementNumbering.goneMessage(
@@ -3527,7 +3622,6 @@ public final class ComputerUseService {
         switch button {
         case .left:
             if Self.requiredRefGeneration == nil, clickCount <= 1,
-               !hasAncestorRole("AXWebArea", of: element),
                try selectContainingListItem(for: element)
             {
                 return true
@@ -3553,6 +3647,13 @@ public final class ComputerUseService {
         }
 
         return false
+    }
+
+    private static func isSelectedRadioButton(_ record: ElementRecord) -> Bool {
+        guard record.role == kAXRadioButtonRole as String, let element = record.element else { return false }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success else { return false }
+        return (value as? NSNumber)?.intValue == 1
     }
 
     private func clickCandidates(at point: CGPoint, in snapshot: AppSnapshot) throws -> [ElementRecord] {
@@ -3645,24 +3746,22 @@ public final class ComputerUseService {
 
     private func selectableListItem(containing element: AXUIElement) -> (list: AXUIElement, item: AXUIElement)? {
         var current = element
-        var directChild = element
+        var target: (list: AXUIElement, item: AXUIElement)?
 
-        for _ in 0..<8 {
-            guard let parent = copyParent(of: current) else {
-                return nil
+        // Preserve the eight-level list search and twelve-level web exclusion.
+        // If no list can be selected, there is no reason to walk farther.
+        for depth in 0..<12 {
+            if depth == 8, target == nil { return nil }
+            guard let parent = copyParent(of: current) else { break }
+            let role = stringValue(of: parent, attribute: kAXRoleAttribute)
+            if role == "AXWebArea" { return nil }
+            if depth < 8, target == nil, role == kAXListRole as String,
+               isSettable(element: parent, attribute: kAXSelectedChildrenAttribute) {
+                target = (parent, current)
             }
-
-            if stringValue(of: parent, attribute: kAXRoleAttribute) == kAXListRole as String,
-               isSettable(element: parent, attribute: kAXSelectedChildrenAttribute)
-            {
-                return (parent, directChild)
-            }
-
-            directChild = parent
             current = parent
         }
-
-        return nil
+        return target
     }
 
     private func performAXClickSequence(
@@ -3690,7 +3789,8 @@ public final class ComputerUseService {
         }
         // A plain click on a row of a native list or table means "select it". Pressing the row's text did not
         // select it in Finder, so a following Return renamed whichever file was selected before.
-        if button == .left, clickCount == 1, clickPoint == nil, try selectContainingTableRow(for: record) {
+        if button == .left, clickCount == 1, clickPoint == nil,
+           try selectContainingTableRow(for: record) {
             debugClickDecision("handled by selecting the table row of \(clickDebugDescription(record))")
             pauseBeforeReadBack(0.15, windowID: snapshot.targetWindowID, window: snapshot.windowElement)
             return true
@@ -3714,7 +3814,11 @@ public final class ComputerUseService {
         if !preferContainingWebRowAXClick && !windowIndexClick {
             if try performPreferredClick(on: record, button: button, clickCount: clickCount) {
                 debugClickDecision("handled by preferred target \(clickDebugDescription(record))")
-                pauseBeforeReadBack(0.15, windowID: snapshot.targetWindowID, window: snapshot.windowElement)
+                if Self.requiredWindowID == nil,
+                   !Self.skipsVerifiedSelectionSettle || button != .left || clickCount != 1
+                    || !Self.isSelectedRadioButton(record) {
+                    pauseBeforeReadBack(0.15, windowID: snapshot.targetWindowID, window: snapshot.windowElement)
+                }
                 return true
             }
 
@@ -3786,8 +3890,18 @@ public final class ComputerUseService {
 
         // A short gap between repeated presses only (a single click never waits): sent back-to-back,
         // some apps merge a double-click into one press.
+        var dispatched = false
         return try performClickActionSequence(action: action, repeatCount: repeatCount, send: {
             try requireUsableComputerUseSession()
+            // The retained control can still carry its short discovery timeout.
+            // Allow time for the app's action handler, within the caller's budget.
+            let remaining = min(1.0, BrowserCallBudget.activeRemaining ?? 1.0)
+            guard remaining > 0 else {
+                throw ComputerUseError.timedOut("Click deadline expired.", delivery: dispatched ? .outcomeUnknown : .notSent)
+            }
+            AXUIElementSetMessagingTimeout(element, Float(remaining))
+            defer { AXUIElementSetMessagingTimeout(element, 0) }
+            dispatched = true
             return AXUIElementPerformAction(element, action as CFString)
         }, pause: { Thread.sleep(forTimeInterval: 0.04) })
     }
@@ -4639,12 +4753,12 @@ public final class ComputerUseService {
         )
     }
 
-    private func debugClickDecision(_ message: String) {
+    private func debugClickDecision(_ message: @autoclosure () -> String) {
         guard inputFallbackDebugEnabled(environment: RequestConfiguration.environment) else {
             return
         }
 
-        fputs("[open-computer-use] click decision \(message)\n", stderr)
+        fputs("[open-computer-use] click decision \(message())\n", stderr)
     }
 
     private func clickDebugDescription(_ record: ElementRecord) -> String {
@@ -4818,7 +4932,8 @@ public final class ComputerUseService {
         }
     }
 
-    private func snapshotResult(for snapshot: AppSnapshot, style: SnapshotTextStyle) -> ToolCallResult {
+    private func snapshotResult(for snapshot: AppSnapshot, style: SnapshotTextStyle,
+                                includeNativeCompletion: Bool = false) -> ToolCallResult {
         let text = TimingLog.measure("snapshot.render_text") { snapshot.renderedText(style: style) }
         TimingLog.count("snapshot.ax_elements", snapshot.elements.count)
         TimingLog.count("snapshot.text_bytes", text.utf8.count)
@@ -4831,7 +4946,10 @@ public final class ComputerUseService {
         if let screenshotData = snapshot.screenshotData {
             content.append(TimingLog.measure("snapshot.base64_encode") { .screenshotImage(screenshotData) })
         }
-        return ToolCallResult(content: content, isError: false, observedFields: snapshot.completionFields)
+        let nativeCompletion = includeNativeCompletion ? BatchCompletion.native(snapshot: snapshot) : nil
+        return ToolCallResult(content: content, isError: false,
+                              observedFields: nativeCompletion?.observedFields ?? snapshot.completionFields,
+                              nativeCompletion: nativeCompletion)
     }
 }
 

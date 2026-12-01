@@ -10,12 +10,14 @@ final class AppAgentAdmission: @unchecked Sendable {
         /// A pure accessibility read of a Mac window (window-bound `get_app_state`, `query`). It launches,
         /// activates, moves and types nothing, so it can run beside other clients' reads.
         case nativeRead(client: String)
+        case nativeBatch(client: String, pid: pid_t)
+        case nativeGroup(client: String, pids: Set<pid_t>)
         case exclusive
 
         var client: String? {
             switch self {
             case .browserRead(let client), .browserPeek(let client), .browserTabWrite(let client, _),
-                 .nativeRead(let client): client
+                 .nativeRead(let client), .nativeBatch(let client, _), .nativeGroup(let client, _): client
             case .exclusive: nil
             }
         }
@@ -30,6 +32,16 @@ final class AppAgentAdmission: @unchecked Sendable {
             return false
         }
 
+        var nativeBatchPIDs: Set<pid_t>? {
+            switch self {
+            case .nativeBatch(_, let pid): [pid]
+            case .nativeGroup(_, let pids): pids
+            default: nil
+            }
+        }
+
+        var slots: Int { nativeBatchPIDs?.count ?? 1 }
+
         /// Ordinary browser observations cannot invalidate a paused native
         /// action's evidence. Peeks create temporary tabs, so they still count
         /// as mutations even though their returned result is informational.
@@ -43,6 +55,11 @@ final class AppAgentAdmission: @unchecked Sendable {
 
     struct Timeout: LocalizedError {
         var errorDescription: String? { "The app agent is busy. Try again." }
+    }
+
+    struct GroupCapacity: LocalizedError {
+        let limit: Int
+        var errorDescription: String? { "This app agent supports up to \(limit) simultaneous native jobs." }
     }
 
     /// Thrown when the desktop gate cannot be re-acquired after an inference wait. The request is cancelled.
@@ -91,9 +108,15 @@ final class AppAgentAdmission: @unchecked Sendable {
 
     private func nextTicket() -> UUID? {
         func compatible(_ mode: Mode) -> Bool {
-            guard let client = mode.client, active.count < sharedLimit else { return false }
+            guard let client = mode.client,
+                  active.values.reduce(mode.slots, { $0 + $1.slots }) <= sharedLimit else { return false }
             return active.values.allSatisfy { other in
                 guard other != .exclusive, other.client != client, !(mode.isPeek && other.isPeek) else { return false }
+                switch (mode.nativeBatchPIDs, other.nativeBatchPIDs) {
+                case (let pids?, let otherPIDs?): return pids.isDisjoint(with: otherPIDs)
+                case (nil, nil): break
+                default: return false
+                }
                 switch (mode.tabWrite, other.tabWrite) {
                 case (nil, nil): return true
                 case (let tab?, let otherTab?): return tab != otherTab
@@ -150,6 +173,9 @@ final class AppAgentAdmission: @unchecked Sendable {
     }
 
     func withAdmission<T>(_ requested: Mode, timeout: TimeInterval = 45, _ body: () throws -> T) throws -> T {
+        if case .nativeGroup(_, let pids) = requested, pids.count < 2 || pids.count > sharedLimit {
+            throw GroupCapacity(limit: sharedLimit)
+        }
         let nativeOff: Bool = { if case .nativeRead = requested { return !parallelNativeReads }; return false }()
         let mode = requested.client == "" || (requested.tabWrite != nil && !parallelTabWrites) || nativeOff
             ? .exclusive : requested

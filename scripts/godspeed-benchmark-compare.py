@@ -28,6 +28,7 @@ CORE_METRICS = {"duration_ms", "agent_calls", "input_tokens", "output_tokens"}
 OPTIONAL_METRICS = {"cached_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens",
                     "uncached_input_tokens"}
 METRICS = CORE_METRICS | OPTIONAL_METRICS
+REPORT_METRICS = METRICS | {"total_model_tokens"}
 ROW_FIELDS = {
     "schema", "suite", "task", "seed", "mode", "identity", "driver", "status",
     "checker_pass", "gui_only", "undisturbed", "metrics",
@@ -174,9 +175,19 @@ def full_pass(row):
     )
 
 
+def metric_value(row, metric):
+    metrics = row["metrics"]
+    if metric != "total_model_tokens":
+        return metrics.get(metric)
+    input_tokens, output_tokens = metrics["input_tokens"], metrics["output_tokens"]
+    if input_tokens is None or output_tokens is None:
+        return None
+    return input_tokens + output_tokens
+
+
 def arm_metrics(rows):
     outcomes = Counter()
-    observed = {metric: [] for metric in METRICS}
+    observed = {metric: [] for metric in REPORT_METRICS}
     disturbances = Counter()
     unmeasured = Counter()
     for row in rows:
@@ -187,7 +198,8 @@ def arm_metrics(rows):
             for criterion, value in row["undisturbed"].items():
                 disturbances[criterion] += value is False
                 unmeasured[criterion] += value is None
-        for metric, value in row["metrics"].items():
+        for metric in observed:
+            value = metric_value(row, metric)
             if value is not None:
                 observed[metric].append(value)
     return {
@@ -199,6 +211,36 @@ def arm_metrics(rows):
             for metric, values in observed.items()
         },
     }
+
+
+def verified_ratios_by_task(keys, baseline, candidate):
+    pairs_by_task = {}
+    for key in keys:
+        pairs_by_task.setdefault(key[0], []).append((baseline[key], candidate[key]))
+
+    def paired_medians(pairs, metric):
+        readings = [(metric_value(before, metric), metric_value(after, metric)) for before, after in pairs]
+        if any(before is None or after is None for before, after in readings):
+            return None
+        before, after = zip(*readings)
+        return median(before), median(after)
+
+    def ratio(medians):
+        return medians[0] / medians[1] if medians and medians[1] else None
+
+    report = {}
+    for task, pairs in pairs_by_task.items():
+        verified = sum(full_pass(before) and full_pass(after) for before, after in pairs)
+        eligible = verified == len(pairs)
+        tokens = paired_medians(pairs, "total_model_tokens") if eligible else None
+        report[task] = {
+            "scheduled": len(pairs),
+            "verified_pairs": verified,
+            "duration_ratio": ratio(paired_medians(pairs, "duration_ms")) if eligible else None,
+            "model_token_ratio": ratio(tokens),
+            "model_tokens_at_most_half": 2 * tokens[1] <= tokens[0] if tokens and tokens[0] else None,
+        }
+    return report
 
 
 def summarize(mode, schedule, baseline, candidate):
@@ -213,8 +255,8 @@ def summarize(mode, schedule, baseline, candidate):
     p_value = min(1.0, 2 * sum(math.comb(discordant, i) for i in range(min(baseline_only, candidate_only) + 1))
                   / (2 ** discordant))
     metric_deltas = {}
-    for metric in sorted(METRICS):
-        pairs = [(a["metrics"].get(metric), b["metrics"].get(metric)) for a, b in zip(old, new)]
+    for metric in sorted(REPORT_METRICS):
+        pairs = [(metric_value(a, metric), metric_value(b, metric)) for a, b in zip(old, new)]
         deltas = [b - a for a, b in pairs if a is not None and b is not None]
         metric_deltas[metric] = {
             "median_candidate_minus_baseline": median(deltas) if len(deltas) == len(keys) else None,
@@ -227,6 +269,7 @@ def summarize(mode, schedule, baseline, candidate):
         "baseline_only_passes": baseline_only,
         "candidate_only_passes": candidate_only,
         "paired_metric_deltas": metric_deltas,
+        "verified_ratios_by_task": verified_ratios_by_task(keys, baseline, candidate),
         "full_pass_delta_percentage_points": round(100 * (candidate_only - baseline_only) / len(keys), 3),
         "exact_paired_p_value_descriptive": round(p_value, 9),
     }

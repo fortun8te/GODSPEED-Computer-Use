@@ -3,6 +3,31 @@ import XCTest
 @testable import OpenComputerUseKit
 
 final class BatchResumeTests: XCTestCase {
+    func testSavedParallelPlanRestoresOnlyTheRemainingNativeValues() throws {
+        let plan: [String: Any] = [
+            "app": "Notes", "extended": true,
+            "templates": ["row": [["set_value": "Body"], ["click": "Save"]]],
+            "steps": [["use": "row", "range": [1, 2], "values": ["Draft {n}"],
+                       "checkpoint": ["every": 2, "text": "Draft {n}"]]],
+            "done_when": [["field": "Body", "equals": "Draft 2"]],
+        ]
+        let expanded = try BatchTool.expandTemplates(plan["steps"], definitions: try XCTUnwrap(plan["templates"]),
+                                                     limit: BatchTool.maxExtendedSteps)
+        let steps = try BatchTool.binding(BatchTool.parseSteps(expanded, defaultApp: "Notes"), to: 42, app: "Notes")
+        let record = try XCTUnwrap(BatchResume.record(
+            steps: steps, receipt: receipt([.verified, .acknowledged, .notSent], stop: .stepFailure, total: steps.count),
+            goal: "", doneWhen: plan["done_when"], app: "Notes", windowID: 42, processID: 7))
+        let restored = try BatchResume.values(fromSavedPlan: ["jobs": [["app": "Finder"], plan]], for: record)
+        XCTAssertEqual(restored as? [String: String], [
+            "step-3-value": "Draft 2", "step-5-text": "Draft 2",
+            "batch-done-1-field": "Body", "batch-done-1-equals": "Draft 2",
+        ])
+        var changed = plan
+        changed["templates"] = ["row": [["set_value": "Other field"], ["click": "Save"]]]
+        XCTAssertThrowsError(try BatchResume.values(fromSavedPlan: changed, for: record))
+        XCTAssertThrowsError(try BatchResume.values(fromSavedPlan: ["jobs": [plan, plan]], for: record))
+    }
+
     private func withJournal(_ body: (OperationJournal) throws -> Void) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

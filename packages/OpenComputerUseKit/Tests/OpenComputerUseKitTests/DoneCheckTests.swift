@@ -28,6 +28,21 @@ final class DoneCheckTests: XCTestCase {
 
     // MARK: - Parsing
 
+    func testMultilineCompletionChecksLiveValueWithoutDecodingTheTree() {
+        let value = "Draft 3\nStatus: filed"
+        let check = DoneCheck.Condition.text(value)
+        let rendered = #"9 text entry area Description: Document Draft 3\nStatus: filed"#
+        var observation = evidence(screen: rendered)
+        observation.observedFields = [.init(label: "Document", value: value)]
+        XCTAssertEqual(DoneCheck.check([check], evidence: observation), .weak(met: [check.summary]))
+
+        observation.observedFields = [.init(label: "Document", value: #"Draft 3\nStatus: filed"#)]
+        XCTAssertEqual(DoneCheck.check([check], evidence: observation), .missing(unmet: [check.summary]))
+
+        observation.observedFields = nil
+        XCTAssertEqual(DoneCheck.check([check], evidence: observation), .missing(unmet: [check.summary]))
+    }
+
     func testAppearedRequiresACompleteBaselineFromTheSameTarget() throws {
         let checks = try DoneCheck.parse(["appeared": "Message sent"])
         let target = BatchCompletion.Target.browser(tab: 7, generation: 1)
@@ -60,6 +75,24 @@ final class DoneCheckTests: XCTestCase {
         XCTAssertEqual(DoneCheck.check(checks, evidence: .init(screenText: after.screen, pageURL: { nil }),
                                        baseline: baseline, after: after),
                        .verified(met: ["\"Edit field 69104\" is on screen"]))
+    }
+
+    func testPartialCalculatorObservationsCanVerifyOnlyTheUniqueDisplayChange() {
+        let target = BatchCompletion.Target.native(pid: 12, launch: Date(), window: 6)
+        func screen(_ input: String) -> String {
+            "App=com.apple.calculator (pid 12)\n4 text Description: Edit field \(input)"
+        }
+        let before = BatchCompletion.Observation(target: target, screen: screen("34"), canProveAbsence: false)
+        var after = BatchCompletion.Observation(target: target, screen: screen("408"), canProveAbsence: false)
+        let text = DoneCheck.Condition.text("Edit field 408")
+        let field = DoneCheck.Condition.fieldChanged(label: "Edit field", equals: "408")
+        let baseline = BatchCompletion(conditions: [text, field], startedAt: Date(), before: before)
+        XCTAssertTrue(baseline.confirmsTransition(text, after: after))
+        XCTAssertTrue(baseline.meets(field, after: after))
+        XCTAssertFalse(baseline.confirmsTransition(.text("Edit field 40"), after: after))
+        XCTAssertFalse(baseline.meets(.disappeared("Edit field 34"), after: after))
+        after.screen = "4 text Description: Edit field 408"
+        XCTAssertFalse(baseline.confirmsTransition(text, after: after))
     }
 
     func testTemporalFieldAndURLRequireExactNewValues() throws {

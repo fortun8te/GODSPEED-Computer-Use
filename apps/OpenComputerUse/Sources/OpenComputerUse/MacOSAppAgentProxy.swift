@@ -694,7 +694,8 @@ private final class AppAgentConnection: @unchecked Sendable {
                 if let method = payload?["method"] as? String,
                    ["initialize", "notifications/initialized", "tools/list", "ping", "resources/list", "prompts/list"].contains(method) {
                     let response = ClientScope.with(client) {
-                        server.handle(line: line, toolListingEnvironment: browserEnvironment)
+                        server.handle(line: line, toolListingEnvironment: browserEnvironment,
+                                      additionalTools: [AppAgentNativeGroup.definition])
                     }
                     return ["response": response ?? NSNull()]
                 }
@@ -706,11 +707,32 @@ private final class AppAgentConnection: @unchecked Sendable {
                     }
                     return ["response": response ?? NSNull()]
                 }
+                if payload?["method"] as? String == "tools/call",
+                   let params = payload?["params"] as? [String: Any],
+                   params["name"] as? String == AppAgentNativeGroup.name {
+                    let id = payload?["id"] ?? NSNull()
+                    do {
+                        let response = try AppAgentNativeGroup.run(
+                            arguments: params["arguments"] as? [String: Any] ?? [:], id: id,
+                            client: client, environment: browserEnvironment, lockedUse: lockedUse
+                        )
+                        return ["response": response]
+                    } catch {
+                        let message = error is LockedUseConnection.ParallelReadFallback
+                            ? "Parallel batches require an unlocked Mac session without Locked Use."
+                            : error.localizedDescription
+                        let reply = MacOSAppAgentProxy.mcpFailureReply(id: id, message: message, delivery: .notSent)
+                        let data = try JSONSerialization.data(withJSONObject: reply)
+                        return ["response": String(decoding: data, as: UTF8.self)]
+                    }
+                }
                 let admission = AppAgentAdmission.shared
+                let nativeTarget = payload.flatMap(AppAgentNativeBatch.target)
                 if let payload, let client, !client.isEmpty,
                    let mode = AppAgentBrowserRead.mode(payload, client: ClientScope.sanitized(client),
                                                        allowWrites: admission.parallelTabWrites)
-                    ?? AppAgentNativeRead.mode(payload, client: ClientScope.sanitized(client)) {
+                    ?? AppAgentNativeRead.mode(payload, client: ClientScope.sanitized(client))
+                    ?? nativeTarget.map({ .nativeBatch(client: ClientScope.sanitized(client), pid: $0.pid) }) {
                     do {
                         let response = try admission.withAdmission(mode) {
                             try ClientScope.with(client) { [lockedUse] in
@@ -721,6 +743,11 @@ private final class AppAgentConnection: @unchecked Sendable {
                                     ) {
                                         if let tab = mode.tabWrite {
                                             return try withOwnedBrowserTabWrite(tab) {
+                                                server.handle(line: line, admissionMs: admissionMs())
+                                            }
+                                        }
+                                        if let nativeTarget {
+                                            return nativeTarget.withScope {
                                                 server.handle(line: line, admissionMs: admissionMs())
                                             }
                                         }
@@ -811,12 +838,32 @@ private final class AppAgentConnection: @unchecked Sendable {
             case "cli":
                 let arguments = request["arguments"] as? [String] ?? []
                 let environment = request["environment"] as? [String: String] ?? [:]
+                let command = try parseOpenComputerUseCLI(arguments: arguments)
+                if case let .call(.single(name, json, file)) = command, name == AppAgentNativeGroup.name {
+                    // This scheduler reserves the native slots itself, before any input is sent.
+                    let groupArguments = try readOpenComputerUseToolArguments(json: json, file: file)
+                    let line = try AppAgentNativeGroup.run(
+                        arguments: groupArguments, id: 1, client: environment[clientEnvironmentKey],
+                        environment: AppAgentEnvironment.effectiveEnvironment(environment), lockedUse: lockedUse
+                    )
+                    let rpc = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+                    guard let result = rpc?["result"] as? [String: Any] else {
+                        let error = rpc?["error"] as? [String: Any]
+                        throw ComputerUseError.message(error?["message"] as? String
+                            ?? "No parallel batch receipt. Inspect each window before retrying.")
+                    }
+                    let output = OpenComputerUseCallOutput(jsonObject: result, hasToolError: result["isError"] as? Bool != false)
+                    return [
+                        "stdout": try output.jsonText() + "\n",
+                        "stderr": "",
+                        "exitCode": Int(output.hasToolError ? EXIT_FAILURE : EXIT_SUCCESS),
+                    ]
+                }
                 let response = try AppAgentEnvironment.withOverrides(environment) {
-                    let command = try parseOpenComputerUseCLI(arguments: arguments)
                     switch command {
                     case .snapshot, .call:
-                        return try lockedUse.perform { runCLI(arguments: arguments) }
-                    default: return runCLI(arguments: arguments)
+                        return try lockedUse.perform { runCLI(command: command) }
+                    default: return runCLI(command: command)
                     }
                 }
                 return [
@@ -859,10 +906,8 @@ private final class AppAgentConnection: @unchecked Sendable {
         }
     }
 
-    private func runCLI(arguments: [String]) -> CLIProxyResponse {
+    private func runCLI(command: OpenComputerUseCLICommand) -> CLIProxyResponse {
         do {
-            let command = try parseOpenComputerUseCLI(arguments: arguments)
-
             switch command {
             case .launchOnboarding:
                 let permissions = PermissionDiagnostics.current()
@@ -964,6 +1009,52 @@ enum AppAgentNativeRead {
     private static func positiveWindowID(_ value: Any?) -> Bool {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
         return number.doubleValue > 0 && number.doubleValue == number.doubleValue.rounded()
+    }
+}
+
+enum AppAgentNativeBatch {
+    private static let arguments: Set<String> = [
+        "app", "parallel", "strict_background", "pin_window", "steps", "templates", "extended",
+        "done_when", "compact", "effects", "return_state", "goal",
+    ]
+
+    static func target(_ payload: [String: Any]) -> ParallelNativeTarget? {
+        guard let app = eligibleApp(payload) else { return nil }
+        return ParallelNativeTarget.resolve(app)
+    }
+
+    static func eligibleApp(_ payload: [String: Any]) -> String? {
+        guard payload["method"] as? String == "tools/call",
+              let params = payload["params"] as? [String: Any], params["name"] as? String == "batch",
+              let args = params["arguments"] as? [String: Any], Set(args.keys).isSubset(of: arguments),
+              ["parallel", "strict_background", "pin_window"].allSatisfy({ key in
+                  guard let value = args[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+                  return value.boolValue
+              }),
+              let app = args["app"] as? String, let steps = args["steps"] as? [[String: Any]],
+              !steps.isEmpty, steps.allSatisfy(isNativeStep) else { return nil }
+        if let rawGoal = args["goal"] {
+            guard let goal = rawGoal as? String else { return nil }
+            if !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // A goal without explicit completion evidence can invoke the referee.
+                let single = args["done_when"] as? [String: Any]
+                let multiple = args["done_when"] as? [[String: Any]]
+                guard single?.isEmpty == false || multiple?.isEmpty == false else { return nil }
+            }
+        }
+        return app
+    }
+
+    private static func isNativeStep(_ step: [String: Any]) -> Bool {
+        let keys = Set(step.keys)
+        if step["use"] is String, step["values"] is [String],
+           keys.isSubset(of: ["use", "values", "range", "checkpoint"]) { return true }
+        switch step["tool"] as? String {
+        case "click": return keys == ["tool", "label"] && step["label"] is String
+        case "set_value": return keys == ["tool", "label", "value"] && step["label"] is String && step["value"] is String
+        case "wait": return keys.isSubset(of: ["tool", "text", "timeout_ms"]) && step["text"] is String
+        default: return false
+        }
     }
 }
 

@@ -1,0 +1,9 @@
+series,route,ticket,exact_note_and_single_selection,selected_correct_file,seconds,input_tokens,cached_input_tokens,output_tokens,total_tokens,tool_calls,fixture_activations,foreground_changes
+initial,native Codex,1,1,1,51.59,311888,283776,1849,313737,11,0,0
+initial,GODSPEED,1,1,1,24.56,147047,120064,739,147786,4,0,0
+initial,GODSPEED,2,0,1,25.01,146736,119808,843,147579,4,0,0
+initial,native Codex,2,1,1,46.28,431136,404352,1472,432608,14,0,2
+repeat,native Codex,1,1,1,51.66,458157,427520,1746,459903,14,0,0
+repeat,GODSPEED,1,1,1,19.58,141654,111360,657,142311,3,0,0
+repeat,GODSPEED,2,1,1,16.41,95852,88192,456,96308,2,0,1
+repeat,native Codex,2,1,1,43.85,335500,325760,1142,336642,12,0,1

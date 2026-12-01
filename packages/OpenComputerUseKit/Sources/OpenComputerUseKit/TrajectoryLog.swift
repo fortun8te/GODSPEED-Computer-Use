@@ -385,7 +385,11 @@ final class TrajectoryLog: @unchecked Sendable {
         let secureTarget = value.contains { key, entry in targetKeys.contains(key) && containsSecureMarker(entry) }
         for (key, entry) in value {
             // A key that names a secure field (a `fields` map entry, say) hides its value.
-            if containsSecureMarker(key), !(entry is [String: Any]), !(entry is [Any]) {
+            if (key == "values" || key == "checkpoint"), value["use"] != nil {
+                // A template invocation's labels live in another object. Hide its input values
+                // without trying to recover which fields those values would be written into.
+                output[key] = redactedValue
+            } else if containsSecureMarker(key), !(entry is [String: Any]), !(entry is [Any]) {
                 output[key] = redactedValue
             } else if secureTarget, valueKeys.contains(key) {
                 output[key] = redactedValue
@@ -545,6 +549,7 @@ final class TrajectoryLog: @unchecked Sendable {
 
         enum Observation: String {
             case returned
+            case omitted
             case failed
             case unavailable
         }
@@ -587,11 +592,18 @@ final class TrajectoryLog: @unchecked Sendable {
         var wantsCompactMetadata = false
 
         var canSummarizeSteps: Bool {
-            wantsCompactMetadata && doneCheck == .verified && stop == nil && observation != .failed
-                && steps.count == totalSteps && !steps.isEmpty
-                && steps.allSatisfy {
-                    $0.failureCode == nil && $0.deliveryState != .outcomeUnknown && $0.observation != .outcomeUnknown
-                }
+            guard wantsCompactMetadata, stop == nil, observation != .failed,
+                  steps.count == totalSteps, !steps.isEmpty,
+                  steps.allSatisfy({
+                      $0.failureCode == nil && $0.deliveryState != .outcomeUnknown && $0.observation != .outcomeUnknown
+                  }) else { return false }
+            if doneCheck == .verified { return true }
+            // Receipt-only output can omit routine delivery records without
+            // turning a presence match into verified completion.
+            return doneCheck == .weakEvidence && observation == .omitted && steps.allSatisfy {
+                ($0.deliveryState == .verified || $0.deliveryState == .acknowledged)
+                    && $0.observation == nil && ($0.verification == nil || $0.verification == .effectSeen)
+            }
         }
 
         var deliveryState: DeliveryState {

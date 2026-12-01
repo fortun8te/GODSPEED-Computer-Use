@@ -142,9 +142,24 @@ struct BatchCompletion {
         guard let before, let after, before.target == after.target else { return false }
         switch condition {
         case .appeared(let text):
-            guard before.canProveAbsence, let previous = before.screen, let current = after.screen else { return false }
-            return !DoneCheck.textMatches(previous, text) && DoneCheck.textMatches(current, text)
+            guard let previous = before.screen, let current = after.screen else { return false }
+            let displayPrefix = "Edit field "
+            if case .native = before.target, text.hasPrefix(displayPrefix),
+               DoneCheck.isPlainNumber(String(text.dropFirst(displayPrefix.count))),
+               let oldDisplay = BatchTool.calculatorDisplay(previous),
+               let newDisplay = BatchTool.calculatorDisplay(current) {
+                // Both reads contain the unique Calculator display. Other controls can be omitted
+                // without weakening a check for a change in that display.
+                return !DoneCheck.textMatches(displayPrefix + oldDisplay.input, text)
+                    && DoneCheck.textMatches(displayPrefix + newDisplay.input, text)
+            }
+            return before.canProveAbsence && !DoneCheck.textMatches(previous, text) && DoneCheck.textMatches(current, text)
         case .fieldChanged(let label, let value):
+            if case .native = before.target, DoneCheck.normalizedFieldLabel(label) == "edit field",
+               let previous = before.screen.flatMap(BatchTool.calculatorDisplay),
+               let current = after.screen.flatMap(BatchTool.calculatorDisplay) {
+                return current.input == value && previous.input != current.input
+            }
             if case .browser = before.target {
                 guard let document = before.browserDocument, document == after.browserDocument else { return false }
             } else {
@@ -189,24 +204,29 @@ struct BatchCompletion {
     }
 
     static func native(app: String, windowID: UInt32?) -> Observation? {
-        guard let running = try? AppDiscovery.resolveRunning(app),
-              let launch = running.runningApplication.launchDate else { return nil }
+        guard let running = try? AppDiscovery.resolveRunning(app) else { return nil }
         return SnapshotBuilder.$publishesElementNumbers.withValue(false) {
             guard let snapshot = try? SnapshotBuilder.build(
                 for: running, recoveryPolicy: .readOnly, observation: .init(includeScreenshot: false), windowID: windowID
-            ), let id = snapshot.observedWindowID else { return nil }
-            let screen = snapshot.treeLines.filter { LeanOutput.leadingIndex($0) != nil }
-            guard !screen.isEmpty else { return nil }
-            let complete = DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n"))
-                && !screen.contains { $0.count >= defaultTextLimit && $0.contains("...") }
-            let appHeader = running.bundleIdentifier == "com.apple.calculator"
-                ? "App=com.apple.calculator (pid \(running.pid))\n" : ""
-            return Observation(
-                target: .native(pid: running.pid, launch: launch, window: id),
-                screen: appHeader + screen.joined(separator: "\n"), canProveAbsence: complete,
-                observedFields: snapshot.completionFields
-            )
+            ) else { return nil }
+            return native(snapshot: snapshot)
         }
+    }
+
+    static func native(snapshot: AppSnapshot) -> Observation? {
+        guard snapshot.observation.includeAX, let binding = snapshot.nativeWindow,
+              let launch = binding.app.launchedAt ?? snapshot.app.processLaunchDate else { return nil }
+        let screen = snapshot.treeLines.filter { LeanOutput.leadingIndex($0) != nil }
+        guard !screen.isEmpty else { return nil }
+        let complete = DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n"))
+            && !screen.contains { $0.count >= defaultTextLimit && $0.contains("...") }
+        let appHeader = snapshot.app.bundleIdentifier == "com.apple.calculator"
+            ? "App=com.apple.calculator (pid \(binding.app.pid))\n" : ""
+        return Observation(
+            target: .native(pid: binding.app.pid, launch: launch, window: binding.id),
+            screen: appHeader + screen.joined(separator: "\n"), canProveAbsence: complete,
+            observedFields: snapshot.completionFields
+        )
     }
 
     static func browser(tabID: Int?, needsText: Bool, needsFields: Bool, deadline: TimeInterval) -> Observation? {

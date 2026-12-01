@@ -3,6 +3,66 @@ import XCTest
 @testable import OpenComputerUseKit
 
 final class TargetedQuerySafetyTests: XCTestCase {
+    func testExtendedTemplatesLiftOnlyTheExpandedPinnedLimit() {
+        let dispatcher = ComputerUseToolDispatcher()
+        RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BACKGROUND_ONLY": "1"]) {
+            func invoke(updates: [String: Any]) -> String {
+                let arguments: [String: Any] = [
+                    "app": "dev.godspeed.fixture.missing", "pin_window": true, "extended": true,
+                    "templates": ["edit": [["set_value": "Name"], ["click": "Save"]]],
+                    "steps": [["use": "edit", "range": [1, 50], "values": ["Draft {n}"]]],
+                ]
+                return dispatcher.callToolAsResult(name: "batch", arguments: arguments.merging(updates) { _, last in last })
+                    .primaryText ?? ""
+            }
+            XCTAssertTrue(invoke(updates: [:]).contains("appNotFound"))
+            XCTAssertTrue(invoke(updates: ["extended": false]).contains("at most 40"))
+            XCTAssertTrue(invoke(updates: ["pin_window": false]).contains("requires pin_window"))
+            let oversized = invoke(updates: ["steps": [["use": "edit", "range": [1, 61], "values": ["Draft {n}"]]]])
+            XCTAssertTrue(oversized.contains("past 120"), oversized)
+        }
+    }
+
+    func testPinnedBatchTemplateValidatesEveryInvocationBeforeLookingUpTheApp() {
+        let dispatcher = ComputerUseToolDispatcher()
+        func run(_ values: [String]) -> String {
+            RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BACKGROUND_ONLY": "1"]) {
+                dispatcher.callToolAsResult(name: "batch", arguments: [
+                    "app": "dev.godspeed.fixture.missing", "pin_window": true,
+                    "templates": ["entry": [["set_value": "Name"], ["click": "Save"]]],
+                    "steps": [
+                        ["tool": "click", "label": "Start"],
+                        ["use": "entry", "values": values],
+                    ],
+                ]).primaryText ?? ""
+            }
+        }
+        XCTAssertTrue(run(["Ada"]).contains("appNotFound"))
+        let refusal = run([])
+        XCTAssertTrue(refusal.contains("requires 1 value"), refusal)
+        XCTAssertFalse(refusal.contains("appNotFound"), refusal)
+    }
+
+    func testBatchTemplateCannotEscapeNativePinOrActionLimit() {
+        let dispatcher = ComputerUseToolDispatcher()
+        RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BACKGROUND_ONLY": "1"]) {
+            let arguments: [String: Any] = [
+                "app": "dev.godspeed.fixture.missing",
+                "templates": ["entry": [["set_value": "Name"], ["click": "Save"]]],
+                "steps": Array(repeating: ["use": "entry", "values": ["Ada"]], count: 21),
+            ]
+            let unpinned = dispatcher.callToolAsResult(name: "batch", arguments: arguments)
+            XCTAssertTrue(unpinned.primaryText?.contains("requires pin_window") == true)
+            var pinned = arguments
+            pinned["pin_window"] = true
+            let oversized = dispatcher.callToolAsResult(name: "batch", arguments: pinned)
+            XCTAssertTrue(oversized.primaryText?.contains("past 40 actions") == true)
+            pinned["templates"] = ["entry": [["press_key": "Return"]]]
+            let unsupported = dispatcher.callToolAsResult(name: "batch", arguments: pinned)
+            XCTAssertTrue(unsupported.primaryText?.contains("accepts only") == true)
+        }
+    }
+
     func testWindowIDValidationRejectsCrashInputsAndWrongTypes() throws {
         XCTAssertNil(try validatedQueryWindowID(nil))
         XCTAssertEqual(try validatedQueryWindowID(1), 1)
@@ -34,6 +94,26 @@ final class TargetedQuerySafetyTests: XCTestCase {
         XCTAssertTrue(otherApp.contains("reads its own app"), otherApp)
         let menu = run(["tool": "press_menu", "path": "File > New"])
         XCTAssertTrue(menu.contains("accepts press_menu only as one of"), menu)
+    }
+
+    func testAutomaticPinRefusesMixedAppsAndUnobservedNumberedTargets() throws {
+        func steps(_ arguments: [String: Any]) throws -> [BatchTool.Step] {
+            try BatchTool.parseSteps([arguments], defaultApp: "Notes")
+        }
+        XCTAssertNoThrow(try BatchTool.validateAutomaticPin(
+            steps(["tool": "click", "label": "Save"]), app: "Notes", background: true))
+        for arguments: [String: Any] in [
+            ["tool": "click", "label": "Save", "app": "Finder"],
+            ["tool": "click", "element_index": 1],
+            ["tool": "click", "label": "Save", "window_id": 2],
+            ["tool": "wait", "window": "Export"],
+            ["tool": "browser", "action": "read"],
+        ] {
+            XCTAssertThrowsError(try BatchTool.validateAutomaticPin(
+                steps(arguments), app: "Notes", background: true))
+        }
+        XCTAssertThrowsError(try BatchTool.validateAutomaticPin(
+            steps(["tool": "click", "label": "Save"]), app: "Notes", background: false))
     }
 
     func testQueryStringsAndExactRejectSilentCoercion() throws {

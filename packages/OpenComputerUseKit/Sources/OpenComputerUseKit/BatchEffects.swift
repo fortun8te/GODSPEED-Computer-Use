@@ -317,6 +317,7 @@ enum BatchEffects {
     struct WaitReadGate {
         var nextFullRead: TimeInterval
         static let fallbackInterval: TimeInterval = 0.75
+        static let shallowNodeLimit = 32
 
         mutating func shouldRead(at now: TimeInterval, probe: () -> Bool?) -> Bool {
             guard now >= nextFullRead || probe() != false else { return false }
@@ -338,7 +339,8 @@ enum BatchEffects {
                 SmartSteps.axText(kAXTitleAttribute, of: $0)?.localizedCaseInsensitiveContains(title) == true
             }
         case .text(let text), .gone(let text):
-            let criteria = TargetedAX.Criteria(text: text, exact: false, role: nil, limit: 1, maxNodes: 32)
+            let criteria = TargetedAX.Criteria(text: text, exact: false, role: nil, limit: 1,
+                                                maxNodes: WaitReadGate.shallowNodeLimit)
             guard let scan = try? SnapshotBuilder.targetedSearch(criteria, in: context, timeout: 0.06) else { return nil }
             switch kind {
             case .text: return !scan.records.isEmpty
@@ -462,13 +464,14 @@ enum BatchEffects {
 
         /// Whether this read meets the condition. `settle` needs the same state on reads at least
         /// `settleQuietMs` apart, so call it with each new read.
-        mutating func isMet(state: String, id: UInt32? = nil, now: Date = Date()) -> Bool {
+        mutating func isMet(state: String, id: UInt32? = nil, observedFields: [DoneCheck.Field]? = nil,
+                            now: Date = Date()) -> Bool {
             switch kind {
             case .window(let wanted):
                 let sig = BatchEffects.windowSig(state: state, id: id)
                 return [sig.title, sig.dialog].compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(wanted) }
             case .text(let wanted):
-                return DoneCheck.textMatches(state, wanted)
+                return DoneCheck.textMatches(state, wanted, observedFields: observedFields)
             case .gone(let wanted):
                 return DoneCheck.supportsAbsenceCheck(state) && !DoneCheck.textMatches(state, wanted)
             case .settle:
