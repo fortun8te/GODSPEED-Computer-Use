@@ -4,6 +4,8 @@ For bounded local parameter search with matched controls, explicit measurement c
 
 ## Matched workflows, 1 December 2026
 
+These runs used the local Godspeed 1.1.21 hardening build before the 1.1.22 release review.
+
 ### Native Codex Computer Use and Godspeed
 
 Both tools passed all four measured runs on an isolated AppKit fixture. The checker read the fixture’s saved result and verified the created folder on disk. Neither fixture recorded an activation.
