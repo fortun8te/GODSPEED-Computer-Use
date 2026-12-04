@@ -137,11 +137,55 @@ final class SharedWorkspaceTests: XCTestCase {
         XCTAssertEqual(probe.foregroundReads, 0)
     }
 
-    func testDispatcherRefusesBeforeLabelHealingOrNativeAction() {
+    func testElementClicksMayRunThroughAccessibilityWhileTheUserIsActive() throws {
+        for args: [String: Any] in [["element_index": "4"], ["label": "Save"], ["ref": "e4"],
+                                    ["label": "Save", "click_method": "accessibility", "click_count": 1]] {
+            XCTAssertTrue(SharedWorkspace.admitsAccessibilityOnly(tool: "click", arguments: ["app": "test-app"].merging(args) { _, v in v },
+                backgroundOnly: true, pinnedWindowID: nil, observation: Probe().observation), "\(args)")
+            try SharedWorkspace.$accessibilityOnly.withValue(true) { try check(Probe(), tool: "click", arguments: args) }
+        }
+    }
+
+    func testPointerKeysAndUnknownForegroundStayRefusedWhileTheUserIsActive() {
+        let refused: [(String, [String: Any])] = [
+            ("click", ["x": 10, "y": 10]), ("click", ["label": "Save", "click_count": 2]),
+            ("click", ["label": "Save", "mouse_button": "right"]), ("click", ["label": "Save", "click_method": "sky_click"]),
+            ("click", [:]), ("type_text", ["text": "hi"]), ("set_value", ["element_index": "4", "value": "x"]),
+            ("scroll", ["element_index": "4"]), ("perform_secondary_action", ["element_index": "4"]),
+        ]
+        for (tool, args) in refused {
+            XCTAssertFalse(SharedWorkspace.admitsAccessibilityOnly(tool: tool, arguments: ["app": "test-app"].merging(args) { _, v in v },
+                backgroundOnly: true, pinnedWindowID: nil, observation: Probe().observation), "\(tool) \(args)")
+            XCTAssertThrowsError(try SharedWorkspace.$accessibilityOnly.withValue(true) { try check(Probe(), tool: tool, arguments: args) },
+                                 "\(tool) \(args)")
+        }
+        let unknown = Probe()
+        unknown.failForeground = true
+        XCTAssertFalse(SharedWorkspace.admitsAccessibilityOnly(tool: "click", arguments: ["app": "test-app", "label": "Save"],
+            backgroundOnly: true, pinnedWindowID: nil, observation: unknown.observation))
+        XCTAssertThrowsError(try SharedWorkspace.$accessibilityOnly.withValue(true) { try check(unknown, tool: "click", arguments: ["label": "Save"]) })
+        // Without the accessibility-only admission, an element click in the user's app is refused as before.
+        XCTAssertThrowsError(try check(Probe(), tool: "click", arguments: ["label": "Save"]))
+    }
+
+    func testDispatcherRunsAnActiveUserElementClickInStrictBackgroundMode() {
         let probe = Probe()
         let dispatcher = ComputerUseToolDispatcher(actionPolicyURL: absentPolicyURL(), workspaceObservation: probe.observation)
         let result = RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BACKGROUND_ONLY": "1"]) {
             dispatcher.callToolAsResult(name: "click", arguments: ["app": "test-app", "label": "A missing button"])
+        }
+        // Admitted past the shared-workspace check, in strict mode: the fake app is then "not running" (strict
+        // mode never launches an app), not "the user is active".
+        XCTAssertFalse(result.textContent.contains("user is active"), result.textContent)
+        XCTAssertTrue(result.textContent.contains("not running"), result.textContent)
+        XCTAssertEqual(result.deliveryState, .notSent)
+    }
+
+    func testDispatcherRefusesBeforeLabelHealingOrNativeAction() {
+        let probe = Probe()
+        let dispatcher = ComputerUseToolDispatcher(actionPolicyURL: absentPolicyURL(), workspaceObservation: probe.observation)
+        let result = RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BACKGROUND_ONLY": "1"]) {
+            dispatcher.callToolAsResult(name: "click", arguments: ["app": "test-app", "label": "A missing button", "click_count": 2])
         }
         XCTAssertTrue(result.isError)
         XCTAssertEqual(result.failureCode, .backgroundUnsupported)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.23
+
+- Clicks keep working while the user is at the Mac. A plain left click on a named element in the app the user is using now runs through accessibility only (strict background: no pointer, keys, focus change or activation fallback) instead of being refused. Coordinate clicks, double and right clicks, typing, scrolling and other input in that app still wait until the user pauses.
+- Keep the PID fallback for apps that leave a stale -1 process entry after self-updating.
+
 ## 1.1.22
 
 - Verify Calculator results from its display when the accessibility snapshot is partial. Keep pinned keypad clicks and window revalidation local.

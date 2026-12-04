@@ -92,6 +92,18 @@ public final class ComputerUseToolDispatcher {
         if let problem = ArgumentNormalizer.problem(tool: name, arguments: arguments) {
             throw ComputerUseError.notSent(problem)
         }
+        // The person is working in the target app: a plain element click still runs, through accessibility only
+        // (strict background: no pointer, keys or activation fallback). Everything else stays refused below.
+        if !SharedWorkspace.accessibilityOnly,
+           SharedWorkspace.admitsAccessibilityOnly(tool: name, arguments: arguments, backgroundOnly: backgroundOnlyMode(),
+               pinnedWindowID: nil, observation: workspaceObservation) {
+            return try SharedWorkspace.$accessibilityOnly.withValue(true) {
+                try StrictBackground.$requested.withValue(true) {
+                    try callScopedTool(name: name, arguments: rawArguments, log: log,
+                                       notesInResult: notesInResult, beforeNativeDispatch: beforeNativeDispatch)
+                }
+            }
+        }
         try StrictBackground.validate(name, arguments: arguments)
         if name == "scroll", try ScrollChunks(arguments) == nil, let raw = arguments["pages"] {
             guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {

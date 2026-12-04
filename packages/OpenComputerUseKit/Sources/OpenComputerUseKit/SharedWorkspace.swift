@@ -41,22 +41,63 @@ enum SharedWorkspace {
         return true
     }
 
+    /// Set for one call admitted as accessibility-only (see `admitsAccessibilityOnly`). The dispatcher runs that
+    /// call in strict background mode, so no pointer, key or activation fallback can follow the AX press.
+    @TaskLocal static var accessibilityOnly = false
+
+    /// A plain left click on one element goes through accessibility (AXPress, AXConfirm, row selection): it moves
+    /// no pointer, sends no keys and changes no focus, so it cannot land in what the person is typing or pointing
+    /// at. Such a click may run while they work in the same app. Coordinates, other buttons, double clicks and
+    /// explicit pointer methods stay refused.
+    static func accessibilityOnlyEligible(tool: String, arguments: [String: Any]) -> Bool {
+        guard tool == "click" else { return false }
+        let method = (arguments["click_method"] as? String ?? "auto").lowercased()
+        let button = (arguments["mouse_button"] as? String ?? "left").lowercased()
+        let count = (arguments["click_count"] as? Int) ?? Int((arguments["click_count"] as? String) ?? "") ?? 1
+        return ["", "auto", "accessibility"].contains(method) && button == "left" && count <= 1
+            && !["x", "y"].contains { arguments[$0] != nil }
+            && ["element_index", "label", "ref"].contains { arguments[$0] != nil }
+    }
+
+    /// True when the call would be refused only because the person is active in the target app, and it can run
+    /// through accessibility alone instead.
+    static func admitsAccessibilityOnly(tool: String, arguments: [String: Any], backgroundOnly: Bool,
+                                        pinnedWindowID: CGWindowID?, observation: Observation = .system) -> Bool {
+        guard accessibilityOnlyEligible(tool: tool, arguments: arguments) else { return false }
+        return decide(tool: tool, arguments: arguments, backgroundOnly: backgroundOnly,
+                      pinnedWindowID: pinnedWindowID, observation: observation) == .yield(unknownForeground: false)
+    }
+
     static func requireAvailable(tool: String, arguments: [String: Any], backgroundOnly: Bool,
                                  pinnedWindowID: CGWindowID?, observation: Observation = .system) throws {
-        guard guards(tool: tool, arguments: arguments, backgroundOnly: backgroundOnly) else { return }
+        switch decide(tool: tool, arguments: arguments, backgroundOnly: backgroundOnly,
+                      pinnedWindowID: pinnedWindowID, observation: observation) {
+        case .free:
+            return
+        case .yield(let unknown):
+            if !unknown, accessibilityOnly, accessibilityOnlyEligible(tool: tool, arguments: arguments) { return }
+            throw refusal(unknown: unknown)
+        }
+    }
+
+    enum Decision: Equatable { case free, yield(unknownForeground: Bool) }
+
+    static func decide(tool: String, arguments: [String: Any], backgroundOnly: Bool,
+                       pinnedWindowID: CGWindowID?, observation: Observation) -> Decision {
+        guard guards(tool: tool, arguments: arguments, backgroundOnly: backgroundOnly) else { return .free }
         let idle = observation.secondsSinceUserInput()
-        if idle >= observation.idleThreshold() { return }
+        if idle >= observation.idleThreshold() { return .free }
         guard let app = arguments["app"] as? String, !app.isEmpty,
               let target = observation.targetPID(app) else {
             // Leave unresolved/missing app handling to the existing dispatcher.
             // This also avoids treating headless fixture state as a live app.
-            return
+            return .free
         }
         let front: pid_t
         do { front = try observation.foregroundPID() }
-        catch { throw refusal(unknown: true) }
-        guard front > 0 else { throw refusal(unknown: true) }
-        guard front == target else { return }
+        catch { return .yield(unknownForeground: true) }
+        guard front > 0 else { return .yield(unknownForeground: true) }
+        guard front == target else { return .free }
 
         // Only an enforced native window pin/ref can establish a different
         // destination. An app-wide command or cached label is not a window pin.
@@ -64,14 +105,11 @@ enum SharedWorkspace {
            let focused = observation.focusedWindowID(target), focused != 0, focused != pin {
             // The AX window read can yield. Do not use a result from an app
             // that stopped being the foreground owner during that read.
-            do {
-                let current = try observation.foregroundPID()
-                guard current > 0 else { throw refusal(unknown: true) }
-                if current != target { return }
-                if let latest = observation.focusedWindowID(target), latest != 0, latest != pin { return }
-            } catch { throw refusal(unknown: true) }
+            guard let current = try? observation.foregroundPID(), current > 0 else { return .yield(unknownForeground: true) }
+            if current != target { return .free }
+            if let latest = observation.focusedWindowID(target), latest != 0, latest != pin { return .free }
         }
-        throw refusal(unknown: false)
+        return .yield(unknownForeground: false)
     }
 
     private static func refusal(unknown: Bool) -> ComputerUseError {

@@ -175,10 +175,33 @@ enum AppDiscovery {
                 RunningAppDescriptor(
                     name: appName(app),
                     bundleIdentifier: app.bundleIdentifier,
-                    pid: app.processIdentifier,
+                    pid: resolvedPID(for: app),
                     runningApplication: app
                 )
             }
+    }
+
+    /// Electron apps that self-update (e.g. Discord) can leave a stale NSRunningApplication
+    /// with processIdentifier == -1 while the real window owner runs under a live PID.
+    private static func resolvedPID(for app: NSRunningApplication) -> pid_t {
+        if app.processIdentifier > 0 { return app.processIdentifier }
+        let targetName = appName(app)
+        guard let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return app.processIdentifier
+        }
+        var fallback: pid_t?
+        for w in list {
+            guard let owner = w[kCGWindowOwnerName as String] as? String,
+                  owner.caseInsensitiveCompare(targetName) == .orderedSame,
+                  let pidNum = w[kCGWindowOwnerPID as String] as? NSNumber,
+                  pidNum.int32Value > 0,
+                  (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 else { continue }
+            if (w[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true {
+                return pidNum.int32Value
+            }
+            if fallback == nil { fallback = pidNum.int32Value }
+        }
+        return fallback ?? app.processIdentifier
     }
 
     static func policyBundleIdentifier(_ query: String) -> String? {
@@ -210,7 +233,7 @@ enum AppDiscovery {
             .filter { !$0.isTerminated && $0.bundleIdentifier?.caseInsensitiveCompare(query) == .orderedSame }
         guard exact.count == 1, let app = exact.first else { return nil }
         return RunningAppDescriptor(name: appName(app), bundleIdentifier: app.bundleIdentifier,
-                                    pid: app.processIdentifier, runningApplication: app)
+                                    pid: resolvedPID(for: app), runningApplication: app)
     }
 
     static func resolve(_ query: String) throws -> RunningAppDescriptor {
