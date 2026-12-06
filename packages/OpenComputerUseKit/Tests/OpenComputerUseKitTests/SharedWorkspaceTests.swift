@@ -146,11 +146,28 @@ final class SharedWorkspaceTests: XCTestCase {
         }
     }
 
+    func testValueWritesMayRunThroughAccessibilityWhileTheUserIsActive() throws {
+        let admitted: [(String, [String: Any])] = [
+            ("set_value", ["element_index": "4", "value": "Ada"]),
+            ("set_value", ["label": "Name", "value": ""]),
+            ("set_value", ["ref": "e4", "value": "x"]),
+            ("select_text", ["element_index": "4", "text": "quick"]),
+            ("select_text", ["label": "Body", "start": 3, "length": 2]),
+        ]
+        for (tool, args) in admitted {
+            XCTAssertTrue(SharedWorkspace.admitsAccessibilityOnly(tool: tool, arguments: ["app": "test-app"].merging(args) { _, v in v },
+                backgroundOnly: true, pinnedWindowID: nil, observation: Probe().observation), "\(tool) \(args)")
+            try SharedWorkspace.$accessibilityOnly.withValue(true) { try check(Probe(), tool: tool, arguments: args) }
+        }
+    }
+
     func testPointerKeysAndUnknownForegroundStayRefusedWhileTheUserIsActive() {
         let refused: [(String, [String: Any])] = [
             ("click", ["x": 10, "y": 10]), ("click", ["label": "Save", "click_count": 2]),
             ("click", ["label": "Save", "mouse_button": "right"]), ("click", ["label": "Save", "click_method": "sky_click"]),
-            ("click", [:]), ("type_text", ["text": "hi"]), ("set_value", ["element_index": "4", "value": "x"]),
+            ("click", [:]), ("type_text", ["text": "hi"]),
+            ("set_value", [:]), ("set_value", ["element_index": "4"]), ("set_value", ["value": "x"]),
+            ("select_text", [:]), ("select_text", ["element_index": "4"]),
             ("scroll", ["element_index": "4"]), ("perform_secondary_action", ["element_index": "4"]),
         ]
         for (tool, args) in refused {
@@ -179,6 +196,25 @@ final class SharedWorkspaceTests: XCTestCase {
         XCTAssertFalse(result.textContent.contains("user is active"), result.textContent)
         XCTAssertTrue(result.textContent.contains("not running"), result.textContent)
         XCTAssertEqual(result.deliveryState, .notSent)
+    }
+
+    func testDispatcherRunsAnActiveUserValueWriteInStrictBackgroundMode() {
+        let probe = Probe()
+        let dispatcher = ComputerUseToolDispatcher(actionPolicyURL: absentPolicyURL(), workspaceObservation: probe.observation)
+        let result = RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BACKGROUND_ONLY": "1"]) {
+            dispatcher.callToolAsResult(name: "set_value", arguments: ["app": "test-app", "element_index": "1", "value": "x"])
+        }
+        XCTAssertFalse(result.textContent.contains("user is active"), result.textContent)
+        XCTAssertTrue(result.textContent.contains("not running"), result.textContent)
+        XCTAssertEqual(result.deliveryState, .notSent)
+        // An incomplete write is not admitted: without a value the argument check refuses it before the
+        // shared-workspace decision, so nothing is sent and the reply is not a user-activity refusal.
+        let incomplete = RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BACKGROUND_ONLY": "1"]) {
+            dispatcher.callToolAsResult(name: "set_value", arguments: ["app": "test-app", "element_index": "1"])
+        }
+        XCTAssertTrue(incomplete.isError)
+        XCTAssertFalse(incomplete.textContent.contains("user is active"), incomplete.textContent)
+        XCTAssertEqual(incomplete.deliveryState, .notSent)
     }
 
     func testDispatcherRefusesBeforeLabelHealingOrNativeAction() {

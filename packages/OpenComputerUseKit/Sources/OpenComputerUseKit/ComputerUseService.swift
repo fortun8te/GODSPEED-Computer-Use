@@ -2812,6 +2812,12 @@ public final class ComputerUseService {
         guard let element = record.element else {
             throw ComputerUseError.stateUnavailable("element \(elementIndex) has no backing accessibility object")
         }
+        // Admitted while the person is active in this app: never write into the field they are focused in.
+        if SharedWorkspace.accessibilityOnly,
+           let focused = Self.currentInputFocus(pid: snapshot.app.pid),
+           isSameControl(focused, element) {
+            throw ComputerUseError.notSent("The person is focused in this field, so nothing was sent. Wait for them to pause, or write a different field.")
+        }
 
         // Some fields refuse a direct value or even the question (web and Electron editors answer the settable
         // check with an error). A text field is then filled the way a person does it: focus, select all, type.
@@ -2945,6 +2951,13 @@ public final class ComputerUseService {
         try requireUsableComputerUseSession()
         guard let element = record.element else {
             throw ComputerUseError.stateUnavailable("element \(elementIndex) has no backing accessibility object")
+        }
+        // Admitted while the person is active in this app: never change the selection in the field they
+        // are focused in.
+        if SharedWorkspace.accessibilityOnly,
+           let focused = Self.currentInputFocus(pid: snapshot.app.pid),
+           isSameControl(focused, element) {
+            throw ComputerUseError.notSent("The person is focused in this field, so nothing was sent. Wait for them to pause, or select text in a different field.")
         }
         guard !isSecureTextField(subrole: stringValue(of: element, attribute: kAXSubroleAttribute)),
               let value = stringValue(of: element, attribute: kAXValueAttribute) else {
@@ -3680,6 +3693,31 @@ public final class ComputerUseService {
         }
 
         return CFEqual(lhs, rhs)
+    }
+
+    /// True when two references describe the same on-screen control. AX references are not identity-stable
+    /// across reads, so role plus screen position and size is the dependable comparison. It protects the
+    /// field the person is focused in from background writes that would land in what they are typing.
+    private func isSameControl(_ lhs: AXUIElement, _ rhs: AXUIElement) -> Bool {
+        func point(of element: AXUIElement) -> CGPoint? {
+            var raw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &raw) == .success,
+                  let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+            var point = CGPoint.zero
+            return AXValueGetValue(raw as! AXValue, .cgPoint, &point) ? point : nil
+        }
+        func size(of element: AXUIElement) -> CGSize? {
+            var raw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &raw) == .success,
+                  let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+            var size = CGSize.zero
+            return AXValueGetValue(raw as! AXValue, .cgSize, &size) ? size : nil
+        }
+        let lhsRole = stringValue(of: lhs, attribute: kAXRoleAttribute) ?? ""
+        let rhsRole = stringValue(of: rhs, attribute: kAXRoleAttribute) ?? ""
+        return lhsRole == rhsRole
+            && point(of: lhs) == point(of: rhs)
+            && size(of: lhs) == size(of: rhs)
     }
 
     private func selectContainingListItem(for element: AXUIElement) throws -> Bool {

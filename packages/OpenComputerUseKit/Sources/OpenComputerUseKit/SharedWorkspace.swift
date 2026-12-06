@@ -45,18 +45,32 @@ enum SharedWorkspace {
     /// call in strict background mode, so no pointer, key or activation fallback can follow the AX press.
     @TaskLocal static var accessibilityOnly = false
 
-    /// A plain left click on one element goes through accessibility (AXPress, AXConfirm, row selection): it moves
-    /// no pointer, sends no keys and changes no focus, so it cannot land in what the person is typing or pointing
-    /// at. Such a click may run while they work in the same app. Coordinates, other buttons, double clicks and
-    /// explicit pointer methods stay refused.
+    /// Accessibility-only deliveries may run while the person is active in the target app: they move no
+    /// pointer, send no keys and change no focus, so they cannot land in what the person is typing or
+    /// pointing at. A plain left click on one element (AXPress, AXConfirm, row selection), a whole-value
+    /// field write and a selected-range write qualify. Coordinates, other buttons, double clicks, explicit
+    /// pointer methods, keys, scrolling and drags stay refused.
     static func accessibilityOnlyEligible(tool: String, arguments: [String: Any]) -> Bool {
-        guard tool == "click" else { return false }
-        let method = (arguments["click_method"] as? String ?? "auto").lowercased()
-        let button = (arguments["mouse_button"] as? String ?? "left").lowercased()
-        let count = (arguments["click_count"] as? Int) ?? Int((arguments["click_count"] as? String) ?? "") ?? 1
-        return ["", "auto", "accessibility"].contains(method) && button == "left" && count <= 1
-            && !["x", "y"].contains { arguments[$0] != nil }
-            && ["element_index", "label", "ref"].contains { arguments[$0] != nil }
+        let namedTarget = ["element_index", "label", "ref"].contains { arguments[$0] != nil }
+        switch tool {
+        case "click":
+            let method = (arguments["click_method"] as? String ?? "auto").lowercased()
+            let button = (arguments["mouse_button"] as? String ?? "left").lowercased()
+            let count = (arguments["click_count"] as? Int) ?? Int((arguments["click_count"] as? String) ?? "") ?? 1
+            return ["", "auto", "accessibility"].contains(method) && button == "left" && count <= 1
+                && !["x", "y"].contains { arguments[$0] != nil }
+                && namedTarget
+        case "set_value":
+            // The write goes through kAXValueAttribute and reads back. A field that refuses the write stays
+            // refused (strict background has no typing fallback), and the service refuses a field the person
+            // is focused in so the write never lands in what they are typing.
+            return namedTarget && arguments["value"] != nil
+        case "select_text":
+            // The selection goes through kAXSelectedTextRangeAttribute: no pointer, keys or focus change.
+            return namedTarget && (arguments["text"] != nil || arguments["start"] != nil)
+        default:
+            return false
+        }
     }
 
     /// True when the call would be refused only because the person is active in the target app, and it can run
