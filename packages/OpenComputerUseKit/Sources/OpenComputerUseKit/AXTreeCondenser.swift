@@ -57,16 +57,16 @@ enum AXTreeCondenser {
         static let compactState = Options(
             dropStructuralNoise: true,
             collapseRuns: true,
-            keepRuns: 4,
+            keepRuns: 3,
             keepLast: 1,
             truncateText: true,
-            maxTextLength: 100,
+            maxTextLength: 88,
             dedupeText: true,
             dropHidden: true,
             unwrapSingleChild: true,
-            maxDescriptionLength: 60,
+            maxDescriptionLength: 48,
             dropRepeatedProperties: true,
-            maxCharacters: 4_800
+            maxCharacters: 3_200
         )
     }
 

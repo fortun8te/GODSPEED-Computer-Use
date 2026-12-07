@@ -1155,16 +1155,16 @@ private struct TreeRenderer {
             .map { sanitizeText($0, textLimit: context.textLimit) }
         let help = stringValue(of: root, attribute: kAXHelpAttribute)
             .map { sanitizeText($0, textLimit: context.textLimit) }
-        let value = AXRoleIPCPolicy.shouldReadAXValue(role: role, subrole: subrole)
+        let webAreaDepth = webAreaDepth(role: role, ancestors: ancestors)
+        let value = AXRoleIPCPolicy.shouldReadAXValue(role: role, subrole: subrole, insideWebArea: webAreaDepth != nil)
             ? sanitizedValue(of: root, textLimit: context.textLimit)
             : nil
         let axIdentifier = displayIdentifier(stringValue(of: root, attribute: kAXIdentifierAttribute))
-        let traits = summarizeTraits(of: root, role: role)
+        let traits = summarizeTraits(of: root, role: role, hasValue: value != nil)
         let actions = AXRoleIPCPolicy.nonActionableContainerRoles.contains(role) ? [] : (copyActions(root) ?? [])
         let exposesPrimaryClickAction = hasPrimaryClickAction(actions)
         let prettyActions = meaningfulActions(actions, role: role)
         let placeholder = placeholderValue(of: root, textLimit: context.textLimit)
-        let webAreaDepth = webAreaDepth(role: role, ancestors: ancestors)
         let localFrame = resolveLocalFrame(of: root, windowBounds: context.windowBounds)
         let rowTexts = role == kAXRowRole as String ? flattenedRowTexts(of: root, textLimit: context.textLimit) : []
         let childElements = children(of: root)
@@ -1550,7 +1550,7 @@ private let nonSettableValueRoles: Set<String> = [
     "AXLandmarkComplementary",
 ]
 
-private func summarizeTraits(of element: AXUIElement, role: String? = nil) -> [String] {
+private func summarizeTraits(of element: AXUIElement, role: String? = nil, hasValue: Bool = true) -> [String] {
     var values: [String] = []
 
     if boolValue(of: element, attribute: kAXSelectedAttribute) == true {
@@ -1565,7 +1565,10 @@ private func summarizeTraits(of element: AXUIElement, role: String? = nil) -> [S
         values.append("disabled")
     }
 
-    let mayHaveSettableValue = role.map { !nonSettableValueRoles.contains($0) } ?? true
+    // An AXGroup with no AXValue is a layout container (e.g. HTML <div> in Electron/Chromium)
+    // and never has a settable value; skipping isSettable avoids hundreds of Mach IPC calls.
+    let skipGroupSettable = role == kAXGroupRole as String && !hasValue
+    let mayHaveSettableValue = !skipGroupSettable && (role.map { !nonSettableValueRoles.contains($0) } ?? true)
     if mayHaveSettableValue, isSettable(of: element, attribute: kAXValueAttribute) {
         values.append("settable")
         if let valueType = valueTypeTrait(of: element) {
@@ -3190,7 +3193,7 @@ enum AXRoleIPCPolicy {
         axWebAreaRole,
     ]
 
-    static func shouldReadAXValue(role: String, subrole: String?) -> Bool {
+    static func shouldReadAXValue(role: String, subrole: String?, insideWebArea: Bool = false) -> Bool {
         if nonValueRoles.contains(role) { return false }
         if role == kAXButtonRole as String {
             return subrole == "AXToggle" || subrole == "AXSwitch"

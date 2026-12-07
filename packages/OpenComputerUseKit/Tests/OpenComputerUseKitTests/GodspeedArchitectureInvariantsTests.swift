@@ -121,6 +121,8 @@ final class GodspeedArchitectureInvariantsTests: XCTestCase {
         XCTAssertFalse(AXRoleIPCPolicy.shouldReadAXValue(role: kAXButtonRole as String, subrole: nil))
         XCTAssertTrue(AXRoleIPCPolicy.shouldReadAXValue(role: kAXButtonRole as String, subrole: "AXToggle"))
         XCTAssertTrue(AXRoleIPCPolicy.shouldReadAXValue(role: kAXButtonRole as String, subrole: "AXSwitch"))
+        XCTAssertTrue(AXRoleIPCPolicy.shouldReadAXValue(role: kAXGroupRole as String, subrole: nil, insideWebArea: true))
+        XCTAssertTrue(AXRoleIPCPolicy.shouldReadAXValue(role: kAXGroupRole as String, subrole: nil, insideWebArea: false))
         for kept in [kAXStaticTextRole as String, kAXTextFieldRole as String, kAXTextAreaRole as String,
                      kAXCheckBoxRole as String, kAXSliderRole as String, kAXPopUpButtonRole as String,
                      kAXGroupRole as String, kAXUnknownRole as String] {
