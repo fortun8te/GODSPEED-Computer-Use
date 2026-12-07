@@ -155,10 +155,11 @@ final class AgentWindowGlowStage {
     private var tick = 0
     private var lastAction = Date()
     private var frame: CGRect
-    private var destructionWatch: GlowDestructionWatch?
+    private var windowWatch: GlowWindowWatch?
     private var retired = false
     private var spaceObserver: NSObjectProtocol?
     private let frameOwner: String
+    private var lastPulseTime: CFTimeInterval = 0
 
     init(target: AgentGlowTarget,
          readWindowInfo: @escaping @MainActor (CGWindowID) -> [String: Any]? = AgentWindowGlowStage.windowInfo,
@@ -175,14 +176,37 @@ final class AgentWindowGlowStage {
     func light(target: AgentGlowTarget, held: Bool) {
         let needsPresentation = !lit || fadingOut || self.target.layer != target.layer
         guard !retired else { return }
-        if let source = target.element, destructionWatch?.source != source {
-            destructionWatch?.cancel()
-            destructionWatch = GlowDestructionWatch(source: source) { [weak self] in
-                DispatchQueue.main.async {
-                    guard let self, !self.retired, self.destructionWatch?.source == source else { return }
-                    self.finish()
+        if let source = target.element, windowWatch?.source != source {
+            windowWatch?.cancel()
+            let watchedID = target.windowID
+            windowWatch = GlowWindowWatch(
+                source: source,
+                windowID: watchedID,
+                onDestroyed: { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self, !self.retired, self.windowWatch?.source == source else { return }
+                        self.finish()
+                    }
+                },
+                onFrameChanged: { [weak self] liveFrame in
+                    DispatchQueue.main.async {
+                        guard let self, !self.retired, self.windowWatch?.source == source else { return }
+                        self.updateFrame(liveFrame)
+                    }
+                },
+                onMiniaturized: { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self, !self.retired, self.windowWatch?.source == source else { return }
+                        if self.lit { self.hideNow() }
+                    }
+                },
+                onDeminiaturized: { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self, !self.retired, self.windowWatch?.source == source else { return }
+                        self.checkVisibility(reorder: true)
+                    }
                 }
-            }
+            )
         }
         self.target = target
         self.held = held
@@ -195,7 +219,14 @@ final class AgentWindowGlowStage {
 
         // The watcher already checks visibility and stack order for an active
         // rim. Actions only need a fresh probe when presenting it again.
-        guard needsPresentation else { return }
+        guard needsPresentation else {
+            let now = CACurrentMediaTime()
+            if now - lastPulseTime >= 0.35 {
+                lastPulseTime = now
+                view?.pulse()
+            }
+            return
+        }
         guard let info = readWindowInfo(target.windowID),
               let onScreen = info[kCGWindowIsOnscreen as String] as? Bool else {
             // Periodic visibility checks will confirm departure. Keep the existing rim
@@ -218,13 +249,14 @@ final class AgentWindowGlowStage {
 
     func teardown() {
         retired = true
-        destructionWatch?.cancel()
-        destructionWatch = nil
+        windowWatch?.cancel()
+        windowWatch = nil
         lingerTimer?.invalidate(); lingerTimer = nil
         stopWatch()
         if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
         spaceObserver = nil
         CursorWindowFrameTracker.forget(windowID: target.windowID, owner: frameOwner)
+        AgentWindowCornerRadius.forget(windowID: target.windowID)
         panel?.orderOut(nil)
         panel?.close()
         panel = nil
@@ -401,19 +433,50 @@ final class AgentWindowGlowStage {
     }
 }
 
-/// Register and remove the exact window notification on the AX thread so a slow target
-/// cannot stall panel animation. The visibility watcher covers apps that decline registration.
-private final class GlowDestructionWatch: @unchecked Sendable {
+/// Register and remove window notifications on the AX thread so a slow target
+/// cannot stall panel animation. Subscribes to destroy, move, resize, and
+/// miniaturize/deminiaturize so the glow and cursor tracker respond immediately
+/// instead of waiting for the next polling tick.
+private final class GlowWindowWatch: @unchecked Sendable {
     let source: CursorFrameSource
     private var subscription: AXChangeMonitor.Subscription? // accessed only on the AX thread
 
-    init(source: CursorFrameSource, destroyed: @escaping @Sendable () -> Void) {
+    init(
+        source: CursorFrameSource,
+        windowID: CGWindowID,
+        onDestroyed: @escaping @Sendable () -> Void,
+        onFrameChanged: @escaping @Sendable (CGRect) -> Void,
+        onMiniaturized: @escaping @Sendable () -> Void,
+        onDeminiaturized: @escaping @Sendable () -> Void
+    ) {
         self.source = source
         AXRunLoopThread.shared.perform { [self] in
             var pid: pid_t = 0
             guard AXUIElementGetPid(source.element, &pid) == .success else { return }
-            subscription = AXObserverSource().subscribe(pid: pid, element: source.element,
-                names: [kAXUIElementDestroyedNotification]) { _ in destroyed() }
+            let names = [
+                kAXUIElementDestroyedNotification,
+                kAXMovedNotification,
+                kAXResizedNotification,
+                kAXWindowMiniaturizedNotification,
+                kAXWindowDeminiaturizedNotification
+            ]
+            subscription = AXObserverSource().subscribe(pid: pid, element: source.element, names: names) { notification in
+                switch notification {
+                case kAXUIElementDestroyedNotification:
+                    onDestroyed()
+                case kAXMovedNotification, kAXResizedNotification:
+                    if let liveFrame = CursorWindowFrameTracker.readAccessibilityFrame(source.element) {
+                        CursorWindowFrameTracker.recordLiveFrame(liveFrame, for: windowID)
+                        onFrameChanged(liveFrame)
+                    }
+                case kAXWindowMiniaturizedNotification:
+                    onMiniaturized()
+                case kAXWindowDeminiaturizedNotification:
+                    onDeminiaturized()
+                default:
+                    break
+                }
+            }
         }
     }
 
@@ -504,6 +567,18 @@ final class AgentGlowView: NSView {
         CATransaction.commit()
     }
 
+    /// Subtle luminous breath on the rim when a new action lands on an already-lit window.
+    /// Does not modify `container` or add sublayers, keeping resize behavior completely static.
+    func pulse() {
+        guard container.opacity > 0.5 else { return }
+        let anim = CAKeyframeAnimation(keyPath: "opacity")
+        anim.values = [1.0, 0.78, 1.0]
+        anim.keyTimes = [0, 0.35, 1.0]
+        anim.duration = 0.28
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        rim.add(anim, forKey: "actionPulse")
+    }
+
     /// Test seam: the layer tree to render offscreen.
     var glowLayerForTesting: CALayer { container }
 }
@@ -512,19 +587,47 @@ final class AgentGlowView: NSView {
 enum AgentGlowArt {
     struct Piece { let image: CGImage; let center: CGRect }
 
+    private struct CacheKey: Hashable {
+        let radiusHalfPt: Int
+        let scaleHalf: Int
+    }
+
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cache: [CacheKey: Piece] = [:]
+
     static func image(radius: CGFloat, scale: CGFloat) -> Piece {
-        draw(radius: radius, scale: scale)
+        let clampedRadius = max(radius, 0)
+        let clampedScale = max(scale, 1)
+        let key = CacheKey(
+            radiusHalfPt: Int((clampedRadius * 2).rounded()),
+            scaleHalf: Int((clampedScale * 2).rounded())
+        )
+        cacheLock.lock()
+        if let cached = cache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let piece = draw(radius: clampedRadius, scale: clampedScale)
+        cacheLock.lock()
+        if cache.count >= 24 { cache.removeAll() }
+        cache[key] = piece
+        cacheLock.unlock()
+        return piece
     }
 
     /// Premultiplied (white, black) alpha at `d` points outside the window edge.
+    /// Tuned for Codex-like luminous clarity on both light and dark desktops:
+    /// crisp inner glass highlight, smooth exponential outer bloom, subtle dark contour.
     static func rimProfile(_ d: CGFloat) -> (white: CGFloat, black: CGFloat) {
         let d0 = AgentWindowGlowStage.rimOffset
-        let line = exp(-pow((d - d0) / 0.75, 2)) * 0.62
-        let bloomOut = d >= d0 ? exp(-(d - d0) / 6.5) * 0.2 : 0
-        let bloomIn = d < d0 ? 0.2 * (d / d0) : 0
+        let line = exp(-pow((d - d0) / 0.8, 2)) * 0.72
+        let bloomOut = d >= d0 ? exp(-(d - d0) / 7.2) * 0.24 : 0
+        let bloomIn = d < d0 ? 0.22 * (d / d0) : 0
         let tail = max(0, 1 - pow(d / (AgentWindowGlowStage.margin - 1), 2))
         // A faint dark contour keeps the rim readable on white windows and light wallpaper.
-        let contour = exp(-pow((d - d0 - 2.1) / 1.1, 2)) * 0.2
+        let contour = exp(-pow((d - d0 - 2.0) / 1.15, 2)) * 0.22
         return (min(1, (line + bloomOut + bloomIn) * tail), contour * tail)
     }
 
@@ -585,13 +688,38 @@ enum AgentWindowCornerRadius {
                          radii: unsafeBitCast(e, to: Radii.self))
     }()
 
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cache: [CGWindowID: CGFloat] = [:]
+
+    static func forget(windowID: CGWindowID) {
+        cacheLock.lock()
+        cache.removeValue(forKey: windowID)
+        cacheLock.unlock()
+    }
+
     static func radius(for windowID: CGWindowID) -> CGFloat {
-        guard let f = functions,
-              let query = f.query(f.connection(), [NSNumber(value: windowID)] as CFArray, 0)?.takeRetainedValue(),
-              let iterator = f.copy(query)?.takeRetainedValue(), f.advance(iterator),
-              let values = f.radii(iterator)?.takeRetainedValue() as? [Double],
-              let largest = values.max(), largest.isFinite, largest >= 0, largest < 64
-        else { return 16 }
-        return CGFloat(largest)
+        cacheLock.lock()
+        if let cached = cache[windowID] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let resolved: CGFloat
+        if let f = functions,
+           let query = f.query(f.connection(), [NSNumber(value: windowID)] as CFArray, 0)?.takeRetainedValue(),
+           let iterator = f.copy(query)?.takeRetainedValue(), f.advance(iterator),
+           let values = f.radii(iterator)?.takeRetainedValue() as? [Double],
+           let largest = values.max(), largest.isFinite, largest >= 0, largest < 64 {
+            resolved = CGFloat(largest)
+        } else {
+            resolved = 16
+        }
+
+        cacheLock.lock()
+        if cache.count >= 64 { cache.removeAll() }
+        cache[windowID] = resolved
+        cacheLock.unlock()
+        return resolved
     }
 }

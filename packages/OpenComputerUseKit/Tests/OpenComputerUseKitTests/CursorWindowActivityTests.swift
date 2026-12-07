@@ -80,6 +80,33 @@ final class CursorWindowActivityTests: XCTestCase {
         XCTAssertTrue(view.glowLayerForTesting.animationKeys()?.isEmpty ?? true)
     }
 
+    func testGlowArtCachesIdenticalRadiusAndScale() {
+        let first = AgentGlowArt.image(radius: 16, scale: 2)
+        let second = AgentGlowArt.image(radius: 16, scale: 2)
+        XCTAssertTrue(first.image === second.image)
+        XCTAssertEqual(first.center, second.center)
+    }
+
+    func testGlowPulseAnimatesOnlyWhenLit() throws {
+        let view = AgentGlowView(frame: .zero)
+        view.configure(windowSize: CGSize(width: 320, height: 200), radius: 12, scale: 2, inset: false)
+        let rim = try XCTUnwrap(view.glowLayerForTesting.sublayers?.first)
+        view.pulse()
+        XCTAssertTrue(rim.animationKeys()?.isEmpty ?? true, "Unlit glow must not pulse.")
+        view.fade(to: 1, duration: 0, completion: nil)
+        view.pulse()
+        XCTAssertTrue(rim.animationKeys()?.contains("actionPulse") == true, "Lit glow should add a subtle action pulse.")
+    }
+
+    func testRecordLiveFrameUpdatesTrackerImmediately() {
+        let id: CGWindowID = 987654
+        CursorWindowFrameTracker.register(windowID: id, element: nil, owner: "test-live-frame")
+        defer { CursorWindowFrameTracker.forget(windowID: id, owner: "test-live-frame") }
+        let pushed = CGRect(x: 240, y: 180, width: 640, height: 420)
+        CursorWindowFrameTracker.recordLiveFrame(pushed, for: id)
+        XCTAssertEqual(CursorWindowFrameTracker.liveFrame(for: id), pushed)
+    }
+
     func testWindowFrameKeepsFullGeometryAcrossOffsetDisplays() throws {
         let mappings = [
             VisualCursorScreenMapping(screenStateFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
