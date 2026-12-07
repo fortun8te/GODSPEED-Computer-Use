@@ -50,10 +50,37 @@ enum AXTreeCondenser {
         var maxCharacters = 12_000
 
         static let `default` = Options()
+
+        /// Aggressive semantic compaction for `get_app_state(compact: true)`:
+        /// strictly smaller than standard condensation while preserving interactive controls,
+        /// focused elements, and state-bearing rows.
+        static let compactState = Options(
+            dropStructuralNoise: true,
+            collapseRuns: true,
+            keepRuns: 4,
+            keepLast: 1,
+            truncateText: true,
+            maxTextLength: 100,
+            dedupeText: true,
+            dropHidden: true,
+            unwrapSingleChild: true,
+            maxDescriptionLength: 60,
+            dropRepeatedProperties: true,
+            maxCharacters: 4_800
+        )
     }
 
     static func condense(_ text: String, options: Options = .default) -> String {
         condenseLines(text, options: options).text
+    }
+
+    /// Compact state observation for `get_app_state(compact: true)`: strips bare wrappers
+    /// and redundant control leaf text, then runs semantic compaction with `Options.compactState`.
+    /// Invariant: output is always `<= text.utf8.count` and protects `preserving` indexes.
+    static func leanCompactObservation(_ text: String, preserving indexes: Set<String> = []) -> String {
+        let stripped = compactObservation(text, preserving: indexes)
+        let condensed = condenseLines(stripped, options: .compactState).text
+        return condensed.utf8.count <= stripped.utf8.count ? condensed : stripped
     }
 
     /// Compact native observation retains labelled context and all visible control evidence.

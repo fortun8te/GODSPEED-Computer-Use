@@ -570,7 +570,36 @@ enum AppDiscovery {
     }
 
     enum SpotlightAppIndex {
+        private static let cacheLock = NSLock()
+        private static let cacheTTL: TimeInterval = 60
+        nonisolated(unsafe) private static var cachedRecords: [SpotlightAppRecord]?
+        nonisolated(unsafe) private static var cacheExpiresAt: TimeInterval = 0
+
+        static func resetCacheForTesting() {
+            cacheLock.lock()
+            cachedRecords = nil
+            cacheExpiresAt = 0
+            cacheLock.unlock()
+        }
+
         static func recentApps(cutoffDate: Date) -> [SpotlightAppRecord] {
+            let now = ProcessInfo.processInfo.systemUptime
+            cacheLock.lock()
+            if let cached = cachedRecords, now < cacheExpiresAt {
+                cacheLock.unlock()
+                return cached
+            }
+            cacheLock.unlock()
+
+            let records = queryRecentApps(cutoffDate: cutoffDate)
+            cacheLock.lock()
+            cachedRecords = records
+            cacheExpiresAt = ProcessInfo.processInfo.systemUptime + cacheTTL
+            cacheLock.unlock()
+            return records
+        }
+
+        private static func queryRecentApps(cutoffDate: Date) -> [SpotlightAppRecord] {
             let sortingAttributes = [
                 lastUsedDateRankingAttribute as CFString,
                 useCountAttribute as CFString,

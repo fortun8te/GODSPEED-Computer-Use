@@ -449,6 +449,26 @@ public final class ComputerUseToolDispatcher {
         do {
             return try dispatchTool(name: name, arguments: arguments, log: log)
         } catch let error as ComputerUseError where SmartSteps.isStale(error) || ElementNumbering.isGone(error) {
+            // Invariant: a semantic label-addressed call must never fail with `stale_state` merely
+            // because a cached snapshot index shifted before execution (ElementIdentity throws
+            // before sending any input). Refresh the target window once and re-resolve the label.
+            if priorIndex == nil, labelArguments(in: arguments) != nil {
+                let boundWindowID = (try? validatedQueryWindowID(arguments["window_id"])) ?? ComputerUseService.requiredWindowID
+                _ = try service.getAppState(
+                    app: app,
+                    observation: SnapshotObservationOptions(includeAX: true, includeScreenshot: false),
+                    windowID: boundWindowID
+                )
+                log.note("Refreshed stale snapshot and re-resolved label.")
+                if let boundWindowID {
+                    return try ComputerUseService.$requiredWindowID.withValue(boundWindowID) {
+                        try authorizeNativeAction(name: name, arguments: arguments)
+                        return try dispatchTool(name: name, arguments: arguments, log: log)
+                    }
+                }
+                try authorizeNativeAction(name: name, arguments: arguments)
+                return try dispatchTool(name: name, arguments: arguments, log: log)
+            }
             guard let index = priorIndex, let prior, prior.label != nil, let priorWindow else { throw error }
             // A new front window can contain an identical control. Read the original window only;
             // neither a user's window switch nor a process restart may redirect a healed action.

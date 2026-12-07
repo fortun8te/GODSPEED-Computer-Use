@@ -857,9 +857,9 @@ public final class ComputerUseService {
                 let isFocused = record.element.map { element in
                     snapshot.focusedElement.map { CFEqual(element, $0) } == true
                 } ?? false
-                return !record.rawActions.isEmpty || isFocused ? String(record.index) : nil
+                return isFocused ? String(record.index) : nil
             }
-            return LeanOutput.condensed(result, mode: .compact, preserving: Set(kept))
+            return LeanOutput.condensed(result, mode: .compactState, preserving: Set(kept))
         }
         if let windowID {
             guard windowPlacement == .keep else {

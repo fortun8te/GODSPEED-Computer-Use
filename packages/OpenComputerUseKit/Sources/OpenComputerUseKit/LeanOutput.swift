@@ -11,6 +11,7 @@ enum LeanOutput {
     enum ObservationMode {
         case standard
         case compact
+        case compactState
         case compactBatch
     }
 
@@ -50,6 +51,7 @@ enum LeanOutput {
             switch mode {
             case .standard: return .text(AXTreeCondenser.condense(text))
             case .compact: return .text(AXTreeCondenser.compactObservation(text, preserving: indexes))
+            case .compactState: return .text(AXTreeCondenser.leanCompactObservation(text, preserving: indexes))
             case .compactBatch: return .text(AXTreeCondenser.batchReply(text, preserving: indexes))
             }
         }
