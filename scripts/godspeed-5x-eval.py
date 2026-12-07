@@ -187,7 +187,7 @@ def main():
     ap.add_argument("--out", default="/tmp/godspeed-5x-eval.json")
     args = ap.parse_args()
 
-    version = Path("/Users/michael/Projects/godspeed-axclick/VERSION").read_text().strip()
+    version = (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip()
     targets = discover_running_targets()
     print(f"=== GODSPEED 5x EVAL [{args.label}] (VERSION={version}) ===")
     print(f"Active targets: {targets}\n")

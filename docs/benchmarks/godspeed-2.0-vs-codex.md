@@ -63,11 +63,10 @@ Reproduced via `scripts/godspeed-5x-eval.py` across 6 live macOS apps (`T3 Code 
 
 ---
 
-## 5. Qwen 4 35B (`opencode/pcuncensored/qwen4-35b-a3b`) Harness Diagnosis
+## 5. Local-model subagent failure (corrected 7 Dec 2026)
 
-During parallel subagent delegation to `opencode` (`pcuncensored/qwen4-35b-a3b`), both delegates failed immediately with:
-> `The last model switch did not confirm completion. Check it before retrying.`
+Two local Qwen 4 35B subagents failed at once with `The last model switch did not confirm completion.`
 
-Direct diagnostic check of the configured provider endpoint (`http://127.0.0.1:18893/v1`, PID 3339):
-- `GET http://127.0.0.1:18893/v1/models` returns plain text **`PC is asleep`**.
-- **Harness bug identified:** OpenCode's `pcuncensored` model-switch wrapper does not propagate the `"PC is asleep"` upstream status; it converts it into a generic `"The last model switch did not confirm completion"` failure, obscuring the actual cause (DeGitaar is asleep and needs Wake-on-LAN before delegating to `pcuncensored/*`).
+The first diagnosis here (a status probe saying the PC was asleep) was wrong. The model gateway did wake the GPU machine (about 49 s) and the launcher did start the model, but the SSH tunnel to the machine was not back yet. The gateway's readiness check gave up on the tunnel immediately, marked a successful launch as uncertain, and refused every request until the marker was reconciled 30 s later.
+
+Fix (in the local gateway, outside this repo): keep retrying the tunnel inside the same readiness deadline and never restart a tunnel that is still connecting. An offline probe fails on the old gateway and passes on the new one; a live rerun of a Qwen 4 subagent then called Godspeed `list_apps` and read `VERSION` = 2.0.0.
