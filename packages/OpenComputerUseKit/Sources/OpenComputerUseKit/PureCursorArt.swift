@@ -192,16 +192,21 @@ enum PureGlass {
             context.drawLinearGradient(light, start: CGPoint(x: bounds.minX, y: bounds.maxY), end: CGPoint(x: bounds.maxX, y: bounds.minY), options: [])
         }
         context.restoreGState()
-        // A faint prism along the inside of the edge: cool light offset one way, warm the other. Kept inside the glass,
-        // so nothing ghosts around it.
-        let edge = path.copy(strokingWithWidth: 1.1 * unit, lineCap: .round, lineJoin: .round, miterLimit: 2)
-        for (dx, dy, r, g, b) in [(-0.45, 0.35, 0.6, 0.72, 1.0), (0.45, -0.35, 1.0, 0.55, 0.65)] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] {
+        // Optical prismatic dispersion along the inside of the glass edge: cool cyan-ice
+        // offset one way, crisp spectral violet-blue mid-refraction, and warm pearl-amber
+        // opposite. Clipped strictly inside the glass so nothing ghosts outside.
+        let edge = path.copy(strokingWithWidth: 1.2 * unit, lineCap: .round, lineJoin: .round, miterLimit: 2)
+        for (dx, dy, r, g, b, mult) in [
+            (-0.55, 0.42, 0.52, 0.84, 1.00, 1.05),
+            (-0.18, 0.14, 0.72, 0.76, 1.00, 0.55),
+            (0.52, -0.40, 1.00, 0.78, 0.58, 0.90)
+        ] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] {
             context.saveGState()
             context.addPath(path)
             context.clip()
             context.translateBy(x: dx * unit, y: dy * unit)
             context.addPath(edge)
-            context.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: PureCursorLook.dispersion))
+            context.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: min(1, PureCursorLook.dispersion * mult)))
             context.fillPath()
             context.restoreGState()
         }
@@ -243,15 +248,15 @@ enum PureCursorLook {
     static let glowColor = CursorColor(red: 1, green: 0.45, blue: 0.6)
     /// The glass arrow (30 Nov 2026, the Flow pill's look): body opacity, top sheen, rim at its top and bottom, and
     /// how much hover and waiting brighten the rim.
-    static let glassFill: CGFloat = 0.30
+    static let glassFill: CGFloat = 0.34
     /// The state pill's body: darker than the arrow, so its white marks read.
-    static let pillFill: CGFloat = 0.62
+    static let pillFill: CGFloat = 0.64
     /// The prism fringe along the glass edge.
-    static let dispersion: CGFloat = 0.42
-    static let sheen: CGFloat = 0.30
-    static let rimTop: CGFloat = 0.95
-    static let rimBottom: CGFloat = 0.38
-    static let hoverRimBoost: CGFloat = 0.15
+    static let dispersion: CGFloat = 0.44
+    static let sheen: CGFloat = 0.42
+    static let rimTop: CGFloat = 0.98
+    static let rimBottom: CGFloat = 0.50
+    static let hoverRimBoost: CGFloat = 0.24
     /// Every mark (rings, I-beam, tick, comet, chevrons) is drawn in white ink over a faint dark halo, so it reads on
     /// any page, like the pill's white text on glass.
     static let ink = CursorColor(red: 1, green: 1, blue: 1)
@@ -308,9 +313,9 @@ enum PureCursorLook {
     /// The arrow squeezes sideways and stretches up about the tip as it becomes the beam, then hands over to it.
     static func typingMorph(blend: CGFloat) -> (arrowScaleX: CGFloat, arrowScaleY: CGFloat, arrowAlpha: CGFloat, beamScale: CGFloat, beamAlpha: CGFloat) {
         let b = clamp(blend)
-        let shrink = 1 - 0.4 * smooth(b)
-        // A quick handover: the arrow is gone by 45%, the beam arrives from 35%, so they barely overlap.
-        return (shrink, shrink, 1 - smooth(b / 0.45), 0.72 + 0.28 * smooth(b), smooth((b - 0.22) / 0.78))
+        let shrink = 1 - 0.38 * smooth(b)
+        // Smooth continuous handover with no mid-transition dip to invisible.
+        return (shrink, shrink, 1 - smooth(b / 0.58), 0.76 + 0.24 * smooth(b), smooth((b - 0.14) / 0.76))
     }
     /// The I-beam with its serifs, centred on the tip (y up), `size` points per point.
     static func beamPath(tip: CGPoint, size: CGFloat, scale: CGFloat = 1) -> CGPath {

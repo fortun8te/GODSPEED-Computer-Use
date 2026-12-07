@@ -44,8 +44,8 @@ final class ElementNumbering: @unchecked Sendable {
             let made = ElementNumbering(startingAt: floor)
             byPID[pid] = made
             // A very long list of live apps: drop the least recently used.
-            if byPID.count > 40 {
-                for (key, registry) in byPID.sorted(by: { $0.value.lastUsed < $1.value.lastUsed }).prefix(10) where key != pid {
+            if byPID.count > 12 {
+                for (key, registry) in byPID.sorted(by: { $0.value.lastUsed < $1.value.lastUsed }).prefix(4) where key != pid {
                     floor = max(floor, registry.highWater)
                     byPID[key] = nil
                 }
@@ -57,7 +57,7 @@ final class ElementNumbering: @unchecked Sendable {
 
     /// Reads that may pass before an element that stopped appearing loses its number.
     static let keptGenerations = 3
-    static let maxEntries = 40_000
+    static let maxEntries = 4_000
 
     private struct Entry {
         let element: AXUIElement
@@ -149,7 +149,7 @@ final class ElementNumbering: @unchecked Sendable {
     /// Role and visible name an element had when a read showed it, kept per number even after the element's
     /// own entry is dropped, so a number that went away can be matched to its redrawn twin.
     private var remembered: [Int: (role: String, label: String)] = [:]
-    static let maxRemembered = 20_000
+    static let maxRemembered = 2_000
 
     /// Records the named elements of a read. Called after each get_app_state.
     func remember(snapshot: AppSnapshot) {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.24
+
+- Value writes keep working while the user is at the Mac. `set_value` (whole-field write through kAXValueAttribute with readback) and `select_text` (selected-range write through kAXSelectedTextRangeAttribute) now run in strict background when the only refusal would be user activity, like plain element clicks since 1.1.23. A field the person is focused in is refused so a write never lands in what they are typing; fields that refuse a direct write stay refused because strict background has no typing fallback. Keys, scrolling, drags, coordinate clicks and pointer methods still wait.
+
+## 1.1.23
+
+- Clicks keep working while the user is at the Mac. A plain left click on a named element in the app the user is using now runs through accessibility only (strict background: no pointer, keys, focus change or activation fallback) instead of being refused. Coordinate clicks, double and right clicks, typing, scrolling and other input in that app still wait until the user pauses.
+- Keep the PID fallback for apps that leave a stale -1 process entry after self-updating.
+
 ## 1.1.22
 
 - Verify Calculator results from its display when the accessibility snapshot is partial. Keep pinned keypad clicks and window revalidation local.

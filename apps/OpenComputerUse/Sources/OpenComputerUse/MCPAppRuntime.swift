@@ -36,8 +36,8 @@ final class MCPAppRuntime: NSObject, NSApplicationDelegate {
                 resetOpenComputerUseVisualCursor()
             }
         }
-        // The first action's cursor should not wait for its window and frame clock to be built.
-        DispatchQueue.main.async { MainActor.assumeIsolated { prewarmOpenComputerUseVisualCursor() } }
+        // Lazily initialize the visual cursor overlay on first pointer motion to keep
+        // text-only MCP sessions lean (avoids ~35-65 MB Retina backing store allocation).
         Thread.detachNewThreadSelector(#selector(processStandardIO), toTarget: self, with: nil)
     }
 

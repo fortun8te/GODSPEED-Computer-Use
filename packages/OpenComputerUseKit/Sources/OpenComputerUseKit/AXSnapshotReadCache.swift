@@ -57,6 +57,8 @@ final class AXSnapshotReadCache: NSObject {
             if let cache, TimingLog.enabled {
                 TimingLog.count("snapshot.ax_batch_reads", cache.batchReads)
                 TimingLog.count("snapshot.ax_single_reads", cache.singleReads)
+                TimingLog.count("snapshot.ax_settable_reads", cache.settableReads)
+                TimingLog.count("snapshot.ax_action_reads", cache.actionReads)
                 for (name, count) in cache.singleReadNames.sorted(by: { $0.value > $1.value }).prefix(6) {
                     TimingLog.count("snapshot.ax_single." + name, count)
                 }
@@ -76,6 +78,8 @@ final class AXSnapshotReadCache: NSObject {
     /// Round trips to the app made in this walk (OPEN_COMPUTER_USE_DEBUG_TIMING=1 prints them).
     private(set) var batchReads = 0
     private(set) var singleReads = 0
+    private(set) var settableReads = 0
+    private(set) var actionReads = 0
     private(set) var singleReadNames: [String: Int] = [:]
 
     func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -153,6 +157,7 @@ final class AXSnapshotReadCache: NSObject {
     func actionNames(_ element: AXUIElement) -> [String]? {
         let key = ElementKey(element: element)
         if let cached = actions[key] { return cached }
+        actionReads += 1
         let (error, raw) = readActions(element)
         if error == .success { let names = raw ?? []; actions[key] = names; return names }
         return nil
@@ -161,6 +166,7 @@ final class AXSnapshotReadCache: NSObject {
     func isSettable(_ element: AXUIElement, _ name: String) -> Bool {
         let key = ElementKey(element: element)
         if let cached = settable[key]?[name] { return cached }
+        settableReads += 1
         let (error, flag) = readSettable(element, name)
         let result = error == .success && flag
         if error == .success || error == .attributeUnsupported { settable[key, default: [:]][name] = result }

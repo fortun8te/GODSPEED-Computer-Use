@@ -138,6 +138,23 @@ enum CursorWindowFrameTracker {
         // until it returns; its result will be discarded by source identity.
     }
 
+    /// Pushes a fresh window frame observed from an AX move/resize notification
+    /// so both the cursor and window glow track drags immediately without waiting
+    /// for the next polling tick.
+    static func recordLiveFrame(_ frame: CGRect, for windowID: CGWindowID) {
+        guard CursorRestingAnchor.isUsable(frame) else { return }
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        guard let source = state.sources[windowID] else { return }
+        source.frame = frame
+        source.nextRefresh = ProcessInfo.processInfo.systemUptime + refreshInterval
+    }
+
+    /// Reads the live frame directly from an AXUIElement (safe to call on the AX thread).
+    static func readAccessibilityFrame(_ element: AXUIElement) -> CGRect? {
+        accessibilityFrame(element)
+    }
+
     static func installFrameOverrideForTesting(_ body: ((CGWindowID) -> CGRect?)?) {
         state.lock.lock()
         defer { state.lock.unlock() }
