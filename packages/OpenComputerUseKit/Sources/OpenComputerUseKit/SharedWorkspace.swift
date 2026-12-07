@@ -68,6 +68,12 @@ enum SharedWorkspace {
         case "select_text":
             // The selection goes through kAXSelectedTextRangeAttribute: no pointer, keys or focus change.
             return namedTarget && (arguments["text"] != nil || arguments["start"] != nil)
+        case "perform_secondary_action":
+            // Runs directly through AXUIElementPerformAction on a named element: no pointer, keys, or focus change.
+            return namedTarget && arguments["action"] != nil
+        case "scroll_into_view":
+            // Runs directly through kAXScrollToVisibleAction on a named element: no pointer, keys, or focus change.
+            return namedTarget
         default:
             return false
         }
