@@ -40,7 +40,7 @@ enum ArgumentNormalizer {
     private static let toolAliases: [String: [String: String]] = [
         "click": [
             "text": "label", "clicks": "click_count", "count": "click_count", "times": "click_count",
-            "method": "click_method",
+            "method": "click_method", "pos_x": "x", "pos_y": "y",
         ],
         "perform_secondary_action": [
             "action_name": "action", "secondary_action": "action", "secondary": "action", "perform": "action",
@@ -85,7 +85,7 @@ enum ArgumentNormalizer {
         ],
         "batch": [
             "actions": "steps", "calls": "steps", "commands": "steps", "plan": "steps",
-            "sequence": "steps", "tool_calls": "steps",
+            "sequence": "steps", "tool_calls": "steps", "tasks": "steps", "operations": "steps",
         ],
     ]
 
