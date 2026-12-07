@@ -388,8 +388,8 @@ private final class MacOSAppAgentRuntime: NSObject, NSApplicationDelegate {
             }
         }
 
-        // The first action's cursor should not wait for its window and frame clock to be built.
-        DispatchQueue.main.async { MainActor.assumeIsolated { prewarmOpenComputerUseVisualCursor() } }
+        // Lazily initialize the visual cursor overlay on first pointer motion rather than
+        // prewarming a full-screen Retina IOSurface/CVDisplayLink for text-only sessions.
         let idle = AgentIdleClock(idleLimit: AgentIdlePolicy.configuredIdleExitSeconds()) {
             Task { @MainActor in
                 NSApp.terminate(nil)

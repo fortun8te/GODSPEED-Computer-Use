@@ -675,12 +675,38 @@ func isSnapshotRootRole(_ role: String?) -> Bool {
     role == kAXWindowRole as String || role == kAXSheetRole as String
 }
 
+/// Per-PID cache for `enableBestEffortAccessibilityModes` so we do not re-write
+/// `AXManualAccessibility` / `AXEnhancedUserInterface` on every snapshot read.
+private enum AccessibilityModeCache {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var manualAcceptedByPID: [pid_t: Bool] = [:]
+
+    static func cached(pid: pid_t) -> Bool? {
+        guard pid > 0 else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return manualAcceptedByPID[pid]
+    }
+
+    static func record(pid: pid_t, accepted: Bool) {
+        guard pid > 0 else { return }
+        lock.lock()
+        if manualAcceptedByPID.count >= 64 { manualAcceptedByPID.removeAll() }
+        manualAcceptedByPID[pid] = accepted
+        lock.unlock()
+    }
+}
+
 /// Returns `true` when the app accepts `AXManualAccessibility`, i.e. it builds
 /// its (web) accessibility tree lazily on request. Native AppKit apps report
 /// the attribute as unsupported, which is the app-agnostic signal used instead
 /// of bundle-identifier lists.
 @discardableResult
 private func enableBestEffortAccessibilityModes(_ appElement: AXUIElement) -> Bool {
+    let targetPID = pid(of: appElement)
+    if let cached = AccessibilityModeCache.cached(pid: targetPID) {
+        return cached
+    }
     // Chromium/Electron apps may withhold parts of their AX tree until manual
     // accessibility is enabled. These private attributes are best-effort and
     // harmlessly fail on apps that do not support them.
@@ -690,7 +716,9 @@ private func enableBestEffortAccessibilityModes(_ appElement: AXUIElement) -> Bo
     // the page shows about 2 s later, whatever else is read first. Chrome rejects AXManualAccessibility, so the read
     // can't depend on that write succeeding.
     _ = stringValue(of: appElement, attribute: kAXRoleAttribute)
-    return manual == .success
+    let accepted = manual == .success
+    AccessibilityModeCache.record(pid: targetPID, accepted: accepted)
+    return accepted
 }
 
 struct WindowCapture {
@@ -1120,9 +1148,12 @@ private struct TreeRenderer {
             if role == "AXScrollArea", let frame = resolveLocalFrame(of: work.node, windowBounds: nil), frame.width > 0, frame.height > 0 {
                 viewport = viewport.map { $0.intersection(frame) } ?? frame
             }
-            // OCU Fast: menu bar items never render their children (shouldSuppressChildren), so do
-            // not walk every closed menu's items on each snapshot.
-            if role == kAXMenuBarItemRole as String { plannedChildren[key] = []; continue }
+            // Skip child discovery for menu bar items (closed menus) and guaranteed leaf roles
+            // so ExtensionKit/AppKit apps do not pay 4x GetAttributeValueCount IPCs per leaf.
+            if let role, role == kAXMenuBarItemRole as String || AXRoleIPCPolicy.leafRoles.contains(role) {
+                plannedChildren[key] = []
+                continue
+            }
             let remaining = work.depth + 1 >= context.treeLimits.maxDepth ? 0 : max(0, scanLimit - scanned)
             let raw = rawChildren(of: work.node, limit: remaining, truncated: &truncated)
             // Duplicate and skipped entries still cost provider traversal work.
@@ -1161,7 +1192,9 @@ private struct TreeRenderer {
             : nil
         let axIdentifier = displayIdentifier(stringValue(of: root, attribute: kAXIdentifierAttribute))
         let traits = summarizeTraits(of: root, role: role, hasValue: value != nil)
-        let actions = AXRoleIPCPolicy.nonActionableContainerRoles.contains(role) ? [] : (copyActions(root) ?? [])
+        let actions = AXRoleIPCPolicy.shouldReadActions(role: role, insideWebArea: webAreaDepth != nil)
+            ? (copyActions(root) ?? [])
+            : []
         let exposesPrimaryClickAction = hasPrimaryClickAction(actions)
         let prettyActions = meaningfulActions(actions, role: role)
         let placeholder = placeholderValue(of: root, textLimit: context.textLimit)
@@ -1472,15 +1505,28 @@ private struct TreeRenderer {
     }
 }
 
+private let contentsContainerRoles: Set<String> = [
+    kAXScrollAreaRole as String,
+    kAXSplitGroupRole as String,
+    kAXTabGroupRole as String,
+]
+
 func childTraversalAttributes(role: String?, hasRows: Bool, hasVisibleChildren: Bool) -> [String] {
     if hasVisibleChildren && usesRowsAsPrimaryRole(role) { return [axVisibleChildrenAttribute] }
-    var attributes: [String] = []
-    if !(hasRows && usesRowsAsPrimaryRole(role)) && !(hasVisibleChildren && usesVisibleChildrenAsPrimaryRole(role)) {
-        attributes.append(kAXChildrenAttribute)
+    if hasVisibleChildren && usesVisibleChildrenAsPrimaryRole(role) { return [axVisibleChildrenAttribute] }
+    if hasRows && usesRowsAsPrimaryRole(role) { return [kAXRowsAttribute, axVisibleChildrenAttribute] }
+    var attributes: [String] = [kAXChildrenAttribute]
+    if let role {
+        if usesRowsAsPrimaryRole(role) {
+            attributes.append(kAXRowsAttribute)
+            attributes.append(axVisibleChildrenAttribute)
+        } else if usesVisibleChildrenAsPrimaryRole(role) {
+            attributes.append(axVisibleChildrenAttribute)
+        }
+        if contentsContainerRoles.contains(role) {
+            attributes.append(axContentsAttribute)
+        }
     }
-    attributes.append(kAXRowsAttribute)
-    attributes.append(axContentsAttribute)
-    attributes.append(axVisibleChildrenAttribute)
     return attributes
 }
 
@@ -1833,14 +1879,25 @@ private func outlineRowSummary(for element: AXUIElement, role: String, selectedC
         return nil
     }
 
-    guard let allRows = copyArray(element, attribute: kAXRowsAttribute), !allRows.isEmpty else {
-        return nil
+    // Use arrayCount instead of materializing all AXRows (up to 10,000 elements) just to count them.
+    let totalRows: Int
+    if let cache = AXSnapshotReadCache.current, let count = cache.arrayCount(element, kAXRowsAttribute) {
+        totalRows = count
+    } else {
+        var count: CFIndex = 0
+        guard AXUIElementGetAttributeValueCount(element, kAXRowsAttribute as CFString, &count) == .success else {
+            return nil
+        }
+        totalRows = count
     }
+    guard totalRows > 0 else { return nil }
 
-    let rows = Set(allRows.map { TraversalElementKey(element: $0) })
-    let included = selectedChildren.filter { rows.contains(.init(element: $0)) }.count
-    guard included < allRows.count else { return nil }
-    return "(\(included) of \(allRows.count) items included)"
+    let included = selectedChildren.filter {
+        let childRole = stringValue(of: $0, attribute: kAXRoleAttribute)
+        return childRole == kAXRowRole as String || childRole == "AXOutlineRow"
+    }.count
+    guard included > 0, included < totalRows else { return nil }
+    return "(\(included) of \(totalRows) items included)"
 }
 
 private func formattedValueSegment(for element: AXUIElement, roleText: String, title: String?, value: String?) -> String {
@@ -3183,6 +3240,22 @@ enum AXRoleIPCPolicy {
         "AXLandmarkComplementary",
     ]
 
+    /// Guaranteed leaf roles that never contain child AX elements; skipping `rawChildren`
+    /// eliminates 4x `GetAttributeValueCount` Mach IPCs per leaf on ExtensionKit/AppKit apps.
+    static let leafRoles: Set<String> = [
+        kAXStaticTextRole as String,
+        kAXImageRole as String,
+        kAXCheckBoxRole as String,
+        "AXSwitch",
+        kAXRadioButtonRole as String,
+        kAXSliderRole as String,
+        kAXBusyIndicatorRole as String,
+        kAXProgressIndicatorRole as String,
+        kAXValueIndicatorRole as String,
+        "AXSeparator",
+        kAXColorWellRole as String,
+    ]
+
     static let nonActionableContainerRoles: Set<String> = [
         kAXApplicationRole as String,
         kAXMenuBarRole as String,
@@ -3192,6 +3265,21 @@ enum AXRoleIPCPolicy {
         kAXColumnRole as String,
         axWebAreaRole,
     ]
+
+    /// Roles that have no meaningful element actions outside web content (in Electron/web,
+    /// static text or images can occasionally carry delegated click handlers).
+    static let nativeNonActionableRoles: Set<String> = [
+        kAXStaticTextRole as String,
+        kAXImageRole as String,
+        kAXScrollAreaRole as String,
+        kAXToolbarRole as String,
+    ]
+
+    static func shouldReadActions(role: String, insideWebArea: Bool) -> Bool {
+        if nonActionableContainerRoles.contains(role) { return false }
+        if !insideWebArea && nativeNonActionableRoles.contains(role) { return false }
+        return true
+    }
 
     static func shouldReadAXValue(role: String, subrole: String?, insideWebArea: Bool = false) -> Bool {
         if nonValueRoles.contains(role) { return false }
