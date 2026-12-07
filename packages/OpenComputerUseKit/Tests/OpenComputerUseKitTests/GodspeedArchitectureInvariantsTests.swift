@@ -179,4 +179,13 @@ final class GodspeedArchitectureInvariantsTests: XCTestCase {
             arguments: ["app": "Notes", "key": "Return"]
         ))
     }
+
+    func testHandoffExplicitClickLabelSupportsNaturalVerbsAndCompoundForms() {
+        XCTAssertEqual(HandoffTool.explicitClickLabel("click Save"), "Save")
+        XCTAssertEqual(HandoffTool.explicitClickLabel("press Create folder"), "Create folder")
+        XCTAssertEqual(HandoffTool.explicitClickLabel("select target-file.txt"), "target-file.txt")
+        XCTAssertEqual(HandoffTool.explicitClickLabel("Enter Folder name and click Create folder"), "Create folder")
+        XCTAssertEqual(HandoffTool.explicitClickLabel("Fill Name then press \"Apply\""), "Apply")
+        XCTAssertNil(HandoffTool.explicitClickLabel("look around the settings window"))
+    }
 }

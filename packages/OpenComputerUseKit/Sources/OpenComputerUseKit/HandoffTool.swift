@@ -392,10 +392,25 @@ enum HandoffTool {
         return nil
     }
 
-    private static func explicitClickLabel(_ goal: String) -> String? {
-        guard goal.lowercased().hasPrefix("click ") else { return nil }
-        let label = String(goal.dropFirst("click ".count)).trimmingCharacters(in: .whitespaces)
-        return label.isEmpty ? nil : label
+    private static let explicitClickVerbs = ["click ", "press ", "select ", "tap "]
+
+    static func explicitClickLabel(_ goal: String) -> String? {
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        for verb in explicitClickVerbs {
+            if lower.hasPrefix(verb) {
+                let label = String(trimmed.dropFirst(verb.count)).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                return label.isEmpty ? nil : label
+            }
+        }
+        // Support compound form goals like "Enter Folder name and click Create folder" or "Fill Name and press Save"
+        for connector in [" and click ", " and press ", " then click ", " then press "] {
+            if let range = lower.range(of: connector, options: .backwards) {
+                let suffix = String(trimmed[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " .\"'"))
+                return suffix.isEmpty ? nil : suffix
+            }
+        }
+        return nil
     }
 
     static func isTypedForm(_ request: Request) -> Bool {
