@@ -647,12 +647,26 @@ enum AgentGlowArt {
                 let outside = hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r
                 guard outside > -0.5 / scale else { continue }
                 let coverage = min(1, max(0, outside * scale + 0.5))
-                let (white, black) = rimProfile(max(outside, 0))
+                let d = max(outside, 0)
+                let (white, black) = rimProfile(d)
                 let alpha = min(1, white + black * (1 - white)) * coverage
-                let value = white * coverage
+
+                // Optical prismatic dispersion along the glass rim: subtle cool/warm spectral
+                // split keyed to distance from the rim core and diagonal light direction.
+                let d0 = AgentWindowGlowStage.rimOffset
+                let diag = (p.x - p.y) / max(hypot(p.x, p.y), 1)
+                let coolBand = exp(-pow((d - (d0 + 0.85)) / 1.35, 2)) * (0.20 + 0.10 * max(0, -diag))
+                let warmBand = exp(-pow((d - (d0 - 0.55)) / 1.15, 2)) * (0.16 + 0.08 * max(0, diag))
+
+                let rVal = min(1, white + warmBand * 0.55 - coolBand * 0.28) * coverage
+                let gVal = min(1, white + coolBand * 0.12 + warmBand * 0.14) * coverage
+                let bVal = min(1, white + coolBand * 0.65 - warmBand * 0.25) * coverage
+
                 let i = (y * px + x) * 4
-                pixels[i] = UInt8(min(255, value * 255)); pixels[i + 1] = pixels[i]; pixels[i + 2] = pixels[i]
-                pixels[i + 3] = UInt8(min(255, alpha * 255))
+                pixels[i] = UInt8(min(255, max(0, rVal * 255)))
+                pixels[i + 1] = UInt8(min(255, max(0, gVal * 255)))
+                pixels[i + 2] = UInt8(min(255, max(0, bVal * 255)))
+                pixels[i + 3] = UInt8(min(255, max(0, alpha * 255)))
             }
         }
         let provider = CGDataProvider(data: Data(pixels) as CFData)!

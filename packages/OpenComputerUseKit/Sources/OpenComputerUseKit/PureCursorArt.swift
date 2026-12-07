@@ -192,16 +192,21 @@ enum PureGlass {
             context.drawLinearGradient(light, start: CGPoint(x: bounds.minX, y: bounds.maxY), end: CGPoint(x: bounds.maxX, y: bounds.minY), options: [])
         }
         context.restoreGState()
-        // A faint prism along the inside of the edge: cool light offset one way, warm the other. Kept inside the glass,
-        // so nothing ghosts around it.
-        let edge = path.copy(strokingWithWidth: 1.1 * unit, lineCap: .round, lineJoin: .round, miterLimit: 2)
-        for (dx, dy, r, g, b) in [(-0.45, 0.35, 0.6, 0.72, 1.0), (0.45, -0.35, 1.0, 0.55, 0.65)] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] {
+        // Optical prismatic dispersion along the inside of the glass edge: cool cyan-ice
+        // offset one way, crisp spectral violet-blue mid-refraction, and warm pearl-amber
+        // opposite. Clipped strictly inside the glass so nothing ghosts outside.
+        let edge = path.copy(strokingWithWidth: 1.2 * unit, lineCap: .round, lineJoin: .round, miterLimit: 2)
+        for (dx, dy, r, g, b, mult) in [
+            (-0.55, 0.42, 0.52, 0.84, 1.00, 1.05),
+            (-0.18, 0.14, 0.72, 0.76, 1.00, 0.55),
+            (0.52, -0.40, 1.00, 0.78, 0.58, 0.90)
+        ] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] {
             context.saveGState()
             context.addPath(path)
             context.clip()
             context.translateBy(x: dx * unit, y: dy * unit)
             context.addPath(edge)
-            context.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: PureCursorLook.dispersion))
+            context.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: min(1, PureCursorLook.dispersion * mult)))
             context.fillPath()
             context.restoreGState()
         }
