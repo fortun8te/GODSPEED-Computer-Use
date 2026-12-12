@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.2.0
+
+- Inspect explicit plans before input. Reject malformed checks before the first step, expose write positions and keep original step numbers on recovery.
+- Verify typed native values, checkbox assignments, control readiness and page scrolling. Revalidate previously observed windows independently.
+- Bound app-agent work by queue size, connection ownership and a shared deadline. Keep busy agents alive and reject partial, expired and mismatched replies.
+- Protect recovery against duplicate claims and uncertain effects. Check the original writer before reporting an interruption and omit raw goals from new journal entries.
+- Add ordered mixed workflows to the Ardia integration. Check tab ownership, stop on cancellation, preserve partial progress and support form inspection and exact role targets.
+
+## 2.1.0
+
+- Rebuild the native glass cursor, compact name and action label, click waves, typing transition and window edge. Multiple agents share one outline per window.
+- Keep feedback on the correct window during moves, ownership changes and rapid batches. Reserve the check for verified results.
+- Follow macOS motion, transparency and contrast preferences. Add an independent Window edge toggle to the terminal settings.
+- Add reproducible motion previews and native tests for target geometry, window lifetime, overlapping clients and action delivery.
+
 ## 1.1.24
 
 - Value writes keep working while the user is at the Mac. `set_value` (whole-field write through kAXValueAttribute with readback) and `select_text` (selected-range write through kAXSelectedTextRangeAttribute) now run in strict background when the only refusal would be user activity, like plain element clicks since 1.1.23. A field the person is focused in is refused so a write never lands in what they are typing; fields that refuse a direct write stay refused because strict background has no typing fallback. Keys, scrolling, drags, coordinate clicks and pointer methods still wait.

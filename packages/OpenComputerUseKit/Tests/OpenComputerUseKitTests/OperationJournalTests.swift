@@ -79,6 +79,7 @@ final class OperationJournalTests: XCTestCase {
             XCTAssertTrue(fixture.isRunning)
             XCTAssertTrue(FileManager.default.fileExists(atPath: effect.path))
             guard fixture.isRunning else { return }
+            XCTAssertNil(RestartNoticeState(journal: journal).claim(), "An independent live writer is not a restart.")
             XCTAssertEqual(kill(fixture.processIdentifier, SIGKILL), 0)
             fixture.waitUntilExit()
             let reopened = OperationJournal(directory: journal.directory)
@@ -88,12 +89,14 @@ final class OperationJournalTests: XCTestCase {
                 XCTAssertEqual(entries.map(\.state), [.outcomeUnknown])
                 XCTAssertEqual(try String(contentsOf: effect, encoding: .utf8), "delivered once")
             }
+            XCTAssertNotNil(RestartNoticeState(journal: reopened).claim())
+            XCTAssertNil(RestartNoticeState(journal: reopened).claim())
         }
     }
 
     func testRestartNoticeNamesUnfinishedIntentsOnceAndNeverReplays() throws {
         try withJournal { journal in
-            _ = try journal.begin(tool: "click", requestID: UUID(), app: "Notes")
+            _ = try journal.begin(tool: "click", requestID: UUID(), app: "Notes", writer: nil)
             let state = RestartNoticeState(journal: journal)
             XCTAssertEqual(state.claim(), "After a restart: click in Notes may or may not have happened. Read the app before repeating it.")
             XCTAssertNil(state.claim())
@@ -105,7 +108,7 @@ final class OperationJournalTests: XCTestCase {
 
     func testRestartNoticeRidesTheFirstToolReplyOnly() throws {
         try withJournal { journal in
-            _ = try journal.begin(tool: "click", requestID: UUID(), app: "Notes")
+            _ = try journal.begin(tool: "click", requestID: UUID(), app: "Notes", writer: nil)
             let state = RestartNoticeState(journal: journal)
             let initialize = ["response": #"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}"#]
             let initializeRequest = #"{"kind":"mcp","line":"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"}"#
@@ -142,7 +145,7 @@ final class OperationJournalTests: XCTestCase {
         try withJournal { base in
             var journal = base
             journal.rotateAboveBytes = 4_096
-            let open = try journal.begin(tool: "click", requestID: UUID(), app: "Notes")
+            let open = try journal.begin(tool: "click", requestID: UUID(), app: "Notes", writer: nil)
             for _ in 0..<60 {
                 _ = try journal.record(tool: "clipboard", requestID: UUID()) { .text("ok") }
             }
@@ -173,6 +176,76 @@ final class OperationJournalTests: XCTestCase {
             let file = journal.directory.appendingPathComponent("operations.jsonl")
             XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]))
             XCTAssertEqual(try journal.unfinishedIntents().map(\.operationID), [try XCTUnwrap(unfinished)])
+        }
+    }
+
+    func testNoticeCannotConsumeAnInFlightActionOrOverwriteItsOutcome() throws {
+        try withJournal { journal in
+            _ = try OperationJournal.withRecording(journal) {
+                try OperationJournal.withBatchGoal("personal-draft") {
+                    OperationJournal.markBatchStep(5)
+                    return try OperationJournal.recordStep(tool: "click", arguments: ["app": "Notes"]) {
+                        XCTAssertNil(RestartNoticeState(journal: journal).claim())
+                        XCTAssertEqual(try journal.unfinishedIntents().count, 1)
+                        return .text("ok", deliveryState: .verified)
+                    }
+                }
+            }
+            let entry = try XCTUnwrap(journal.recoveredEntries().first)
+            XCTAssertEqual(entry.state, .verified)
+            XCTAssertEqual(entry.step, 5)
+            let raw = try String(contentsOf: journal.directory.appendingPathComponent("operations.jsonl"), encoding: .utf8)
+            XCTAssertFalse(raw.contains("personal-draft"))
+        }
+    }
+
+    func testNoticeNeverConsumesAnOmittedStep() throws {
+        try withJournal { journal in
+            for n in 1...4 {
+                _ = try journal.begin(tool: "click", requestID: UUID(), app: "Notes", step: n, writer: nil)
+            }
+            let notices = RestartNoticeState(journal: journal)
+            let first = try XCTUnwrap(notices.claim())
+            XCTAssertFalse(first.contains("private token"))
+            XCTAssertEqual(try journal.unfinishedIntents().count, 1)
+            let next = try XCTUnwrap(notices.claim())
+            XCTAssertFalse(next.contains("private token"))
+            XCTAssertTrue(try journal.unfinishedIntents().isEmpty)
+            XCTAssertNil(notices.claim())
+        }
+    }
+
+    func testTwoObserversCanClaimOneOrphanOnlyOnce() throws {
+        final class Replies: @unchecked Sendable {
+            private let lock = NSLock()
+            private var notices: [String] = []
+            func add(_ notice: String) { lock.withLock { notices.append(notice) } }
+            var count: Int { lock.withLock { notices.count } }
+        }
+        try withJournal { journal in
+            _ = try journal.begin(tool: "click", requestID: UUID(), app: "Notes", step: 4, writer: nil)
+            let replies = Replies()
+            DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                if let notice = RestartNoticeState(journal: journal).claim() { replies.add(notice) }
+            }
+            XCTAssertEqual(replies.count, 1)
+        }
+    }
+
+    func testLegacyGoalIsNotCarriedIntoNoticesOrRotatedJournal() throws {
+        try withJournal { base in
+            var journal = base
+            let entry = try journal.begin(tool: "click", requestID: UUID(), step: 4, writer: nil)
+            let file = journal.directory.appendingPathComponent("operations.jsonl")
+            var old = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(entry)) as? [String: Any])
+            old["goal"] = "private goal"
+            try JSONSerialization.data(withJSONObject: old).write(to: file)
+            journal.rotateAboveBytes = 1
+            _ = try journal.record(tool: "clipboard", requestID: UUID()) { .text("ok") }
+            let notice = try XCTUnwrap(RestartNoticeState(journal: journal).claim())
+            XCTAssertFalse(notice.contains("private goal"))
+            XCTAssertTrue(notice.contains("step 4"))
+            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("private goal"))
         }
     }
 

@@ -74,7 +74,10 @@ final class AppAgentAdmission: @unchecked Sendable {
     private struct Ticket {
         let id = UUID()
         let mode: Mode
+        var bypasses = 0
     }
+
+    private static let maxBypasses = 2
 
     private let condition = NSCondition()
     private let now: @Sendable () -> TimeInterval
@@ -125,17 +128,23 @@ final class AppAgentAdmission: @unchecked Sendable {
             }
         }
 
-        // Peeks wait here before consuming a reader slot. At most one group
-        // (three preview helpers) can run, and other reads remain eligible.
-        let shared = queued.first { compatible($0.mode) }
+        // Let small jobs use spare slots, but only twice past the same blocked
+        // request. After that, drain the active jobs so a larger group, peek,
+        // or conflicting process reservation cannot lose every free slot.
+        var shared: Ticket?
+        for ticket in queued where ticket.mode != .exclusive {
+            if compatible(ticket.mode) { shared = ticket; break }
+            if ticket.bypasses >= Self.maxBypasses { break }
+        }
         guard let writer = queued.first(where: { $0.mode == .exclusive }) else { return shared?.id }
-        if writesWhileReaderWaiting >= 2, let shared { return shared.id }
+        if writesWhileReaderWaiting >= Self.maxBypasses, let shared { return shared.id }
         return active.isEmpty ? writer.id : nil
     }
 
     private func acquire(_ ticket: Ticket, timeout: TimeInterval) throws -> UInt64 {
         guard timeout.isFinite, timeout >= 0 else { throw Timeout() }
-        let deadline = now() + timeout
+        let enclosing = RequestDeadline.current ?? .infinity
+        let deadline = min(now() + timeout, enclosing)
         condition.lock()
         defer { condition.unlock() }
         guard queued.count < Self.queueLimit else { throw Timeout() }
@@ -154,13 +163,17 @@ final class AppAgentAdmission: @unchecked Sendable {
         // Eligibility may have changed while this thread slept. A released
         // gate does not renew the queued request's deadline. Zero remains a
         // nonblocking attempt and is allowed only when no wait was needed.
-        guard timeout == 0 || now() < deadline else { throw Timeout() }
+        guard now() < (timeout == 0 ? enclosing : deadline) else { throw Timeout() }
         active[ticket.id] = ticket.mode
         if ticket.mode.canChangeObservedState { mutationGeneration &+= 1 }
         if ticket.mode == .exclusive {
             writesWhileReaderWaiting = queued.contains { $0.mode != .exclusive } ? writesWhileReaderWaiting + 1 : 0
         } else {
             writesWhileReaderWaiting = 0
+            for index in queued.indices {
+                if queued[index].id == ticket.id { break }
+                if queued[index].mode != .exclusive { queued[index].bypasses += 1 }
+            }
         }
         return mutationGeneration
     }

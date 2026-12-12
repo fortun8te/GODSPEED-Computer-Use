@@ -34,12 +34,12 @@ final class BatchResumeTests: XCTestCase {
         try body(OperationJournal(directory: folder))
     }
 
-    /// Step 7 of a batch with a goal: the restart notice says where the unfinished intent was.
-    func testRestartNoticeNamesStepAndGoal() throws {
+    /// An orphaned step keeps its number without repeating a private goal on an unrelated connection.
+    func testRestartNoticeNamesStepWithoutGoal() throws {
         try withJournal { journal in
-            _ = try journal.begin(tool: "click", requestID: UUID(), app: "Notes", step: 7, goal: "Send the report")
+            _ = try journal.begin(tool: "click", requestID: UUID(), app: "Notes", step: 7, writer: nil)
             XCTAssertEqual(RestartNoticeState(journal: journal).claim(),
-                           "After a restart: click in Notes (step 7 of 'Send the report') may or may not have happened. Read the app before repeating it.")
+                           "After a restart: click in Notes (step 7) may or may not have happened. Read the app before repeating it.")
         }
     }
 
@@ -187,18 +187,52 @@ final class BatchResumeTests: XCTestCase {
         XCTAssertEqual(arguments["tab_id"] as? Int, 42)
     }
 
+    func testUnknownCompletionMetadataCannotBePersisted() throws {
+        let completion: [String: Any] = ["field": "Body", "equals": "private-completion-body", "text": "Saved",
+                                          "unused": ["text": "private-ignored-metadata"]]
+        XCTAssertThrowsError(try DoneCheck.parse(completion))
+        XCTAssertNil(BatchResume.record(
+            steps: [.init(tool: "set_value", arguments: ["app": "Notes", "label": "Body", "value": "private-body"])],
+            receipt: receipt([], stop: .timeBudget, total: 1), goal: "", doneWhen: completion,
+            app: "Notes", windowID: 42, processID: 7))
+    }
+
+    func testControlWaitAndNestedDropCheckDoNotPersistValues() throws {
+        let previous = "private-before"
+        let expected = "private-after"
+        let check: [String: String] = ["label": "Body", "condition": "value_changed", "from_value": previous]
+        let steps: [BatchTool.Step] = [
+            .init(tool: "wait_for", arguments: ["app": "Notes", "label": "Body", "condition": "value_changed", "from_value": previous]),
+            .init(tool: "wait_for", arguments: ["app": "Notes", "label": "Body", "condition": "value_equals", "equals": expected]),
+            .init(tool: "drag", arguments: ["app": "Notes", "from_label": "One", "to_label": "Two", "verify": check]),
+        ]
+        let record = try XCTUnwrap(BatchResume.record(
+            steps: steps, receipt: receipt([], stop: .timeBudget, total: 3),
+            goal: "Change \(previous) to \(expected)", doneWhen: nil,
+            app: "Notes", windowID: 42, processID: 7, processLaunchDate: Date()))
+        XCTAssertTrue(record.hasValidStructure)
+        XCTAssertFalse(record.goal.contains("private-"))
+        XCTAssertTrue(record.pending.allSatisfy { !String(decoding: $0.arguments, as: UTF8.self).contains("private-") })
+        XCTAssertEqual(record.slotNames, ["step-1-from_value", "step-2-equals", "step-3-verify"])
+        let restored = try BatchResume.steps(of: record, values: [
+            "step-1-from_value": previous, "step-2-equals": expected, "step-3-verify": check,
+        ])
+        XCTAssertEqual(try ControlWait(restored[0].arguments)?.fromValue, previous)
+        XCTAssertEqual(try ControlWait(restored[1].arguments)?.expectedValue, expected)
+        XCTAssertEqual(try DragOptions(restored[2].arguments).verification?.fromValue, previous)
+    }
+
     func testCompletionPayloadsAreSlottedWithoutLosingVerification() throws {
         let secret = "private-completion-body"
-        let completion: [String: Any] = ["field": "Body", "equals": secret, "text": "Saved",
-                                          "unused": ["text": "private-ignored-metadata"]]
+        let completion: [String: Any] = ["field": "Body", "equals": secret, "text": "Saved"]
         let record = try XCTUnwrap(BatchResume.record(
             steps: [.init(tool: "set_value", arguments: ["app": "Notes", "label": "Body", "value": secret])],
             receipt: receipt([], stop: .timeBudget, total: 1),
-            goal: "Fill Body with \(secret)", doneWhen: completion, app: "Notes", windowID: 42, processID: 7))
+            goal: "Fill Body with \(secret)", doneWhen: completion, app: "Notes", windowID: 42, processID: 7,
+            processLaunchDate: Date()))
         XCTAssertNil(record.doneWhen)
         let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
         XCTAssertFalse(json.contains(secret))
-        XCTAssertFalse(json.contains("private-ignored-metadata"))
         XCTAssertFalse(record.goal.contains(secret))
         XCTAssertEqual(record.slotNames, ["batch-done-1-equals", "batch-done-1-field", "batch-done-1-text", "step-1-value"])
         let reply = BatchResume.replyLines(for: record).joined(separator: "\n")
@@ -586,6 +620,7 @@ final class BatchResumeTests: XCTestCase {
             steps: try BatchResume.steps(of: legacy, values: [:]), receipt: receipt([], stop: .timeBudget, total: 1),
             goal: "Current goal", doneWhen: nil, app: "Notes", windowID: 42, processID: 7, continuing: legacy))
         XCTAssertNil(continued.privacyVersion)
+        XCTAssertTrue(continued.goal.isEmpty)
         XCTAssertNil(try inspectionObject(BatchResume.inspection(of: continued))["goal"])
     }
 
@@ -667,6 +702,352 @@ final class BatchResumeTests: XCTestCase {
         XCTAssertFalse((object["goal"] as? String ?? "").contains("\n"))
     }
 
+    func testClaimedCheckpointCanOnlyBeInspectedAndNeverRecreated() throws {
+        try withJournal { journal in
+            try BatchResume.$directoryOverride.withValue(journal.directory) {
+                let checkpoint = try XCTUnwrap(BatchResume.record(
+                    steps: clicks(3), receipt: receipt([.verified], stop: .timeBudget, total: 3),
+                    goal: "Continue the list", doneWhen: nil, app: "Notes", windowID: 42, processID: 7,
+                    processLaunchDate: Date()))
+                try BatchResume.save(checkpoint)
+                try BatchResume.claim(checkpoint.id)
+                XCTAssertThrowsError(try BatchResume.load(checkpoint.id)) { error in
+                    XCTAssertFalse(error.localizedDescription.contains("Send the steps again"))
+                    XCTAssertTrue(error.localizedDescription.contains("claimed"))
+                }
+                XCTAssertThrowsError(try BatchResume.save(checkpoint))
+                let reply = try dispatcher().runBatch(arguments: ["inspect_resume": checkpoint.id])
+                let info = try inspectionObject(reply)
+                XCTAssertEqual(info["token_consumed"] as? Bool, true)
+                XCTAssertEqual(info["next_action"] as? String, "inspect_uncertain_delivery")
+                let progress = try XCTUnwrap(info["progress"] as? [String: Any])
+                XCTAssertEqual(progress["verified_delivery_steps"] as? [Int], [1])
+                XCTAssertEqual(progress["pending_steps"] as? [Int], [])
+                XCTAssertEqual(progress["uncertain_steps"] as? [Int], [2, 3])
+                XCTAssertThrowsError(try BatchResume.claim(checkpoint.id))
+            }
+        }
+    }
+
+    func testFailedAcknowledgementDoesNotUnlockDependentSteps() throws {
+        try withJournal { journal in
+            try BatchResume.$directoryOverride.withValue(journal.directory) {
+                var stopped = receipt([.acknowledged], stop: .stepFailure, total: 2)
+                stopped.steps[0].failureCode = .toolError
+                let checkpoint = try XCTUnwrap(BatchResume.record(
+                    steps: clicks(2), receipt: stopped, goal: "", doneWhen: nil, app: "Notes",
+                    windowID: 42, processID: 7, processLaunchDate: Date()))
+                try BatchResume.save(checkpoint)
+                let info = try inspectionObject(BatchResume.inspection(of: checkpoint))
+                XCTAssertEqual(info["next_action"] as? String, "verify_current_state")
+                XCTAssertFalse(BatchResume.replyLines(for: checkpoint).contains { $0.hasPrefix("Send batch with resume") })
+                XCTAssertThrowsError(try dispatcher().runBatch(arguments: ["resume": checkpoint.id])) { error in
+                    XCTAssertTrue(error.localizedDescription.contains("step 1"), error.localizedDescription)
+                }
+                XCTAssertNoThrow(try BatchResume.load(checkpoint.id))
+            }
+        }
+    }
+
+    func testWaitAliasesAndSelectionContextAreFreshValueSlots() throws {
+        let steps: [BatchTool.Step] = [
+            .init(tool: "wait", arguments: ["app": "Notes", "until": "private-first"]),
+            .init(tool: "wait", arguments: ["app": "Notes", "gone": "private-second"]),
+            .init(tool: "select_text", arguments: ["app": "Notes", "label": "Body", "text": "private-third",
+                                                   "prefix": "private-start", "suffix": "private-end"]),
+        ]
+        let checkpoint = try XCTUnwrap(BatchResume.record(
+            steps: steps, receipt: receipt([], stop: .timeBudget, total: 3), goal: "", doneWhen: nil,
+            app: "Notes", windowID: 42, processID: 7, processLaunchDate: Date()))
+        let supplied = ["step-1-text": "private-first", "step-2-gone": "private-second",
+                        "step-3-text": "private-third", "step-3-prefix": "private-start", "step-3-suffix": "private-end"]
+        XCTAssertEqual(Set(checkpoint.slotNames), Set(supplied.keys))
+        XCTAssertTrue(checkpoint.pending.allSatisfy { !String(decoding: $0.arguments, as: UTF8.self).contains("private-") })
+        let work = try BatchResume.steps(of: checkpoint, values: supplied)
+        XCTAssertEqual(try BatchEffects.Wait(arguments: work[0].arguments).kind, .text("private-first"))
+        XCTAssertEqual(work[2].arguments["suffix"] as? String, "private-end")
+    }
+
+    func testNoSilentCheckpointLossOnStorageFailure() throws {
+        try withJournal { journal in
+            try Data().write(to: journal.directory)
+            try BatchResume.$directoryOverride.withValue(journal.directory) {
+                let reply = try StrictBackground.$requested.withValue(true) {
+                    try dispatcher().runBatch(arguments: [
+                        "app": "OpenComputerUseNoSuchApp",
+                        "steps": [["tool": "click", "label": "A"], ["tool": "click", "label": "B"]],
+                    ])
+                }
+                XCTAssertTrue(reply.isError)
+                XCTAssertTrue(reply.textContent.contains("Checkpoint unavailable"), reply.textContent)
+                XCTAssertFalse(reply.textContent.contains("Send batch with resume"))
+            }
+        }
+    }
+
+    func testPreflightRejectsRestoredPredicateBeforeClaimOrWindowLookup() throws {
+        try withJournal { journal in
+            try BatchResume.$directoryOverride.withValue(journal.directory) {
+                let app = "NoSuchRecoveryApp"
+                let work: [BatchTool.Step] = [
+                    .init(tool: "click", arguments: ["app": app, "label": "Save"]),
+                    .init(tool: "wait", arguments: ["app": app, "text": "Saved"]),
+                ]
+                let checkpoint = try XCTUnwrap(BatchResume.record(
+                    steps: work, receipt: receipt([.verified], stop: .timeBudget, total: 2), goal: "", doneWhen: nil,
+                    app: app, windowID: 42, processID: 7, processLaunchDate: Date()))
+                try BatchResume.save(checkpoint)
+                let arguments: [String: Any] = ["resume": checkpoint.id, "values": ["step-2-text": " "]]
+                XCTAssertThrowsError(try dispatcher().runBatch(arguments: arguments)) { error in
+                    XCTAssertTrue(error.localizedDescription.contains("step 2"), error.localizedDescription)
+                    XCTAssertTrue(error.localizedDescription.contains("wait needs"), error.localizedDescription)
+                }
+                XCTAssertFalse(try BatchResume.inspect(checkpoint.id).consumed)
+            }
+        }
+    }
+
+    func testReloadRefusesMismatchedIdentityAndStalePreflight() throws {
+        try withJournal { journal in
+            try BatchResume.$directoryOverride.withValue(journal.directory) {
+                let checkpoint = try XCTUnwrap(BatchResume.record(
+                    steps: clicks(2), receipt: receipt([.verified], stop: .timeBudget, total: 2),
+                    goal: "", doneWhen: nil, app: "Notes", windowID: 42, processID: 7, processLaunchDate: Date()))
+                try BatchResume.save(checkpoint)
+                let url = journal.directory.appendingPathComponent(checkpoint.id + ".json")
+                let file = try FileManager.default.attributesOfItem(atPath: url.path)
+                XCTAssertEqual((file[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+                var changed = checkpoint
+                changed.originalWindowID = 99
+                XCTAssertThrowsError(try BatchResume.claim(checkpoint.id, expected: changed))
+                XCTAssertEqual(try BatchResume.load(checkpoint.id), checkpoint)
+                let other = UUID().uuidString
+                try FileManager.default.copyItem(at: url, to: journal.directory.appendingPathComponent(other + ".json"))
+                XCTAssertThrowsError(try BatchResume.load(other))
+                let link = UUID().uuidString
+                try FileManager.default.createSymbolicLink(at: journal.directory.appendingPathComponent(link + ".json"),
+                                                          withDestinationURL: url)
+                XCTAssertThrowsError(try BatchResume.load(link))
+                XCTAssertThrowsError(try BatchResume.claim(link))
+                XCTAssertNoThrow(try BatchResume.load(checkpoint.id))
+            }
+        }
+    }
+
+    func testExactlyOneConcurrentContinuationCanClaim() throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var total = 0
+            func add() { lock.withLock { total += 1 } }
+            var value: Int { lock.withLock { total } }
+        }
+        try withJournal { journal in
+            try BatchResume.$directoryOverride.withValue(journal.directory) {
+                let checkpoint = try XCTUnwrap(BatchResume.record(
+                    steps: clicks(3), receipt: receipt([.verified], stop: .timeBudget, total: 3),
+                    goal: "", doneWhen: nil, app: "Notes", windowID: 42, processID: 7, processLaunchDate: Date()))
+                try BatchResume.save(checkpoint)
+                let winners = Counter()
+                DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                    BatchResume.$directoryOverride.withValue(journal.directory) {
+                        do {
+                            try BatchResume.claim(checkpoint.id, expected: checkpoint)
+                            winners.add()
+                        } catch {
+                            XCTAssertEqual(ToolCallResult.delivery(of: error), .notSent)
+                        }
+                    }
+                }
+                XCTAssertEqual(winners.value, 1)
+                XCTAssertTrue(try BatchResume.inspect(checkpoint.id).consumed)
+            }
+        }
+    }
+
+    func testMalformedCheckpointStructureCannotSkipOrDuplicatePendingSteps() throws {
+        let first = try XCTUnwrap(BatchResume.stored(clicks(1)[0], number: 1, batchWindowID: 42))
+        let second = try XCTUnwrap(BatchResume.stored(clicks(2)[1], number: 2, batchWindowID: 42))
+        let now = Date()
+        for pending in [[first, first], [second], [second, first]] {
+            let record = BatchResume.Record(
+                id: UUID().uuidString, createdAt: now, expiresAt: now.addingTimeInterval(60),
+                app: "Notes", goal: "", doneWhen: nil, windowID: 42, processID: 7,
+                total: 2, pending: pending, sent: [], processLaunchDate: now)
+            XCTAssertFalse(record.hasValidStructure)
+            XCTAssertFalse(record.canContinue)
+        }
+    }
+
+    func testOriginalNumbersSurviveReceiptCompactionRecoveryAndTrajectory() throws {
+        func wire(_ receipt: TrajectoryLog.BatchReceipt) throws -> [String: Any] {
+            let result = ToolCallResult(content: [], isError: receipt.stop != nil, batchReceipt: receipt,
+                                        deliveryState: receipt.deliveryState)
+            let metadata = try XCTUnwrap(result.asDictionary["_meta"] as? [String: Any])
+            return try XCTUnwrap(metadata["godspeed/batch"] as? [String: Any])
+        }
+
+        var stopped = receipt([.verified], stop: .timeBudget, total: 3)
+        XCTAssertNil(try wire(stopped)["original_step_numbers"])
+        stopped.originalTotalSteps = 10
+        stopped.originalStepNumbers = [7, 9, 10]
+        let reply = try wire(stopped)
+        XCTAssertEqual(reply["total_steps"] as? Int, 3)
+        XCTAssertEqual(reply["not_run"] as? Int, 2)
+        XCTAssertEqual(reply["original_total_steps"] as? Int, 10)
+        XCTAssertEqual(reply["original_step_numbers"] as? [Int], [7, 9, 10])
+        XCTAssertEqual((reply["steps"] as? [[String: Any]])?.first?["n"] as? Int, 7)
+        XCTAssertEqual((reply["recovery"] as? [String: Any])?["step"] as? Int, 9)
+        stopped.steps[0].observation = .outcomeUnknown
+        XCTAssertEqual(stopped.recovery?["action"] as? String, "inspect_before_retry")
+        XCTAssertEqual(stopped.recovery?["step"] as? Int, 7)
+        stopped.steps[0].observation = nil
+        stopped.steps.append(.init(failureCode: .toolError, deliveryState: .notSent))
+        stopped.stop = .stepFailure
+        XCTAssertEqual(stopped.recovery?["step"] as? Int, 9)
+        try withJournal { journal in
+            let log = TrajectoryLog(environment: [:], directory: journal.directory)
+            let result = ToolCallResult(content: [], isError: true, batchReceipt: stopped, deliveryState: stopped.deliveryState)
+            log.recordToolCall(name: "batch", arguments: [:], result: result, startedAt: Date())
+            log.flush()
+            let data = try Data(contentsOf: journal.directory.appendingPathComponent(log.sessionID + ".jsonl"))
+            let row = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(row["batch_original_step_numbers"] as? [Int], [7, 9, 10])
+            XCTAssertEqual(row["batch_original_total_steps"] as? Int, 10)
+            let entries = try XCTUnwrap(row["batch_step_receipts"] as? [[String: Any]])
+            XCTAssertEqual(entries.compactMap { $0["n"] as? Int }, [7, 9])
+        }
+        var done = receipt([.verified, .verified], stop: nil, total: 2)
+        done.originalStepNumbers = [9, 10]
+        done.originalTotalSteps = 10
+        done.wantsCompactMetadata = true
+        done.doneCheck = .verified
+        let compact = try wire(done)
+        XCTAssertNotNil(compact["step_summary"])
+        XCTAssertNil(compact["steps"])
+        XCTAssertEqual(compact["original_step_numbers"] as? [Int], [9, 10])
+    }
+
+    func testLostContinuationReplyRetainsItsRealDeliveryRowsAndCannotRunAgain() throws {
+        for last in [DeliveryState.verified, .notSent, .outcomeUnknown] {
+            try withJournal { journal in
+                try BatchResume.$directoryOverride.withValue(journal.directory) {
+                    let original = try XCTUnwrap(BatchResume.record(
+                        steps: clicks(3), receipt: receipt([.verified], stop: .timeBudget, total: 3),
+                        goal: "", doneWhen: nil, app: "Notes", windowID: 42, processID: 7,
+                        processLaunchDate: Date()))
+                    try BatchResume.save(original)
+                    try BatchResume.claim(original.id, expected: original)
+                    var resumed = receipt([.verified, last], stop: last == .verified ? nil : .stepFailure, total: 2)
+                    resumed.originalTotalSteps = 3
+                    resumed.originalStepNumbers = [1, 2]
+                    XCTAssertThrowsError(try BatchResume.closeClaim(original, receipt: resumed))
+                    resumed.originalStepNumbers = [2, 3]
+                    try BatchResume.closeClaim(original, receipt: resumed)
+                    XCTAssertThrowsError(try BatchResume.closeClaim(original, receipt: resumed))
+                    XCTAssertThrowsError(try BatchResume.claim(original.id))
+                    XCTAssertThrowsError(try BatchResume.load(original.id))
+                    let inspection = try dispatcher().runBatch(arguments: ["inspect_resume": original.id])
+                    let info = try inspectionObject(inspection)
+                    XCTAssertEqual(info["token_consumed"] as? Bool, true)
+                    let progress = try XCTUnwrap(info["progress"] as? [String: Any])
+                    XCTAssertEqual(progress["verified_delivery_steps"] as? [Int], last == .verified ? [1, 2, 3] : [1, 2])
+                    XCTAssertEqual(progress["uncertain_steps"] as? [Int], last == .outcomeUnknown ? [3] : [])
+                    XCTAssertEqual(progress["pending_steps"] as? [Int], last == .notSent ? [3] : [])
+                    XCTAssertEqual(info["next_action"] as? String,
+                                   last == .outcomeUnknown ? "inspect_uncertain_delivery" : "verify_current_state")
+                    XCTAssertEqual(inspection.deliveryState, .notSent)
+                }
+            }
+        }
+    }
+
+    func testControlPredicatePreservesItsOperatorAcrossStoredPlans() throws {
+        for state in ["checked", "unchecked", "enabled", "disabled", "selected", "unselected"] {
+            let completion = ["control": "private-control-name", "state": state]
+            let steps = clicks(1)
+            let checkpoint = try XCTUnwrap(BatchResume.record(
+                steps: steps, receipt: receipt([], stop: .timeBudget, total: steps.count),
+                goal: "Use private-control-name", doneWhen: completion,
+                app: "Notes", windowID: 42, processID: 7, processLaunchDate: Date()))
+            XCTAssertTrue(checkpoint.hasValidStructure)
+            XCTAssertTrue(checkpoint.canContinue)
+            XCTAssertEqual(checkpoint.completion?.first?.fixed, ["state": state])
+            XCTAssertEqual(checkpoint.slotNames, ["batch-done-1-control"])
+            XCTAssertFalse(String(decoding: try JSONEncoder().encode(checkpoint), as: UTF8.self).contains("private-control-name"))
+            var plan: [String: Any] = ["app": "Notes", "steps": [["click": "Item 1"]], "done_when": completion]
+            let slots = try BatchResume.values(fromSavedPlan: plan, for: checkpoint)
+            let restored = try BatchResume.completionArguments(of: checkpoint, values: slots)
+            XCTAssertEqual(try DoneCheck.parse(restored), try DoneCheck.parse(completion))
+            plan["done_when"] = ["control": "private-control-name", "state": state == "checked" ? "unchecked" : "checked"]
+            XCTAssertThrowsError(try BatchResume.values(fromSavedPlan: plan, for: checkpoint))
+        }
+    }
+
+    func testCompletedWindowWaitDoesNotRedirectFollowupToOriginalDocument() throws {
+        let steps: [BatchTool.Step] = [
+            .init(tool: "wait", arguments: ["app": "Notes", "window": "Second document"]),
+            .init(tool: "click", arguments: ["app": "Notes", "label": "Save"]),
+        ]
+        let checkpoint = try XCTUnwrap(BatchResume.record(
+            steps: steps, receipt: receipt([.acknowledged], stop: .timeBudget, total: steps.count),
+            goal: "", doneWhen: nil, app: "Notes", windowID: nil, processID: 7,
+            originalWindowID: 42, processLaunchDate: Date()))
+        XCTAssertFalse(checkpoint.canContinue)
+        XCTAssertThrowsError(try BatchResume.steps(of: checkpoint, values: [:]))
+        XCTAssertEqual(try inspectionObject(BatchResume.inspection(of: checkpoint))["next_action"] as? String,
+                       "read_target_and_send_fresh_steps")
+    }
+
+    func testBlankReplacementCannotTurnAnAliasedWaitIntoAPause() throws {
+        let steps = try BatchTool.parseSteps([["tool": "wait", "until": "Saved"]], defaultApp: "Notes")
+        let checkpoint = try XCTUnwrap(BatchResume.record(
+            steps: steps, receipt: receipt([], stop: .timeBudget, total: 1), goal: "", doneWhen: nil, app: "Notes",
+            windowID: 42, processID: 7, processLaunchDate: Date()))
+        let restored = try BatchResume.steps(of: checkpoint, values: ["step-1-text": " "])
+        XCTAssertThrowsError(try ComputerUseToolDispatcher.preflightBatchTargets(restored, continuing: checkpoint))
+    }
+
+    func testControlWaitAliasesStayBoundAcrossSavedPlanRestoration() throws {
+        for condition in ["checked", "unchecked", "enabled", "disabled", "selected", "unselected", "value_equals", "value_changed"] {
+            var step: [String: String] = ["tool": "wait_for", "label": "Week", "condition": condition]
+            if condition == "value_equals" { step["equals"] = "private result" }
+            if condition == "value_changed" { step["from_value"] = "private baseline" }
+            let plan: [String: Any] = ["app": "Notes", "steps": [step]]
+            let work = try BatchTool.binding(BatchTool.parseSteps(plan["steps"], defaultApp: "Notes"), to: 42, app: "Notes")
+            let checkpoint = try XCTUnwrap(BatchResume.record(
+                steps: work, receipt: receipt([], stop: .timeBudget, total: 1), goal: "", doneWhen: nil,
+                app: "Notes", windowID: 42, processID: 7, processLaunchDate: Date()))
+            let values = try BatchResume.values(fromSavedPlan: plan, for: checkpoint)
+            let restored = try BatchTool.binding(BatchResume.steps(of: checkpoint, values: values), to: 42, app: "Notes")
+            XCTAssertEqual(try ControlWait(restored[0].arguments)?.condition.rawValue, condition)
+            XCTAssertEqual(try validatedQueryWindowID(restored[0].arguments["window_id"]), 42)
+            XCTAssertTrue(checkpoint.pending.allSatisfy { !String(decoding: $0.arguments, as: UTF8.self).contains("private ") })
+        }
+    }
+
+    func testEarlierUnconfirmedActionOutranksLaterRefusalInEveryRecoverySurface() throws {
+        var stopped = receipt([.verified, .acknowledged, .notSent], stop: .stepFailure, total: 4)
+        stopped.steps[1].verification = .noEffectSeen
+        stopped.steps[2].failureCode = .invalidArguments
+        let record = try XCTUnwrap(BatchResume.record(
+            steps: clicks(4), receipt: stopped, goal: "", doneWhen: ["text": "Result"],
+            app: "Notes", windowID: 42, processID: 7, processLaunchDate: Date()))
+        XCTAssertEqual(stopped.recovery?["action"] as? String, "inspect_result")
+        XCTAssertEqual(stopped.recovery?["step"] as? Int, 2)
+        XCTAssertFalse(record.canContinue)
+        XCTAssertTrue(BatchResume.replyLines(for: record).contains { $0.contains("Verify the result of step 2") })
+        XCTAssertFalse(BatchResume.replyLines(for: record).contains { $0.contains("Provide values") })
+        XCTAssertEqual(try inspectionObject(BatchResume.inspection(of: record))["next_action"] as? String, "verify_current_state")
+    }
+
+    func testLateUncertainDeliveryIsNotHiddenByReceiptLimit() throws {
+        let states = [DeliveryState](repeating: .acknowledged, count: 10) + [.outcomeUnknown]
+        let record = try XCTUnwrap(BatchResume.record(
+            steps: clicks(12), receipt: receipt(states, stop: .stepFailure, total: 12),
+            goal: "", doneWhen: nil, app: "Notes", windowID: 42, processID: 7, processLaunchDate: Date()))
+        XCTAssertTrue(BatchResume.replyLines(for: record).contains { $0.contains("step 11 click (outcome unknown)") })
+    }
+
     private func inspectionObject(_ reply: ToolCallResult) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(reply.textContent.utf8)) as? [String: Any])
     }
@@ -696,7 +1077,11 @@ final class BatchResumeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         try BatchResume.$directoryOverride.withValue(folder) {
             let record = try XCTUnwrap(BatchResume.record(
-                steps: clicks(3), receipt: receipt([.acknowledged], stop: .windowChanged, total: 3),
+                steps: clicks(3).map { step in
+                    var args = step.arguments
+                    args["app"] = "OpenComputerUseNoSuchApp"
+                    return BatchTool.Step(tool: step.tool, arguments: args)
+                }, receipt: receipt([.acknowledged], stop: .windowChanged, total: 3),
                 goal: "", doneWhen: nil, app: "OpenComputerUseNoSuchApp", windowID: 42, processID: 999_999))
             try BatchResume.save(record)
             XCTAssertThrowsError(try dispatcher().runBatch(arguments: ["resume": record.id])) { error in

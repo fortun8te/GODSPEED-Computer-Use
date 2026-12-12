@@ -4,15 +4,8 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
-/// "Godspeed is working here": a soft white rim light around the window an agent is acting on.
-///
-/// - Lights within one frame of the first action on a window (fade 0.16 s), stays lit while actions run,
-///   fades out 1 s after the last one.
-/// - Hugs the window's own corner radius (read from the window server), 2.5 pt outside its edge; never draws
-///   over the window's content.
-/// - The rim stays still while its window moves or resizes. Only appearance and retirement fade.
-/// - Click-through, never key or main, never activates, excluded from screen sharing (`sharingType = .none`).
-/// - `appGlow` in ~/.godspeed/settings.json (default on) -> OPEN_COMPUTER_USE_APP_GLOW.
+/// A glass edge only on the window being driven. It inherits the target's stacking order,
+/// never takes input and has no animated geometry. The arrow remains a separate small view.
 enum AgentWindowGlow {
     /// True while a glow-worthy tool call is running on this task.
     @TaskLocal static var acting = false
@@ -21,15 +14,24 @@ enum AgentWindowGlow {
 
     static func isEnabled() -> Bool {
         if VisualCursorSupport.shortLivedProcess { return false }
-        let environment = GodspeedSettings.merged(RequestConfiguration.environment)
+        return enabled(in: GodspeedSettings.environment)
+    }
+
+    static func enabled(in environment: [String: String]) -> Bool {
         let raw = environment["OPEN_COMPUTER_USE_APP_GLOW"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "1"
         return !["0", "false", "no", "off"].contains(raw)
     }
 
     /// Runs one tool call. Action tools keep their window's glow lit while they run.
     static func around<T>(tool: String, _ body: () throws -> T) rethrows -> T {
-        guard glowTools.contains(tool), !acting, isEnabled() else { return try body() }
+        guard glowTools.contains(tool), !acting else { return try body() }
         let client = ClientScope.current
+        guard isEnabled() else {
+            if !VisualCursorSupport.shortLivedProcess {
+                post { AgentWindowGlowCenter.shared.dismiss(client: client) }
+            }
+            return try body()
+        }
         post { AgentWindowGlowCenter.shared.hold(client: client) }
         defer { post { AgentWindowGlowCenter.shared.release(client: client) } }
         return try $acting.withValue(true) { try body() }
@@ -42,7 +44,8 @@ enum AgentWindowGlow {
               CursorRestingAnchor.isUsable(bounds) else { return }
         let target = AgentGlowTarget(
             windowID: windowID, layer: snapshot.targetWindowLayer ?? 0, bounds: bounds,
-            element: snapshot.windowElement.map(CursorFrameSource.init)
+            element: snapshot.windowElement.map(CursorFrameSource.init), reducedMotion: VisualCursorSupport.settings.reducedMotion,
+            ownerPID: snapshot.app.pid
         )
         let client = ClientScope.current
         post { AgentWindowGlowCenter.shared.touch(client: client, target: target) }
@@ -59,54 +62,92 @@ struct AgentGlowTarget: Sendable {
     /// Window frame in screen-state (top-left origin) coordinates.
     let bounds: CGRect
     let element: CursorFrameSource?
+    var reducedMotion = false
+    var ownerPID: pid_t?
 }
 
-/// One glow per target window; each agent owns at most one.
+/// One panel per real window, even while several clients and a drag share it. The action
+/// owns its rim across readback. A gesture without a snapshot can borrow that same rim.
 @MainActor
 final class AgentWindowGlowCenter {
     static let shared = AgentWindowGlowCenter()
 
     private var glows: [CGWindowID: AgentWindowGlowStage] = [:]
     private var clientWindow: [String: CGWindowID] = [:]
+    private var gestureWindow: [String: CGWindowID] = [:]
     private var holds: [String: Int] = [:]
 
     func hold(client: String) {
         holds[client, default: 0] += 1
-        if let id = clientWindow[client] { glows[id]?.setHeld(isHeld(id)) }
+        // The next command may resolve to another window. Do not light the previous
+        // target while lookup is still pending. touch() acquires the correct one.
     }
 
     func release(client: String) {
-        holds[client] = max(0, (holds[client] ?? 1) - 1)
+        let remaining = (holds[client] ?? 1) - 1
+        holds[client] = remaining > 0 ? remaining : nil
         if let id = clientWindow[client] { glows[id]?.setHeld(isHeld(id)) }
     }
 
     func touch(client: String, target: AgentGlowTarget) {
-        if let old = clientWindow[client], old != target.windowID, let previous = glows[old] {
-            previous.owners.remove(client)
-            clientWindow[client] = target.windowID
-            if previous.owners.isEmpty { finished(old) }
-            else { previous.setHeld(isHeld(old)) }
-        }
-        clientWindow[client] = target.windowID
-        let glow: AgentWindowGlowStage
-        if let existing = glows[target.windowID] {
-            glow = existing
+        let old = clientWindow.updateValue(target.windowID, forKey: client)
+        if let previous = gestureWindow[client], previous != target.windowID { endGesture(client: client) }
+        if let old, old != target.windowID { releaseWindow(old) }
+        light(target)
+    }
+
+    func beginGesture(client: String, target: AgentGlowTarget) {
+        let id = target.windowID
+        // A fast batch can already be in the next window. Never resurrect a stale
+        // target while the presentation queue finishes playing an older gesture.
+        if let current = clientWindow[client], current != id { return }
+        guard gestureWindow[client] != id else { return }
+        if let old = gestureWindow.updateValue(id, forKey: client) { releaseWindow(old) }
+        if let active = glows[id] {
+            active.setHeld(true)
         } else {
-            glow = AgentWindowGlowStage(target: target) { [weak self] id in self?.finished(id) }
-            glows[target.windowID] = glow
+            light(target)
         }
-        glow.owners.insert(client)
-        glow.light(target: target, held: isHeld(target.windowID))
+    }
+
+    func endGesture(client: String) {
+        if let id = gestureWindow.removeValue(forKey: client) { releaseWindow(id) }
+    }
+
+    func dismiss(client: String) {
+        endGesture(client: client)
+        if let id = clientWindow.removeValue(forKey: client) { releaseWindow(id) }
+    }
+
+    private func light(_ target: AgentGlowTarget) {
+        let id = target.windowID
+        let stage = glows[id] ?? AgentWindowGlowStage(target: target) { [weak self] id in self?.finished(id) }
+        glows[id] = stage
+        stage.light(target: target, held: isHeld(id))
     }
 
     private func isHeld(_ id: CGWindowID) -> Bool {
-        glows[id]?.owners.contains { (holds[$0] ?? 0) > 0 } ?? false
+        gestureWindow.values.contains(id) || clientWindow.contains { window in
+            window.value == id && (holds[window.key] ?? 0) > 0
+        }
+    }
+
+    private func releaseWindow(_ id: CGWindowID) {
+        if clientWindow.values.contains(id) || gestureWindow.values.contains(id) {
+            glows[id]?.setHeld(isHeld(id))
+        } else {
+            finished(id)
+        }
     }
 
     private func finished(_ id: CGWindowID) {
-        glows[id]?.teardown()
-        glows[id] = nil
+        glows.removeValue(forKey: id)?.teardown()
         clientWindow = clientWindow.filter { $0.value != id }
+        gestureWindow = gestureWindow.filter { $0.value != id }
+    }
+
+    func gesturePanel(client: String) -> NSWindow? {
+        gestureWindow[client].flatMap { glows[$0]?.visiblePanel }
     }
 
     var visibleWindowNumbersForTesting: [Int] { glows.values.compactMap(\.panelWindowNumber) }
@@ -133,16 +174,19 @@ struct AgentGlowVisibility {
 @MainActor
 final class AgentWindowGlowStage {
     nonisolated static let margin: CGFloat = 28
-    nonisolated static let rimOffset: CGFloat = 2.5
+    nonisolated static let rimOffset: CGFloat = 1.45
     static let linger: TimeInterval = 1.0
     static let fadeIn: CFTimeInterval = 0.16
     static let fadeOut: CFTimeInterval = 0.45
     /// A held glow with no new action for this long is let go (a stuck tool call must not glow forever).
     static let maxHoldWithoutAction: TimeInterval = 45
 
-    var owners: Set<String> = []
     private var target: AgentGlowTarget
     private let readWindowInfo: @MainActor (CGWindowID) -> [String: Any]?
+    private let systemReader: Bool
+    private var readingVisibility = false
+    private var visibilityGeneration: UInt64 = 0
+    private static let visibilityQueue = DispatchQueue(label: "godspeed.window-presence", qos: .userInitiated)
     private let onFinished: (CGWindowID) -> Void
     private var panel: AgentGlowPanel?
     private var view: AgentGlowView?
@@ -160,18 +204,24 @@ final class AgentWindowGlowStage {
     private var spaceObserver: NSObjectProtocol?
     private let frameOwner: String
     private var lastPulseTime: CFTimeInterval = 0
+    private var fadeGeneration: UInt64 = 0
+    private var appearance: CursorAppearance { .current(reducedMotion: target.reducedMotion) }
+    private var appearanceObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
 
     init(target: AgentGlowTarget,
-         readWindowInfo: @escaping @MainActor (CGWindowID) -> [String: Any]? = AgentWindowGlowStage.windowInfo,
+         readWindowInfo: (@MainActor (CGWindowID) -> [String: Any]?)? = nil,
          onFinished: @escaping (CGWindowID) -> Void) {
         self.target = target
-        self.readWindowInfo = readWindowInfo
+        systemReader = readWindowInfo == nil
+        self.readWindowInfo = readWindowInfo ?? AgentWindowGlowStage.windowInfo
         self.onFinished = onFinished
         self.frame = target.bounds
         self.frameOwner = "glow-\(target.windowID)"
     }
 
-    var panelWindowNumber: Int? { panel?.isVisible == true ? panel?.windowNumber : nil }
+    var visiblePanel: NSWindow? { panel?.isVisible == true ? panel : nil }
+    var panelWindowNumber: Int? { visiblePanel?.windowNumber }
 
     func light(target: AgentGlowTarget, held: Bool) {
         let needsPresentation = !lit || fadingOut || self.target.layer != target.layer
@@ -185,13 +235,14 @@ final class AgentWindowGlowStage {
                 onDestroyed: { [weak self] in
                     DispatchQueue.main.async {
                         guard let self, !self.retired, self.windowWatch?.source == source else { return }
-                        self.finish()
+                        self.targetGone()
                     }
                 },
                 onFrameChanged: { [weak self] liveFrame in
                     DispatchQueue.main.async {
                         guard let self, !self.retired, self.windowWatch?.source == source else { return }
                         self.updateFrame(liveFrame)
+                        SoftwareCursorOverlay.windowMoved(watchedID)
                     }
                 },
                 onMiniaturized: { [weak self] in
@@ -208,7 +259,9 @@ final class AgentWindowGlowStage {
                 }
             )
         }
+        let changesMotion = self.target.reducedMotion != target.reducedMotion
         self.target = target
+        if changesMotion { view?.applyMotion(appearance.reducedMotion) }
         self.held = held
         lastAction = Date()
         CursorWindowFrameTracker.register(windowID: target.windowID, element: target.element?.element, owner: frameOwner)
@@ -221,18 +274,20 @@ final class AgentWindowGlowStage {
         // rim. Actions only need a fresh probe when presenting it again.
         guard needsPresentation else {
             let now = CACurrentMediaTime()
-            if now - lastPulseTime >= 0.35 {
+            if now - lastPulseTime >= 0.7 && !appearance.reducedMotion {
                 lastPulseTime = now
                 view?.pulse()
             }
             return
         }
+        visibilityGeneration &+= 1
         guard let info = readWindowInfo(target.windowID),
               let onScreen = info[kCGWindowIsOnscreen as String] as? Bool else {
             // Periodic visibility checks will confirm departure. Keep the existing rim
             // during a single unanswered read so a rapid batch cannot flash it.
             return
         }
+        guard stillOwnsWindow(WindowStatus(info)) else { targetGone(); return }
         visibility.reset()
         guard onScreen else {
             if lit { hideNow() }
@@ -242,19 +297,34 @@ final class AgentWindowGlowStage {
     }
 
     func setHeld(_ value: Bool) {
+        guard !retired else { return }
         held = value
-        if value { lingerTimer?.invalidate(); lingerTimer = nil }
-        else if lingerTimer == nil { scheduleLinger() }
+        if value {
+            lastAction = Date()
+            lingerTimer?.invalidate()
+            lingerTimer = nil
+            if fadingOut {
+                fadeGeneration &+= 1
+                fadingOut = false
+                view?.fade(to: 1, duration: appearance.reducedMotion ? 0 : Self.fadeIn, completion: nil)
+            }
+        } else if lingerTimer == nil, !fadingOut { scheduleLinger() }
     }
 
     func teardown() {
+        guard !retired else { return }
         retired = true
+        fadeGeneration &+= 1
         windowWatch?.cancel()
         windowWatch = nil
         lingerTimer?.invalidate(); lingerTimer = nil
         stopWatch()
         if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
         spaceObserver = nil
+        if let appearanceObserver { NSWorkspace.shared.notificationCenter.removeObserver(appearanceObserver) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        appearanceObserver = nil
+        screenObserver = nil
         CursorWindowFrameTracker.forget(windowID: target.windowID, owner: frameOwner)
         AgentWindowCornerRadius.forget(windowID: target.windowID)
         panel?.orderOut(nil)
@@ -268,11 +338,16 @@ final class AgentWindowGlowStage {
     private func present(layer: Int) {
         let panel = self.panel ?? makePanel()
         panel.level = NSWindow.Level(rawValue: layer)
-        place(panel)
+        guard place(panel) else {
+            if lit { hideNow() }
+            return
+        }
         panel.order(.above, relativeTo: Int(target.windowID))
         lit = true
+        lastPulseTime = CACurrentMediaTime()
         fadingOut = false
-        view?.fade(to: 1, duration: Self.fadeIn, completion: nil)
+        fadeGeneration &+= 1
+        view?.fade(to: 1, duration: appearance.reducedMotion ? 0 : Self.fadeIn, completion: nil)
         startWatch()
     }
 
@@ -299,20 +374,34 @@ final class AgentWindowGlowStage {
                 MainActor.assumeIsolated { self?.checkVisibility(reorder: true) }
             }
         }
+        appearanceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.refreshAppearance() } }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.refreshAppearance() } }
         return panel
     }
 
+    private func refreshAppearance() {
+        guard !retired, let panel else { return }
+        AgentWindowCornerRadius.forget(windowID: target.windowID)
+        if !place(panel), lit { hideNow() }
+    }
+
     /// Sizes the panel to the window frame plus the glow margin, on whichever display the window is.
-    private func place(_ panel: AgentGlowPanel) {
-        guard let primary = NSScreen.screens.first else { return }
-        let appKit = CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
+    private func place(_ panel: AgentGlowPanel) -> Bool {
+        guard let appKit = CursorWindowActivityGeometry.appKitFrame(
+            for: frame, mappings: currentVisualCursorScreenMappings()
+        ) else { return false }
         let outer = appKit.insetBy(dx: -Self.margin, dy: -Self.margin)
         if panel.frame != outer { panel.setFrame(outer, display: false) }
-        let radius = AgentWindowCornerRadius.radius(for: target.windowID)
-        // Full-screen or edge-to-edge windows: keep the rim inside the screen.
-        let fillsScreen = NSScreen.screens.contains { $0.frame.insetBy(dx: -1, dy: -1).contains(appKit) && $0.frame.width - appKit.width < 2 && $0.frame.height - appKit.height < 2 }
-        view?.configure(windowSize: frame.size, radius: fillsScreen ? 0 : radius, scale: panel.backingScaleFactor,
-                        inset: fillsScreen)
+        let screens = NSScreen.screens
+        let edges = CursorWindowActivityGeometry.exposedEdges(of: appKit, on: screens.map(\.frame))
+        let radius = edges.fullScreen ? 0 : AgentWindowCornerRadius.radius(for: target.windowID)
+        view?.configure(windowSize: frame.size, radius: radius, scale: panel.backingScaleFactor,
+                        edges: edges, appearance: appearance)
+        return true
     }
 
     private func scheduleLinger() {
@@ -328,10 +417,13 @@ final class AgentWindowGlowStage {
         lingerTimer = nil
         guard !held else { return }
         guard lit, let view else { finish(); return }
+        if appearance.reducedMotion { finish(); return }
         fadingOut = true
+        fadeGeneration &+= 1
+        let generation = fadeGeneration
         view.fade(to: 0, duration: Self.fadeOut) { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.fadingOut else { return }
+                guard let self, !self.retired, self.fadeGeneration == generation, self.fadingOut else { return }
                 self.finish()
             }
         }
@@ -339,13 +431,24 @@ final class AgentWindowGlowStage {
 
     /// Hidden at once (no fade): the window left this Space, was minimised or hidden.
     private func hideNow() {
+        if fadingOut && !held && lingerTimer == nil { targetGone(); return }
+        visibilityGeneration &+= 1
+        fadeGeneration &+= 1
         lit = false
         fadingOut = false
         panel?.orderOut(nil)
         view?.fade(to: 0, duration: 0, completion: nil)
+        SoftwareCursorOverlay.windowDeparted(target.windowID, owner: target.ownerPID)
+    }
+
+    private func targetGone() {
+        held = false
+        finish()
+        SoftwareCursorOverlay.windowDeparted(target.windowID, owner: target.ownerPID)
     }
 
     private func finish() {
+        guard !retired else { return }
         lit = false
         fadingOut = false
         onFinished(target.windowID)
@@ -370,61 +473,108 @@ final class AgentWindowGlowStage {
     private func follow() {
         tick += 1
         if held, Date().timeIntervalSince(lastAction) > Self.maxHoldWithoutAction { held = false; scheduleLinger() }
-        // Confirm a missing window on the next frame. Stack inspection is more
-        // expensive and can keep its slower cadence while the target is present.
-        if visibility.missing || tick.isMultiple(of: 2) {
+        // A notification can be missing when an app closes a window but retains its
+        // accessibility element. One outstanding read per window, off the animation thread.
+        if systemReader {
+            requestVisibility(inspectStack: tick.isMultiple(of: 6))
+        } else {
             checkVisibility(reorder: false, inspectStack: tick.isMultiple(of: 6))
         }
-        guard lit, let live = CursorWindowFrameTracker.liveFrame(for: target.windowID) else { return }
+        guard !retired, let live = CursorWindowFrameTracker.liveFrame(for: target.windowID) else { return }
         updateFrame(live)
     }
 
     private func updateFrame(_ live: CGRect) {
         guard CursorRestingAnchor.isUsable(live), frame != live else { return }
         frame = live
-        if lit, let panel { place(panel) }
+        if lit, let panel, !place(panel) { hideNow() }
     }
 
-    private func checkVisibility(reorder: Bool, inspectStack: Bool = true) {
-        let info = readWindowInfo(target.windowID)
-        switch visibility.poll(info?[kCGWindowIsOnscreen as String] as? Bool) {
+    private struct WindowStatus: Sendable {
+        let onScreen: Bool?
+        let owner: pid_t?
+        let layer: Int?
+        nonisolated init(_ info: [String: Any]?) {
+            onScreen = info?[kCGWindowIsOnscreen as String] as? Bool
+            owner = (info?[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+            layer = (info?[kCGWindowLayer as String] as? NSNumber)?.intValue
+        }
+    }
+
+    private func requestVisibility(inspectStack: Bool) {
+        guard !retired, !readingVisibility else { return }
+        readingVisibility = true
+        let id = target.windowID
+        let generation = visibilityGeneration
+        let panelID = inspectStack && lit ? panel?.windowNumber : nil
+        Self.visibilityQueue.async { [weak self] in
+            let sample = WindowStatus(Self.windowInfo(id))
+            let reorder = sample.onScreen == true && panelID.map { !Self.isStablyAbove($0, id) } == true
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.readingVisibility = false
+                guard !self.retired, generation == self.visibilityGeneration else { return }
+                self.applyVisibility(sample, reorder: reorder)
+            }
+        }
+    }
+
+    private func stillOwnsWindow(_ sample: WindowStatus) -> Bool {
+        guard let expected = target.ownerPID, let actual = sample.owner else { return true }
+        return actual == expected
+    }
+
+    private func checkVisibility(reorder: Bool, inspectStack: Bool = false) {
+        guard !retired else { return }
+        visibilityGeneration &+= 1
+        let sample = WindowStatus(readWindowInfo(target.windowID))
+        let needsOrder = reorder || (inspectStack && panelWindowNumber.map { !Self.isStablyAbove($0, target.windowID) } == true)
+        applyVisibility(sample, reorder: needsOrder)
+    }
+
+    private func applyVisibility(_ sample: WindowStatus, reorder: Bool) {
+        guard stillOwnsWindow(sample) else { targetGone(); return }
+        switch visibility.poll(sample.onScreen) {
         case .indeterminate: return
         case .gone:
-            held = false
-            finish()
+            targetGone()
             return
         case .hidden:
-            if !held && lingerTimer == nil { finish(); return }
+            if !held && lingerTimer == nil { targetGone(); return }
             if lit { hideNow() }
             return
         case .visible: break
         }
         guard !fadingOut else { return }
         if !lit {
+            if let live = CursorWindowFrameTracker.liveFrame(for: target.windowID) { updateFrame(live) }
             // Back on this Space (or restored) while the agent is still working here.
-            if held || lingerTimer != nil { present(layer: (info?[kCGWindowLayer as String] as? NSNumber)?.intValue ?? target.layer) }
+            if held || lingerTimer != nil { present(layer: sample.layer ?? target.layer) }
             return
         }
         guard let panel else { return }
-        if reorder || (inspectStack && !Self.isStablyAbove(panel.windowNumber, target.windowID)) {
+        if let layer = sample.layer, panel.level.rawValue != layer {
+            panel.level = NSWindow.Level(rawValue: layer)
+            panel.order(.above, relativeTo: Int(target.windowID))
+        } else if reorder {
             panel.order(.above, relativeTo: Int(target.windowID))
         }
     }
 
-    private static func windowInfo(_ id: CGWindowID) -> [String: Any]? {
+    nonisolated private static func windowInfo(_ id: CGWindowID) -> [String: Any]? {
         (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?
             .first { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }
     }
 
-    private static func isStablyAbove(_ panelNumber: Int, _ id: CGWindowID) -> Bool {
+    nonisolated static func isStablyAbove(_ panelNumber: Int, _ id: CGWindowID) -> Bool {
         guard let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] else { return true }
         return isStableStack(panelNumber: panelNumber, above: above, overlayPID: ProcessInfo.processInfo.processIdentifier)
     }
 
-    /// The cursor and activity panels share this process. Leave their ordering
+    /// The cursor and rim share this process. Leave their ordering
     /// alone when they sit between the rim and its target. A different app's
     /// window must still cover the rim if it covers the target.
-    static func isStableStack(panelNumber: Int, above: [[String: Any]], overlayPID: pid_t) -> Bool {
+    nonisolated static func isStableStack(panelNumber: Int, above: [[String: Any]], overlayPID: pid_t) -> Bool {
         for window in above.reversed() {
             if (window[kCGWindowNumber as String] as? NSNumber)?.intValue == panelNumber { return true }
             guard (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == overlayPID else { return false }
@@ -511,7 +661,8 @@ private final class AgentGlowPanel: NSPanel {
 final class AgentGlowView: NSView {
     private let container = CALayer()
     private let rim = CALayer()
-    private var imageKey: (radius: CGFloat, scale: CGFloat)?
+    private var imageKey: (radius: CGFloat, scale: CGFloat, solid: Bool)?
+    private var reducedMotion = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -527,25 +678,32 @@ final class AgentGlowView: NSView {
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { false }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func configure(windowSize: CGSize, radius: CGFloat, scale: CGFloat, inset: Bool) {
+    func applyMotion(_ reduced: Bool) {
+        reducedMotion = reduced
+        if reduced { rim.removeAnimation(forKey: "actionPulse") }
+    }
+
+    func configure(windowSize: CGSize, radius: CGFloat, scale: CGFloat,
+                   edges: CursorWindowActivityGeometry.Edges = .init(), appearance: CursorAppearance = .init()) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        applyMotion(appearance.reducedMotion)
         let m = AgentWindowGlowStage.margin
         let bounds = CGRect(x: 0, y: 0, width: windowSize.width + 2 * m, height: windowSize.height + 2 * m)
-        // An edge-to-edge window gets its rim drawn just inside the screen edge.
-        let shift: CGFloat = inset ? AgentWindowGlowStage.rimOffset + 3 : 0
         container.frame = bounds
-        rim.frame = bounds.insetBy(dx: shift, dy: shift)
-        if imageKey?.radius != radius || imageKey?.scale != scale {
-            imageKey = (radius, scale)
-            let image = AgentGlowArt.image(radius: radius, scale: scale)
-            rim.contents = image.image
-            rim.contentsScale = scale
-            rim.contentsCenter = image.center
-        }
-        CATransaction.commit()
+        rim.frame = edges.inset(bounds, by: AgentWindowGlowStage.rimOffset + 1)
+        let fitted = min(radius, max(0, (min(windowSize.width, windowSize.height) - 2) / 2))
+        guard imageKey?.radius != fitted || imageKey?.scale != scale || imageKey?.solid != appearance.solid else { return }
+        imageKey = (fitted, scale, appearance.solid)
+        let piece = AgentGlowArt.image(radius: fitted, scale: scale, solid: appearance.solid)
+        rim.contents = piece.image
+        rim.contentsScale = scale
+        rim.contentsCenter = piece.center
     }
 
     func fade(to value: Float, duration: CFTimeInterval, completion: (() -> Void)?) {
@@ -570,9 +728,9 @@ final class AgentGlowView: NSView {
     /// Subtle luminous breath on the rim when a new action lands on an already-lit window.
     /// Does not modify `container` or add sublayers, keeping resize behavior completely static.
     func pulse() {
-        guard container.opacity > 0.5 else { return }
+        guard !reducedMotion, container.opacity > 0.5 else { return }
         let anim = CAKeyframeAnimation(keyPath: "opacity")
-        anim.values = [1.0, 0.78, 1.0]
+        anim.values = [1.0, 0.90, 1.0]
         anim.keyTimes = [0, 0.35, 1.0]
         anim.duration = 0.28
         anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -583,99 +741,100 @@ final class AgentGlowView: NSView {
     var glowLayerForTesting: CALayer { container }
 }
 
-/// Nine-part artwork for the static rim and its bloom.
+/// The rounded rim has a transparent center. Image geometry is device-pixel aligned:
+/// only the straight middle strip stretches, never its corners or the optical profile.
 enum AgentGlowArt {
     struct Piece { let image: CGImage; let center: CGRect }
-
-    private struct CacheKey: Hashable {
-        let radiusHalfPt: Int
-        let scaleHalf: Int
+    private struct Key: Hashable {
+        let radiusPixels: Int
+        let scale: CGFloat
+        let solid: Bool
     }
 
-    private static let cacheLock = NSLock()
-    nonisolated(unsafe) private static var cache: [CacheKey: Piece] = [:]
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: [Key: Piece] = [:]
 
-    static func image(radius: CGFloat, scale: CGFloat) -> Piece {
-        let clampedRadius = max(radius, 0)
-        let clampedScale = max(scale, 1)
-        let key = CacheKey(
-            radiusHalfPt: Int((clampedRadius * 2).rounded()),
-            scaleHalf: Int((clampedScale * 2).rounded())
-        )
-        cacheLock.lock()
-        if let cached = cache[key] {
-            cacheLock.unlock()
-            return cached
+    static func image(radius: CGFloat, scale: CGFloat, solid: Bool = false) -> Piece {
+        let density = scale.isFinite ? min(4, max(1, scale)) : 1
+        let r = radius.isFinite ? min(64, max(0, radius)) : 0
+        let key = Key(radiusPixels: Int((r * density).rounded()), scale: density, solid: solid)
+        if let piece = lock.withLock({ cache[key] }) { return piece }
+        let piece = draw(key)
+        lock.withLock {
+            if cache.count >= 24 { cache.removeAll(keepingCapacity: true) }
+            cache[key] = piece
         }
-        cacheLock.unlock()
-
-        let piece = draw(radius: clampedRadius, scale: clampedScale)
-        cacheLock.lock()
-        if cache.count >= 24 { cache.removeAll() }
-        cache[key] = piece
-        cacheLock.unlock()
         return piece
     }
 
-    /// Premultiplied (white, black) alpha at `d` points outside the window edge.
-    /// Tuned for Codex-like luminous clarity on both light and dark desktops:
-    /// crisp inner glass highlight, smooth exponential outer bloom, subtle dark contour.
-    static func rimProfile(_ d: CGFloat) -> (white: CGFloat, black: CGFloat) {
-        let d0 = AgentWindowGlowStage.rimOffset
-        let line = exp(-pow((d - d0) / 0.8, 2)) * 0.72
-        let bloomOut = d >= d0 ? exp(-(d - d0) / 7.2) * 0.24 : 0
-        let bloomIn = d < d0 ? 0.22 * (d / d0) : 0
-        let tail = max(0, 1 - pow(d / (AgentWindowGlowStage.margin - 1), 2))
-        // A faint dark contour keeps the rim readable on white windows and light wallpaper.
-        let contour = exp(-pow((d - d0 - 2.0) / 1.15, 2)) * 0.22
-        return (min(1, (line + bloomOut + bloomIn) * tail), contour * tail)
+    /// The edge is a cross section through clear glass. A white crest separates two
+    /// spectral shoulders. The darker outside edge keeps it visible on white desktops.
+    /// All mixing below is source-over on premultiplied components, including the fringe.
+    private static func sample(distance d: CGFloat, normal n: CGFloat, solid: Bool) -> SIMD4<Double> {
+        if solid {
+            if d <= 1.1 { return SIMD4(0.055, 0.055, 0.06, 1) }
+            if d <= 2.4 { return SIMD4(repeating: 1) }
+            if d <= 3.4 { return SIMD4(0.055, 0.055, 0.06, 1) }
+            return .zero
+        }
+        func band(_ offset: Double, _ width: Double) -> Double {
+            let v = (d - offset) / width
+            return exp(-v * v)
+        }
+        let crest = AgentWindowGlowStage.rimOffset
+        let light = 0.5 + 0.5 * n
+        var rgba = SIMD4<Double>.zero
+        func coat(_ r: Double, _ g: Double, _ b: Double, _ alpha: Double) {
+            rgba = rgba * (1 - alpha) + SIMD4(r, g, b, 1) * alpha
+        }
+        // Neutral falloff. Chromatic energy is confined to the bevel, never a colored halo.
+        coat(0.97, 0.98, 1, (0.105 + 0.051 * light) * band(1.7, 7.4))
+        coat(0.055, 0.06, 0.07, 0.32 * band(crest + 1.62, 1.03) + 0.23 * band(0, 0.35))
+        coat(0.77, 0.74, 1, 0.38 * band(crest + 0.98, 0.79))
+        coat(0.55, 0.93, 1, (0.40 + 0.28 * light) * band(crest + 0.59, 0.56))
+        coat(1, 0.72, 0.48, (0.63 - 0.16 * light) * band(crest - 0.64, 0.55))
+        coat(1, 1, 1, (0.81 + 0.17 * light) * band(crest, 0.60))
+        return rgba
     }
 
-    private static func draw(radius: CGFloat, scale: CGFloat) -> Piece {
-        let m = AgentWindowGlowStage.margin
-        let r = max(radius, 0)
-        let side = 2 * (m + r) + 2
-        let px = Int(ceil(side * scale))
-        var pixels = [UInt8](repeating: 0, count: px * px * 4)
-        let half = side / 2
-        let core = half - m - r          // half-size of the window's straight part (1 pt)
-        for y in 0..<px {
-            for x in 0..<px {
-                let p = CGPoint(x: (CGFloat(x) + 0.5) / scale - half, y: (CGFloat(y) + 0.5) / scale - half)
-                let qx = abs(p.x) - core, qy = abs(p.y) - core
-                // Signed distance to the window's rounded rectangle, positive outside.
-                let outside = hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r
-                guard outside > -0.5 / scale else { continue }
-                let coverage = min(1, max(0, outside * scale + 0.5))
-                let d = max(outside, 0)
-                let (white, black) = rimProfile(d)
-                let alpha = min(1, white + black * (1 - white)) * coverage
-
-                // Optical prismatic dispersion along the glass rim: subtle cool/warm spectral
-                // split keyed to distance from the rim core and diagonal light direction.
-                let d0 = AgentWindowGlowStage.rimOffset
-                let diag = (p.x - p.y) / max(hypot(p.x, p.y), 1)
-                let coolBand = exp(-pow((d - (d0 + 0.85)) / 1.35, 2)) * (0.20 + 0.10 * max(0, -diag))
-                let warmBand = exp(-pow((d - (d0 - 0.55)) / 1.15, 2)) * (0.16 + 0.08 * max(0, diag))
-
-                let rVal = min(1, white + warmBand * 0.55 - coolBand * 0.28) * coverage
-                let gVal = min(1, white + coolBand * 0.12 + warmBand * 0.14) * coverage
-                let bVal = min(1, white + coolBand * 0.65 - warmBand * 0.25) * coverage
-
-                let i = (y * px + x) * 4
-                pixels[i] = UInt8(min(255, max(0, rVal * 255)))
-                pixels[i + 1] = UInt8(min(255, max(0, gVal * 255)))
-                pixels[i + 2] = UInt8(min(255, max(0, bVal * 255)))
-                pixels[i + 3] = UInt8(min(255, max(0, alpha * 255)))
+    private static func draw(_ key: Key) -> Piece {
+        let scale = key.scale
+        let margin = Int((AgentWindowGlowStage.margin * scale).rounded())
+        let cap = margin + key.radiusPixels
+        let core = max(1, Int(scale.rounded()))
+        let side = 2 * (cap + core)
+        let half = CGFloat(side) / 2
+        let radius = CGFloat(key.radiusPixels)
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        for y in 0..<side {
+            for x in 0..<side {
+                // In the straight strips fix the normal to the surface normal. Using a
+                // direction from the image center creates seams after nine-part scaling.
+                let dx = CGFloat(x) + 0.5 - half, dy = CGFloat(y) + 0.5 - half
+                let nx = max(0, abs(dx) - CGFloat(core)), ny = max(0, abs(dy) - CGFloat(core))
+                let length = hypot(nx, ny)
+                let distance = length - radius
+                guard distance > -0.5, length > 0 else { continue }
+                let normal = -((dx < 0 ? -nx : nx) * 0.55 + (dy < 0 ? -ny : ny) * 0.835) / length
+                // Pixel coverage keeps a bright sub-point crest even on a 1x display.
+                let a = sample(distance: max(0, distance - 0.25) / scale, normal: normal, solid: key.solid)
+                let b = sample(distance: (distance + 0.25) / scale, normal: normal, solid: key.solid)
+                let rgba = (a + b) * (127.5 * min(1, distance + 0.5))
+                let i = (y * side + x) * 4
+                let alpha = UInt8(clamping: Int(rgba.w.rounded()))
+                pixels[i] = min(alpha, UInt8(clamping: Int(rgba.x.rounded())))
+                pixels[i + 1] = min(alpha, UInt8(clamping: Int(rgba.y.rounded())))
+                pixels[i + 2] = min(alpha, UInt8(clamping: Int(rgba.z.rounded())))
+                pixels[i + 3] = alpha
             }
         }
         let provider = CGDataProvider(data: Data(pixels) as CFData)!
-        let image = CGImage(width: px, height: px, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: px * 4,
+        let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
                             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
-        let c = (m + r) / side
-        return Piece(image: image, center: CGRect(x: c, y: c, width: 2 / side, height: 2 / side))
+        let cut = CGFloat(cap) / CGFloat(side)
+        return Piece(image: image, center: CGRect(x: cut, y: cut, width: 1 - cut * 2, height: 1 - cut * 2))
     }
 }
 
@@ -691,7 +850,7 @@ enum AgentWindowCornerRadius {
         let connection: MainConnection, query: Query, copy: CopyWindows, advance: Advance, radii: Radii
     }
 
-    nonisolated(unsafe) private static let functions: Functions? = {
+    private static let functions: Functions? = {
         guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
               let a = dlsym(handle, "SLSMainConnectionID"), let b = dlsym(handle, "SLSWindowQueryWindows"),
               let c = dlsym(handle, "SLSWindowQueryResultCopyWindows"), let d = dlsym(handle, "SLSWindowIteratorAdvance"),

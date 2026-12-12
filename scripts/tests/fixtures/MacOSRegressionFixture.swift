@@ -1,6 +1,11 @@
 import AppKit
 import Foundation
 
+private final class PassiveRegressionWindow: NSWindow {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 @MainActor
 final class RegressionFixture: NSObject, NSApplicationDelegate {
     let stateURL: URL
@@ -9,6 +14,9 @@ final class RegressionFixture: NSObject, NSApplicationDelegate {
     var windows: [NSWindow] = []
     var ready = false
     var moved = false
+    private var switches = 0
+    private let pointer = NSEvent.mouseLocation
+    private var touchedDesktop = false
 
     init(root: URL, generation: Int) {
         stateURL = root.appendingPathComponent("state.json")
@@ -20,10 +28,17 @@ final class RegressionFixture: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(switched(_:)),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
         let window = makeWindow(generation == 1 ? "Original" : "Relaunched")
         window.orderBack(nil)
         ready = generation == 2
         publishWhenWindowIsRegistered()
+    }
+
+    @objc private func switched(_ note: Notification) {
+        switches += 1
+        if !windows.isEmpty { publish() }
     }
 
     private func publishWhenWindowIsRegistered() {
@@ -45,9 +60,18 @@ final class RegressionFixture: NSObject, NSApplicationDelegate {
     }
 
     private func makeWindow(_ name: String) -> NSWindow {
-        let window = NSWindow(contentRect: CGRect(x: 45, y: 80, width: 520, height: 220),
-                              styleMask: [.titled, .closable, .resizable],
-                              backing: .buffered, defer: false)
+        let frame = CGRect(x: 45, y: 80, width: 520, height: 220)
+        let style: NSWindow.StyleMask = [.titled, .closable, .resizable]
+        let window: NSWindow
+        if ProcessInfo.processInfo.environment["GODSPEED_TEST_PASSIVE"] == "1" {
+            window = PassiveRegressionWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
+            window.ignoresMouseEvents = true
+            window.alphaValue = 0.001
+            window.hasShadow = false
+            window.animationBehavior = .none
+        } else {
+            window = NSWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
+        }
         window.title = name
         window.tabbingMode = .preferred
         windows.append(window)
@@ -113,7 +137,10 @@ final class RegressionFixture: NSObject, NSApplicationDelegate {
     }
 
     private func publish() {
+        touchedDesktop = touchedDesktop || NSApp.isActive || windows.contains(where: { $0.isKeyWindow })
+            || pointer != NSEvent.mouseLocation || switches > 0
         let state: [String: Any] = [
+            "desktopChanged": touchedDesktop,
             "generation": generation, "ready": ready, "events": events,
             "windows": windows.map { $0.title },
             "tabCount": windows.first?.tabGroup?.windows.count ?? 0,

@@ -17,6 +17,21 @@ final class MCPRequestStreamTests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
     }
 
+    func testByteLimitCountsUTF8AndReturnsCapacityAfterDispatch() throws {
+        let stream = MCPRequestStream(byteLimit: 4)
+        let before = ProcessInfo.processInfo.systemUptime
+        XCTAssertEqual(stream.intake("éé", rpcLine: rpc(1)), .accepted)
+        let after = ProcessInfo.processInfo.systemUptime
+        XCTAssertEqual(stream.intake("x", rpcLine: rpc(2)), .busy)
+        let first = try XCTUnwrap(stream.next())
+        XCTAssertTrue((before...after).contains(first.enqueuedAt))
+        XCTAssertEqual(stream.intake("1234", rpcLine: rpc(3)), .accepted)
+        let cancel = #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#
+        XCTAssertEqual(stream.intake(cancel, rpcLine: cancel), .accepted)
+        XCTAssertTrue(first.cancellation.isCancelled)
+        XCTAssertEqual(stream.next()?.line, "1234")
+    }
+
     func testSeventeenthQueuedRequestGetsABusyReplyWithItsOwnID() throws {
         let stream = MCPRequestStream()
         for id in 1...16 {
@@ -27,6 +42,8 @@ final class MCPRequestStreamTests: XCTestCase {
         XCTAssertEqual(reply["id"] as? Int, 17)
         XCTAssertEqual((reply["error"] as? [String: Any])?["code"] as? Int, MCPRequestStream.busyCode)
         XCTAssertEqual((reply["error"] as? [String: Any])?["message"] as? String, "Busy. Retry later.")
+        let evidence = (reply["error"] as? [String: Any])?["data"] as? [String: String]
+        XCTAssertEqual(evidence?["delivery_state"], "not_sent")
     }
 
     func testBusyRefusalNeverCancelsTheActiveRequest() throws {

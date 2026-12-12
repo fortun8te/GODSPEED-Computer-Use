@@ -316,6 +316,140 @@ final class SmartStepsTests: XCTestCase {
         XCTAssertEqual(steps[2].arguments["app"] as? String, "Mail")
     }
 
+    func testExplicitWebFlagsCannotFallThroughToNativeWrites() throws {
+        for flag in ["web", "browser"] {
+            for tool in ["tap", "write", "click", "form"] {
+                let step: [String: Any] = ["tool": tool, flag: "true", "fields": ["Title": "Draft"]]
+                if ToolDefinitions.all.contains(where: { $0.name == "browser" }) {
+                    let parsed = try BatchTool.parseSteps([step], defaultApp: "Fixture")
+                    XCTAssertEqual(parsed.first?.tool, "browser")
+                } else {
+                    XCTAssertThrowsError(try BatchTool.parseSteps([step], defaultApp: "Fixture"))
+                }
+            }
+            let unsupported: [String: Any] = ["tool": "press_menu", flag: true, "path": "File > Save"]
+            XCTAssertThrowsError(try BatchTool.parseSteps([unsupported], defaultApp: "Fixture"))
+        }
+        let conflict: [String: Any] = ["tool": "click", "web": true, "browser": false]
+        XCTAssertThrowsError(try BatchTool.parseSteps([conflict], defaultApp: "Fixture"))
+    }
+
+    func testNestedBrowserActionCannotBecomeALabelClick() throws {
+        for envelope in ["args", "arguments"] {
+            let navigation = ["action": "go", "url": "https://example.test"]
+            let step: [String: Any] = ["label": "Apply", envelope: navigation]
+            if ToolDefinitions.all.contains(where: { $0.name == "browser" }) {
+                let parsed = try BatchTool.parseSteps([step], defaultApp: nil)
+                XCTAssertEqual(parsed.first?.tool, "browser")
+                XCTAssertEqual(parsed.first?.arguments["action"] as? String, "go")
+            } else {
+                XCTAssertThrowsError(try BatchTool.parseSteps([step], defaultApp: nil))
+            }
+            let conflict: [String: Any] = ["click": "Save", envelope: navigation]
+            XCTAssertThrowsError(try BatchTool.parseSteps([conflict], defaultApp: nil))
+        }
+    }
+
+    func testNestedBrowserArgumentsNeverFallBackToNativeClicks() throws {
+        let available = ToolDefinitions.all.contains { $0.name == "browser" }
+        for envelope in ["args", "arguments"] {
+            for payload: [String: Any] in [["index": 2], ["url": "https://example.test"], ["urls": ["https://example.test"]]] {
+                let step: [String: Any] = ["action": "click", envelope: payload]
+                if available {
+                    let parsed = try BatchTool.parseSteps([step], defaultApp: nil)
+                    XCTAssertEqual(parsed.first?.tool, "browser")
+                    XCTAssertEqual(parsed.first?.arguments["action"] as? String, "click")
+                } else {
+                    XCTAssertThrowsError(try BatchTool.parseSteps([step], defaultApp: nil))
+                }
+            }
+        }
+    }
+
+    func testBatchAppAliasesResolveBeforeBrowserRoutingAndDefaults() throws {
+        for alias in ArgumentNormalizer.appAliases.keys {
+            let indexed: [String: Any] = ["action": "click", "index": 2, "args": [alias: "Fixture"]]
+            let native = try XCTUnwrap(BatchTool.parseSteps([indexed], defaultApp: nil).first)
+            XCTAssertEqual(native.tool, "click")
+            XCTAssertEqual(native.arguments["app"] as? String, "Fixture")
+            let named = ["click": [alias: "Fixture", "label": "Apply"]]
+            let step = try XCTUnwrap(BatchTool.parseSteps([named], defaultApp: "Fallback").first)
+            XCTAssertEqual(step.arguments["app"] as? String, "Fixture")
+            XCTAssertNil(step.arguments[alias])
+            let conflict: [String: Any] = ["tool": "click", "app": "Fixture", "args": [alias: "Other"]]
+            XCTAssertThrowsError(try BatchTool.parseSteps([conflict], defaultApp: nil))
+        }
+    }
+
+    func testBatchArgumentMergesCannotReplaceTargetsOrValues() throws {
+        for step: [String: Any] in [
+            ["click": "Save", "label": "Remove"],
+            ["tool": "click", "args": ["label": "Save"], "label": "Remove"],
+            ["click": ["label": "Save"], "arguments": ["label": "Remove"]],
+            ["click": "Save", "args": ["app": "A"], "arguments": ["app": "B"]],
+            ["click": "Save", "args": false],
+            ["set_value": ["value": true], "value": 1],
+            ["press_key": "cmd+w", "args": ["key": "cmd+s"]]
+        ] {
+            XCTAssertThrowsError(try BatchTool.parseSteps([step], defaultApp: "Fixture"))
+        }
+        let matching: [String: Any] = ["click": "Save", "args": ["label": "Save"]]
+        let step = try XCTUnwrap(BatchTool.parseSteps([matching], defaultApp: "Fixture").first)
+        XCTAssertEqual(step.arguments["label"] as? String, "Save")
+    }
+
+    func testBatchRejectsCompetingShorthandBeforeChoosingATarget() throws {
+        for step in [["click": "Apply", "tap": "Remove"], ["click": "Save", "key": "cmd+w"],
+                     [" RightClick ": "One", "double_click": "Two"], ["menu": "File", "click": "Save"]] {
+            XCTAssertThrowsError(try BatchTool.parseSteps([step], defaultApp: "Fixture"))
+        }
+        let steps = try BatchTool.parseSteps([
+            ["tool": "click", "label": "Apply", "double_click": true] as [String: Any]
+        ], defaultApp: "Fixture")
+        XCTAssertEqual(steps.first?.arguments["label"] as? String, "Apply")
+        XCTAssertEqual(steps.first?.arguments["double_click"] as? Bool, true)
+    }
+
+    func testDisabledClickModifiersCannotBecomeCommands() throws {
+        for step: [String: Any] in [
+            ["right_click": false, "label": "Apply"], ["double_click": false, "label": "Apply"],
+            ["tool": "double_click", "double": false], ["tool": "right_click", "right_click": false],
+            ["tool": "click", "double_click": false, "double": true]
+        ] {
+            XCTAssertThrowsError(try BatchTool.parseSteps([step], defaultApp: "Fixture"))
+        }
+        let plain: [String: Any] = ["tool": "click", "label": "Apply", "double_click": false, "right_click": false]
+        let step = try XCTUnwrap(BatchTool.parseSteps([plain], defaultApp: "Fixture").first)
+        XCTAssertNil(step.arguments["mouse_button"])
+        XCTAssertNil(step.arguments["click_count"])
+    }
+
+    func testBatchClickShorthandPreservesModifiersAndRejectsConflicts() throws {
+        let steps = try BatchTool.parseSteps([
+            ["double_click": "Apply"], [" RightClick ": "Options"]
+        ], defaultApp: "Fixture")
+        XCTAssertEqual(steps.map(\.tool), ["click", "click"])
+        XCTAssertEqual(steps[0].arguments["click_count"] as? Int, 2)
+        XCTAssertEqual(steps[1].arguments["mouse_button"] as? String, "right")
+        for step: [String: Any] in [
+            ["double_click": ["count": 1]], ["tool": "doubleclick", "click_count": 1],
+            ["right_click": ["button": "left"]], ["tool": "click", "times": 2, "count": 1]
+        ] {
+            XCTAssertThrowsError(try BatchTool.parseSteps([step], defaultApp: "Fixture"))
+        }
+    }
+
+    func testBatchMenuPreservesSubmenuBeforeLeafCommand() throws {
+        for leaf in ["item", "menu_item", "menuItem", "command"] {
+            let steps = try BatchTool.parseSteps([
+                ["tool": "press_menu", "menu": "File", "submenu": "Export", leaf: "PDF"]
+            ], defaultApp: "Fixture")
+            let step = try XCTUnwrap(steps.first)
+            XCTAssertEqual(step.arguments["path"] as? [String], ["File", "Export", "PDF"], leaf)
+            XCTAssertNil(step.arguments[leaf])
+        }
+    }
+
     func testMenuAndItemBecomeOnePath() {
         let args = ArgumentNormalizer.normalize(tool: "press_menu", arguments: ["app": "TextEdit", "menu": "File", "item": "Save As…"], lastApp: nil)
         XCTAssertEqual(args["path"] as? [String], ["File", "Save As…"])

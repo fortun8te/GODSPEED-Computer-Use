@@ -92,7 +92,7 @@ final class TextSelectionOperationTests: XCTestCase {
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 350, height: 150))
         textView.string = "a👍中文"
         window.contentView = textView
-        window.orderFront(nil)
+        window.orderCursorFixtureInBackground()
         defer { window.close() }
         func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
             var value: CFTypeRef?

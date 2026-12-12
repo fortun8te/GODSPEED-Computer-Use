@@ -71,9 +71,9 @@ final class CursorWindowActivityTests: XCTestCase {
 
     func testResizingKeepsTheSameStaticRimLayer() throws {
         let view = AgentGlowView(frame: .zero)
-        view.configure(windowSize: CGSize(width: 350, height: 240), radius: 12, scale: 2, inset: false)
+        view.configure(windowSize: CGSize(width: 350, height: 240), radius: 12, scale: 2)
         let rim = try XCTUnwrap(view.glowLayerForTesting.sublayers?.first)
-        view.configure(windowSize: CGSize(width: 430, height: 260), radius: 12, scale: 2, inset: false)
+        view.configure(windowSize: CGSize(width: 430, height: 260), radius: 12, scale: 2)
         XCTAssertEqual(view.glowLayerForTesting.sublayers?.count, 1)
         XCTAssertTrue(view.glowLayerForTesting.sublayers?.first === rim)
         XCTAssertTrue(rim.animationKeys()?.isEmpty ?? true)
@@ -89,7 +89,7 @@ final class CursorWindowActivityTests: XCTestCase {
 
     func testGlowPulseAnimatesOnlyWhenLit() throws {
         let view = AgentGlowView(frame: .zero)
-        view.configure(windowSize: CGSize(width: 320, height: 200), radius: 12, scale: 2, inset: false)
+        view.configure(windowSize: CGSize(width: 320, height: 200), radius: 12, scale: 2)
         let rim = try XCTUnwrap(view.glowLayerForTesting.sublayers?.first)
         view.pulse()
         XCTAssertTrue(rim.animationKeys()?.isEmpty ?? true, "Unlit glow must not pulse.")
@@ -124,43 +124,54 @@ final class CursorWindowActivityTests: XCTestCase {
         XCTAssertNil(CursorWindowActivityGeometry.appKitFrame(for: CGRect(x: 5000, y: 0, width: 100, height: 100), mappings: mappings))
     }
 
-    func testBloomLeavesDocumentTransparentAndHasASoftOuterFalloff() throws {
-        let context = try bitmap(width: 480, height: 260)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        CursorWindowActivityRenderer.draw(in: context, bounds: CGRect(x: 0, y: 0, width: 480, height: 260),
-            activity: .dragging, tint: CursorColor(hex: "#A78BFA"), labelEnabled: false)
-        let data = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
-        func alpha(_ x: Int, _ y: Int) -> UInt8 { data[y * context.bytesPerRow + x * 4 + 3] }
-        XCTAssertEqual(alpha(240, 130), 0, "The overlay must not dim document contents.")
-        XCTAssertEqual(alpha(50, 130), 0)
-        XCTAssertGreaterThan(alpha(30, 130), 0, "The glow must extend beyond a hard window outline.")
-        XCTAssertGreaterThan(alpha(40, 130), alpha(30, 130))
-        XCTAssertGreaterThan(alpha(30, 130), alpha(6, 130), "Bloom must soften toward the outside.")
+    func testRimLeavesDocumentTransparentAndHasASoftOuterFalloff() throws {
+        for scale: CGFloat in [1, 2, 3] {
+            let image = AgentGlowArt.image(radius: 16, scale: scale).image
+            let data = try XCTUnwrap(image.dataProvider?.data)
+            let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+            func alpha(_ distance: CGFloat) -> UInt8 {
+                let x = Int((AgentWindowGlowStage.margin - distance) * scale)
+                return bytes[image.bytesPerRow * (image.height / 2) + x * 4 + 3]
+            }
+            XCTAssertEqual(alpha(-10), 0)
+            XCTAssertEqual(alpha(-1), 0, "The overlay must not dim document contents.")
+            XCTAssertGreaterThan(alpha(1.5), 155)
+            XCTAssertGreaterThan(alpha(1.5), alpha(6))
+            XCTAssertGreaterThan(alpha(6), alpha(18))
+            for i in stride(from: 0, to: CFDataGetLength(data), by: 4) {
+                guard max(bytes[i], bytes[i + 1], bytes[i + 2]) <= bytes[i + 3] else {
+                    return XCTFail("Unpremultiplied pixel at offset \(i)")
+                }
+            }
+        }
     }
 
-    func testActivityPanelCannotTakeInputAndDismissesOnInvalidGeometry() throws {
+    func testTwoClientsAndARealGestureShareOneClickThroughRim() throws {
         guard let screen = NSScreen.main else { throw XCTSkip("A display is required") }
         let frame = CGRect(x: screen.frame.midX - 180, y: screen.frame.midY - 100, width: 360, height: 200)
         let target = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        target.orderFrontRegardless()
-        let overlay = CursorWindowActivityOverlay()
-        defer { overlay.close(); target.orderOut(nil) }
-        let window = CursorTargetWindow(windowID: CGWindowID(target.windowNumber), layer: target.level.rawValue)
-        overlay.show(frame: frame, target: window, activity: .dragging, tint: nil, labelEnabled: true)
-        let panel = try XCTUnwrap(overlay.panelForTesting)
-        XCTAssertTrue(panel.isVisible)
+        target.orderCursorFixtureInBackground()
+        let center = AgentWindowGlowCenter()
+        defer { center.dismiss(client: "one"); center.dismiss(client: "two"); target.orderOut(nil) }
+        let window = AgentGlowTarget(windowID: CGWindowID(target.windowNumber), layer: 0, bounds: frame, element: nil)
+        center.touch(client: "one", target: window)
+        center.touch(client: "two", target: window)
+        center.beginGesture(client: "one", target: window)
+        // An order sent just before the first read can take a WindowServer commit.
+        let deadline = Date().addingTimeInterval(0.7)
+        while center.gesturePanel(client: "one") == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        let panel = try XCTUnwrap(center.gesturePanel(client: "one"))
+        XCTAssertEqual(center.visibleWindowNumbersForTesting, [panel.windowNumber])
         XCTAssertTrue(panel.ignoresMouseEvents)
         XCTAssertFalse(panel.canBecomeKey)
         XCTAssertFalse(panel.canBecomeMain)
         XCTAssertEqual(panel.level, target.level)
-        // macOS may round a half-point origin (an odd-height display puts midY on .5).
-        let expected = frame.insetBy(dx: -40, dy: -40)
-        XCTAssertEqual(panel.frame.minX, expected.minX, accuracy: 0.5)
-        XCTAssertEqual(panel.frame.minY, expected.minY, accuracy: 0.5)
-        XCTAssertEqual(panel.frame.size, expected.size)
-        overlay.show(frame: .null, target: window, activity: .working, tint: nil, labelEnabled: true)
+        XCTAssertEqual(panel.frame.width, frame.width + 2 * AgentWindowGlowStage.margin, accuracy: 1)
+        center.dismiss(client: "one")
+        XCTAssertTrue(panel.isVisible)
+        center.dismiss(client: "two")
         XCTAssertFalse(panel.isVisible)
     }
 
@@ -169,7 +180,7 @@ final class CursorWindowActivityTests: XCTestCase {
         SoftwareCursorOverlay.reset()
         let frame = CGRect(x: screen.frame.midX - 180, y: screen.frame.midY - 100, width: 360, height: 200)
         let target = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        target.orderFrontRegardless()
+        target.orderCursorFixtureInBackground()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         let stage = CursorStage(client: UUID().uuidString)
         defer { stage.shutdown(); target.orderOut(nil); SoftwareCursorOverlay.reset() }
@@ -199,55 +210,102 @@ final class CursorWindowActivityTests: XCTestCase {
             XCTAssertTrue(stage.isVisible)
             XCTAssertFalse(stage.activityPanelForTesting?.isVisible == true)
         }
-    }
-
-    /// An actual AppKit renderer preview, not a screenshot of a running user session.
-    /// GODSPEED_WINDOW_ACTIVITY_PREVIEW=/absolute/path/window-activity.png enables it in CI.
-    func testRenderActivityPreviewIfRequested() throws {
-        guard let path = ProcessInfo.processInfo.environment["GODSPEED_WINDOW_ACTIVITY_PREVIEW"], !path.isEmpty else { return }
-        let context = try bitmap(width: 1440, height: 760)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        context.setFillColor(NSColor(calibratedWhite: 0.95, alpha: 1).cgColor)
-        context.fill(CGRect(x: 0, y: 380, width: 1440, height: 380))
-        context.setFillColor(NSColor(calibratedWhite: 0.11, alpha: 1).cgColor)
-        context.fill(CGRect(x: 0, y: 0, width: 1440, height: 380))
-        for row in 0..<2 {
-            for (column, activity) in [CursorWindowActivity.dragging, .waiting, .delivered].enumerated() {
-                context.saveGState()
-                context.translateBy(x: CGFloat(column) * 480, y: CGFloat(row) * 380 + 20)
-                let bounds = CGRect(x: 0, y: 0, width: 480, height: 320)
-                let window = bounds.insetBy(dx: 40, dy: 40)
-                context.setFillColor(NSColor(calibratedWhite: row == 0 ? 0.18 : 0.995, alpha: 1).cgColor)
-                context.addPath(CGPath(roundedRect: window, cornerWidth: 12, cornerHeight: 12, transform: nil))
-                context.fillPath()
-                let foreground = NSColor(calibratedWhite: row == 0 ? 0.93 : 0.18, alpha: 1)
-                ("Shared workspace" as NSString).draw(at: CGPoint(x: 62, y: 240), withAttributes: [
-                    .font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: foreground])
-                ("A quiet indication of the action in progress." as NSString).draw(at: CGPoint(x: 62, y: 215), withAttributes: [
-                    .font: NSFont.systemFont(ofSize: 11), .foregroundColor: foreground.withAlphaComponent(0.58)])
-                for index in 0..<4 {
-                    context.setFillColor(foreground.withAlphaComponent(0.055).cgColor)
-                    let line = CGRect(x: 62, y: CGFloat(80 + index * 29), width: index == 0 ? 235 : 350, height: 20)
-                    context.addPath(CGPath(roundedRect: line, cornerWidth: 5, cornerHeight: 5, transform: nil))
-                    context.fillPath()
-                }
-                CursorWindowActivityRenderer.draw(in: context, bounds: bounds, activity: activity,
-                    tint: CursorColor(hex: "#A78BFA"), labelEnabled: true)
-                context.restoreGState()
-            }
+        RequestConfiguration.withEnvironment([
+            "OPEN_COMPUTER_USE_VISUAL_CURSOR": "1", "OPEN_COMPUTER_USE_CURSOR_FEEDBACK": "1",
+            "OPEN_COMPUTER_USE_APP_GLOW": "0"
+        ]) {
+            stage.presentDeliveredDrag(delivery(4))
+            XCTAssertTrue(stage.isVisible)
+            XCTAssertFalse(stage.activityPanelForTesting?.isVisible == true, "No alternate glow when the rim is off")
         }
-        let image = try XCTUnwrap(context.makeImage())
-        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
-        let url = URL(fileURLWithPath: path)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try png.write(to: url)
     }
 
-    private func bitmap(width: Int, height: Int) throws -> CGContext {
-        try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+    func testOnlyFlushEdgesShiftInsideTheDisplay() {
+        let main = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let left = CGRect(x: -1200, y: 110, width: 1200, height: 700)
+        let edges = CursorWindowActivityGeometry.exposedEdges(of: main, on: [main, left])
+        XCTAssertFalse(edges.left)
+        XCTAssertTrue(edges.top && edges.bottom && edges.right)
+        XCTAssertFalse(edges.fullScreen)
+        XCTAssertTrue(CursorWindowActivityGeometry.exposedEdges(of: main, on: [main]).fullScreen)
+        XCTAssertEqual(edges.inset(main, by: 2), CGRect(x: 0, y: 2, width: 1438, height: 896))
+    }
+
+    func testReducedMotionRimDoesNotPulse() throws {
+        let view = AgentGlowView(frame: .zero)
+        view.configure(windowSize: CGSize(width: 350, height: 240), radius: 12, scale: 2,
+                       appearance: .init(reducedMotion: true))
+        view.fade(to: 1, duration: 0, completion: nil)
+        view.pulse()
+        XCTAssertTrue(try XCTUnwrap(view.glowLayerForTesting.sublayers?.first).animationKeys()?.isEmpty ?? true)
+    }
+
+    func testFadeReacquisitionAndOffscreenRetirement() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Requires animated fades")
+        let fixture = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let id = CGWindowID(fixture.windowNumber)
+        let start = CGRect(x: 125, y: 120, width: 265, height: 190)
+        let target = AgentGlowTarget(windowID: id, layer: 0, bounds: start, element: nil)
+        var screenFrame = start, retirements = 0
+        CursorWindowFrameTracker.installFrameOverrideForTesting { _ in screenFrame }
+        let stage = AgentWindowGlowStage(target: target, readWindowInfo: { _ in
+            [kCGWindowIsOnscreen as String: true]
+        }, onFinished: { _ in retirements += 1 })
+        defer { stage.teardown(); CursorWindowFrameTracker.installFrameOverrideForTesting(nil) }
+        stage.light(target: target, held: false)
+        let number = try XCTUnwrap(stage.panelWindowNumber)
+        RunLoop.main.run(until: Date().addingTimeInterval(AgentWindowGlowStage.linger + 0.11))
+        stage.setHeld(true)
+        RunLoop.main.run(until: Date().addingTimeInterval(AgentWindowGlowStage.fadeOut + 0.12))
+        XCTAssertEqual(retirements, 0)
+        XCTAssertEqual(stage.panelWindowNumber, number)
+        screenFrame = start.offsetBy(dx: 500_000, dy: 100_000)
+        stage.light(target: target, held: true)
+        XCTAssertNil(stage.panelWindowNumber, "An off-screen window must not leave the old rim in place")
+        screenFrame = start
+        stage.light(target: target, held: true)
+        XCTAssertEqual(stage.panelWindowNumber, number)
+    }
+
+    func testSharedWindowDepartureReleasesOnlyTheMatchingCursor() throws {
+        try XCTSkipUnless(LockedUseSession.current().state == .unlocked,
+                          "Requires an unlocked desktop for WindowServer visibility transitions.")
+        SoftwareCursorOverlay.reset()
+        let screen = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        let box = CGRect(x: screen.midX - 200, y: screen.midY - 100, width: 400, height: 200)
+        let fixture = NSPanel(contentRect: box, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        fixture.orderCursorFixtureInBackground()
+        defer { SoftwareCursorOverlay.reset(); fixture.orderOut(nil) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+        let id = CGWindowID(fixture.windowNumber)
+        let scope = CursorTargetWindow(windowID: id, layer: fixture.level.rawValue)
+        let bound = SoftwareCursorOverlay.stage(for: UUID().uuidString)
+        let other = SoftwareCursorOverlay.stage(for: UUID().uuidString)
+        RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_SPEED": "instant"]) {
+            bound.moveCursor(to: CGPoint(x: box.midX, y: box.midY), in: scope)
+            other.moveCursor(to: CGPoint(x: box.minX, y: box.minY), in: nil)
+        }
+        XCTAssertTrue(bound.isVisible)
+        XCTAssertTrue(other.isVisible)
+        SoftwareCursorOverlay.windowDeparted(id, owner: getpid() + 1)
+        XCTAssertTrue(bound.isVisible, "A stale owner may not dismiss a new client's cursor")
+        let target = AgentGlowTarget(windowID: id, layer: 0, bounds: box, element: nil, ownerPID: getpid())
+        // Keep the fixture on screen so the cursor's separate fallback cannot make this test pass.
+        var probes = 0
+        let edge = AgentWindowGlowStage(target: target, readWindowInfo: { _ in
+            probes += 1
+            return [kCGWindowIsOnscreen as String: probes == 1, kCGWindowOwnerPID as String: getpid()]
+        }, onFinished: { _ in })
+        defer { edge.teardown() }
+        edge.light(target: target, held: true)
+        XCTAssertNotNil(edge.panelWindowNumber)
+        let deadline = Date().addingTimeInterval(0.7)
+        while probes == 1 && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertNil(edge.panelWindowNumber)
+        XCTAssertFalse(bound.isVisible, "A single confirmed disappearance clears the entire presentation")
+        XCTAssertTrue(other.isVisible)
     }
 }

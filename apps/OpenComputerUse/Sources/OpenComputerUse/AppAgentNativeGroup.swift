@@ -53,7 +53,7 @@ enum AppAgentNativeGroup {
         }
     }
 
-    private struct Result {
+    struct Result {
         let app: String
         let content: [[String: Any]]
         let metadata: [String: Any]
@@ -70,13 +70,17 @@ enum AppAgentNativeGroup {
             let result = rpc?["result"] as? [String: Any]
             metadata = result?["_meta"] as? [String: Any] ?? [:]
             let batch = metadata["godspeed/batch"] as? [String: Any]
-            content = result?["content"] as? [[String: Any]] ?? [
-                ["type": "text", "text": "No job receipt was returned. Inspect the window before retrying."],
-            ]
-            let completion = batch?["completion"] as? String
-            failed = batch == nil || result?["isError"] as? Bool == true || batch?["stop"] != nil
-                || completion == "unmet" || (batch?["not_run"] as? Int ?? 0) > 0
             delivery = (metadata["godspeed/delivery_state"] as? String).flatMap(DeliveryState.init(rawValue:)) ?? .outcomeUnknown
+            // Group preflight requires an explicit completion check in every
+            // job. A successful send or an already-present label is not proof.
+            let incomplete = batch?["completion"] as? String != "verified" || batch?["not_run"] as? Int != 0
+                || delivery != .verified
+            failed = result?["isError"] as? Bool != false || batch?["stop"] != nil || incomplete
+            var parts = result?["content"] as? [[String: Any]] ?? []
+            if failed && (parts.isEmpty || (result?["isError"] as? Bool == false && batch?["stop"] == nil)) {
+                parts.append(["type": "text", "text": "Job completion was not confirmed. Inspect this window before retrying."])
+            }
+            content = parts
         }
 
         init(app: String, notSent message: String, time: Double) {
@@ -114,9 +118,9 @@ enum AppAgentNativeGroup {
         config["OPEN_COMPUTER_USE_FOCUS_BORROW"] = "0"
         let workerConfig = config
         let cancellation = RequestCancellation.current
+        let deadline = RequestDeadline.current
         let collected = Results()
         let origin = ProcessInfo.processInfo.systemUptime
-        let workerPrefix = UUID().uuidString
         try ClientScope.with(client) {
             try AppAgentAdmission.shared.withAdmission(.nativeGroup(client: ClientScope.current, pids: pids), timeout: 30) {
                 try lockedUse.performParallelBrowserOperation {
@@ -126,17 +130,14 @@ enum AppAgentNativeGroup {
                         let result: Result
                         do {
                             let started = now()
-                            let line: String? = try RequestCancellation.$current.withValue(cancellation) {
-                                try RequestCancellation.check(delivery: .notSent)
-                                return try ClientScope.with("group-\(workerPrefix)-\(i)") {
+                            let line: String? = try withWorker(deadline: deadline, cancellation: cancellation) {
+                                try lockedUse.validateParallelBrowserOperation()
+                                let server = StdioMCPServer(trajectoryEnvironment: workerConfig, recordOperations: true)
+                                defer { server.flushTrajectory() }
+                                return try AppAgentEnvironment.withConfiguration(workerConfig, validate: {
                                     try lockedUse.validateParallelBrowserOperation()
-                                    let server = StdioMCPServer(trajectoryEnvironment: workerConfig, recordOperations: true)
-                                    defer { server.flushTrajectory() }
-                                    return try AppAgentEnvironment.withConfiguration(workerConfig, validate: {
-                                        try lockedUse.validateParallelBrowserOperation()
-                                    }) {
-                                        targets[i].withScope { server.handle(line: job.line, admissionMs: started) }
-                                    }
+                                }) {
+                                    targets[i].withScope { server.handle(line: job.line, admissionMs: started) }
                                 }
                             }
                             result = Result(app: job.app, line: line, started: started, finished: now())
@@ -148,10 +149,31 @@ enum AppAgentNativeGroup {
                 }
             }
         }
-        let results = collected.lock.withLock { jobs.indices.compactMap { collected.values[$0] } }
+        let results = collected.lock.withLock {
+            jobs.indices.map { index in
+                collected.values[index] ?? Result(app: jobs[index].app, line: nil, started: 0,
+                                                   finished: (ProcessInfo.processInfo.systemUptime - origin) * 1000)
+            }
+        }
+        return try reply(id: id, results: results)
+    }
+
+    static func withWorker<T>(
+        deadline: TimeInterval?, cancellation: RequestCancellation?, _ body: () throws -> T
+    ) throws -> T {
+        try RequestCancellation.$current.withValue(cancellation) {
+            try RequestDeadline.withDeadline(deadline) {
+                try RequestCancellation.check(delivery: .notSent)
+                guard (RequestDeadline.remaining ?? .infinity) > 0 else { throw AppAgentAdmission.Timeout() }
+                return try ClientScope.withWorker(body)
+            }
+        }
+    }
+
+    static func reply(id: Any, results: [Result]) throws -> String {
         let delivery: DeliveryState =
             results.contains { $0.delivery == .outcomeUnknown } ? .outcomeUnknown
-            : results.allSatisfy { $0.delivery == .verified } ? .verified
+            : results.allSatisfy { !$0.failed && $0.delivery == .verified } ? .verified
             : results.allSatisfy { $0.delivery == .notSent } ? .notSent : .acknowledged
         let content = results.flatMap { result -> [[String: Any]] in
             [["type": "text", "text": "App \(result.app)"]] + result.content

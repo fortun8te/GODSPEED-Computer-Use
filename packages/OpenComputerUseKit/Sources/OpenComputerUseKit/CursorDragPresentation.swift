@@ -72,6 +72,7 @@ final class CursorDragPresentation: @unchecked Sendable {
         client = ClientScope.current
         settings = VisualCursorSupport.settings
         self.window = window
+        CursorCallSignal.note(.init(windowID: window?.windowID))
         self.windowBounds = windowBounds
         self.frameSource = frameSource
         self.mappings = mappings

@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><title>Godspeed workflow fixture</title>
+<body><main><h1>Review the delivery</h1>
+<form onsubmit="return false"><label for="ref">Reference</label><input id="ref" required minlength="2">
+<label><input type="checkbox" id="proof"> Include proof</label>
+<label for="dept">Department</label><select id="dept"><option>Studio</option><option>Dispatch</option></select>
+<button type="button" id="apply">Apply</button><button type="button" id="reveal">Reveal</button></form>
+<p aria-live="polite" id="receipt">Waiting</p><p id="later"></p></main>
+<script>
+const q = s => document.getElementById(s)
+let count = 0
+q("apply").onclick = () => {
+    const text = ["Saved",++count,q("ref").value,q("dept").value,q("proof").checked ? "with proof" : "no proof"].join(" ")
+    setTimeout(() => { q("receipt").textContent = text }, 120)
+}
+q("reveal").onclick = () => { q("later").textContent = "Receipt view is ready" }
+</script></body>

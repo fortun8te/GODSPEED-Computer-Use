@@ -3,6 +3,29 @@ import Foundation
 
 /// A durable record of dispatch attempts. The journal never drives execution.
 struct OperationJournal: Sendable {
+    /// PID alone is reusable. Record the kernel's process start time too. Old rows
+    /// lacked an owner, so they remain recoverable after upgrading.
+    struct Writer: Codable, Sendable {
+        let pid: pid_t
+        let start: UInt64?
+
+        private static func started(_ pid: pid_t) -> UInt64? {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+                  info.pbi_start_tvsec > 0 else { return nil }
+            return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+        }
+
+        static let current = Writer(pid: getpid(), start: started(getpid()))
+
+        var isLive: Bool {
+            if let start, let actual = Self.started(pid) { return actual == start }
+            // Lack of permission to inspect a living writer isn't a crash.
+            return kill(pid, 0) == 0 || errno != ESRCH
+        }
+    }
+
     struct Entry: Codable, Sendable {
         /// `reported` marks an unfinished intent that was already shown to the model after a restart.
         enum Phase: String, Codable, Sendable { case intent, outcome, reported }
@@ -12,9 +35,10 @@ struct OperationJournal: Sendable {
         let tool: String
         /// The app the operation targeted, if any. Never arguments, labels or reply text.
         let app: String?
-        /// The 1-based step of a batch and the batch's goal, so a restart notice can say where it stopped.
+        /// Free-form goals can contain the very text an action writes. Decode legacy
+        /// rows without that field and never carry it into a notice or compaction.
         var step: Int? = nil
-        var goal: String? = nil
+        var writer: Writer? = nil
         let phase: Phase
         let state: DeliveryState
         let time: Date
@@ -30,20 +54,16 @@ struct OperationJournal: Sendable {
 
     @TaskLocal private static var recording: Recording?
 
-    /// The batch running on this task: its goal, and the step about to be sent.
-    final class BatchCursor: @unchecked Sendable {
-        let goal: String?
+    /// One dispatch context per synchronous batch invocation. Only step numbers
+    /// belong in the machine-wide journal, never the task description.
+    private final class BatchCursor: @unchecked Sendable {
         var step: Int?
-        init(goal: String?) { self.goal = goal }
     }
 
     @TaskLocal private static var batchCursor: BatchCursor?
 
-    /// Runs a batch body so each journaled step records its batch goal and step number.
     static func withBatchGoal<T>(_ goal: String, _ body: () throws -> T) rethrows -> T {
-        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cursor = BatchCursor(goal: trimmed.isEmpty ? nil : String(trimmed.prefix(80)))
-        return try $batchCursor.withValue(cursor, operation: body)
+        try $batchCursor.withValue(BatchCursor(), operation: body)
     }
 
     /// Called before each batch step is sent. Outside a batch this does nothing.
@@ -70,7 +90,7 @@ struct OperationJournal: Sendable {
     ) throws -> ToolCallResult {
         guard let recording, mustRecord(tool: tool, arguments: arguments) else { return try body() }
         return try recording.journal.record(tool: tool, requestID: recording.requestID, app: appName(arguments),
-                                            step: batchCursor?.step, goal: batchCursor?.goal, body)
+                                            step: batchCursor?.step, body)
     }
 
     private static func appName(_ arguments: [String: Any]) -> String? {
@@ -97,10 +117,10 @@ struct OperationJournal: Sendable {
         return !BatchTool.Step(tool: tool, arguments: arguments).isReadOnly
     }
 
-    func record(tool: String, requestID: UUID, app: String? = nil, step: Int? = nil, goal: String? = nil,
+    func record(tool: String, requestID: UUID, app: String? = nil, step: Int? = nil,
                 _ body: () throws -> ToolCallResult) throws -> ToolCallResult {
         let intent: Entry
-        do { intent = try begin(tool: tool, requestID: requestID, app: app, step: step, goal: goal) }
+        do { intent = try begin(tool: tool, requestID: requestID, app: app, step: step) }
         catch {
             throw ComputerUseError.notSent("The operation journal could not save the intent. No input was sent.")
         }
@@ -124,10 +144,10 @@ struct OperationJournal: Sendable {
         return result
     }
 
-    func begin(tool: String, requestID: UUID, app: String? = nil, step: Int? = nil, goal: String? = nil) throws -> Entry {
+    func begin(tool: String, requestID: UUID, app: String? = nil, step: Int? = nil, writer: Writer? = .current) throws -> Entry {
         // Keep the journal free of request payloads, target labels and reply text.
         guard ToolDefinitions.isKnown(tool) else { throw CocoaError(.fileWriteUnknown) }
-        let entry = Entry(operationID: UUID(), requestID: requestID, tool: tool, app: app, step: step, goal: goal,
+        let entry = Entry(operationID: UUID(), requestID: requestID, tool: tool, app: app, step: step, writer: writer,
                           phase: .intent, state: .outcomeUnknown, time: Date())
         try append(entry)
         return entry
@@ -135,7 +155,7 @@ struct OperationJournal: Sendable {
 
     func finish(_ intent: Entry, state: DeliveryState) throws {
         try append(Entry(operationID: intent.operationID, requestID: intent.requestID, tool: intent.tool,
-                         app: intent.app, step: intent.step, goal: intent.goal,
+                         app: intent.app, step: intent.step,
                          phase: .outcome, state: state, time: Date()))
     }
 
@@ -144,25 +164,56 @@ struct OperationJournal: Sendable {
         try recoveredEntries().filter { $0.phase == .intent }
     }
 
-    func markReported(_ entries: [Entry]) throws {
-        for entry in entries {
-            try append(Entry(operationID: entry.operationID, requestID: entry.requestID, tool: entry.tool,
-                             app: entry.app, step: entry.step, goal: entry.goal,
-                             phase: .reported, state: entry.state, time: Date()))
+    /// Select and acknowledge under the same exclusive lock as writers. A
+    /// simultaneous first reply cannot double-report an operation, or replace a
+    /// just-finished outcome with a stale "reported" marker.
+    func takeRestartPage(limit: Int) throws -> (entries: [Entry], more: Int) {
+        guard limit > 0, let handle = try openExistingLocked(mode: LOCK_EX) else { return ([], 0) }
+        let unfinished = try Self.latestEntries(handle).values
+            .filter { $0.phase == .intent && $0.writer?.isLive != true }
+            .sorted { $0.time < $1.time }
+        let page = Array(unfinished.prefix(limit))
+        guard !page.isEmpty else { return ([], 0) }
+        var rows = Data([10])
+        for entry in page {
+            let marker = Entry(operationID: entry.operationID, requestID: entry.requestID, tool: entry.tool,
+                               app: entry.app, step: entry.step, phase: .reported, state: entry.state, time: Date())
+            rows.append(try JSONEncoder().encode(marker))
+            rows.append(10)
         }
+        try handle.write(contentsOf: rows)
+        try flushToDisk(handle.fileDescriptor)
+        return (page, unfinished.count - page.count)
     }
 
     /// An intent without an outcome stays unknown. Reading the file has no side effects.
     /// The file is streamed in chunks, so recovery never holds the whole journal in memory.
     func recoveredEntries() throws -> [Entry] {
-        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else {
-            if errno == ENOENT { return [] }
-            throw posixError()
-        }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        try lock(fd, mode: LOCK_SH)
+        guard let handle = try openExistingLocked(mode: LOCK_SH) else { return [] }
         return try Self.latestEntries(handle).values.sorted { $0.time < $1.time }
+    }
+
+    /// The file may have rotated between open and flock. Read and mark only the
+    /// currently named inode. Checking for notices never creates a journal.
+    private func openExistingLocked(mode: Int32) throws -> FileHandle? {
+        while true {
+            let flags = mode == LOCK_SH ? O_RDONLY : O_RDWR | O_APPEND
+            let fd = open(file.path, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else {
+                if errno == ENOENT { return nil }
+                throw posixError()
+            }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try lock(fd, mode: mode)
+            if try isCurrentFile(fd) { return handle }
+        }
+    }
+
+    private func isCurrentFile(_ fd: Int32) throws -> Bool {
+        var opened = stat()
+        var named = stat()
+        guard fstat(fd, &opened) == 0, lstat(file.path, &named) == 0 else { throw posixError() }
+        return opened.st_dev == named.st_dev && opened.st_ino == named.st_ino
     }
 
     /// The last entry per operation, read chunk by chunk. The caller holds the journal's lock.
@@ -208,14 +259,11 @@ struct OperationJournal: Sendable {
     private func openLocked() throws -> (FileHandle, created: Bool) {
         while true {
             let existed = access(file.path, F_OK) == 0
-            let fd = open(file.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            let fd = open(file.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw posixError() }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try lock(fd, mode: LOCK_EX)
-            var opened = stat()
-            var named = stat()
-            guard fstat(fd, &opened) == 0, stat(file.path, &named) == 0,
-                  opened.st_dev == named.st_dev, opened.st_ino == named.st_ino else { continue }
+            guard try isCurrentFile(fd) else { continue }
             return (handle, !existed)
         }
     }
@@ -235,7 +283,7 @@ struct OperationJournal: Sendable {
             .values.filter { $0.phase == .intent }.sorted { $0.time < $1.time }
         let temporary = directory.appendingPathComponent("operations.jsonl.compacting")
         unlink(temporary.path)
-        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw posixError() }
         defer { close(fd) }
         let encoder = JSONEncoder()
@@ -249,21 +297,30 @@ struct OperationJournal: Sendable {
 
     /// macOS fsync does not flush the drive cache. F_FULLFSYNC does, so fsync is only the fallback.
     private func flushToDisk(_ fd: Int32) throws {
+        try Self.flushFile(fd, onFlush: onFlush)
+    }
+
+    static func flushFile(_ fd: Int32, onFlush: (@Sendable (Flush) -> Void)? = nil) throws {
         onFlush?(.fullSync)
-        if fcntl(fd, F_FULLFSYNC) == 0 { return }
-        onFlush?(.fsync)
-        while fsync(fd) != 0 {
-            if errno != EINTR { throw posixError() }
+        while fcntl(fd, F_FULLFSYNC) != 0 {
+            if errno == EINTR { continue }
+            onFlush?(.fsync)
+            try syncDescriptor(fd)
+            return
         }
     }
 
     private func syncDirectory() throws {
-        let fd = open(directory.path, O_RDONLY | O_CLOEXEC)
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw posixError() }
         defer { close(fd) }
         onFlush?(.directory)
+        try Self.syncDescriptor(fd)
+    }
+
+    static func syncDescriptor(_ fd: Int32) throws {
         while fsync(fd) != 0 {
-            if errno != EINTR { throw posixError() }
+            if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
     }
 
@@ -281,45 +338,33 @@ struct OperationJournal: Sendable {
     private func posixError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 }
 
-/// Tells the model once per process about intents that a crash or restart left unfinished.
+/// Bounded, non-repeating notices for orphaned intents. A large backlog is paged across replies.
 final class RestartNoticeState: @unchecked Sendable {
     static let shared = RestartNoticeState(journal: .shared)
 
     private let lock = NSLock()
     private let journal: OperationJournal
-    private var pending: [OperationJournal.Entry]?
     private var delivered = false
 
     init(journal: OperationJournal) { self.journal = journal }
 
-    /// The notice text for the next tool reply, or nil. Entries are marked reported when text is returned.
     func claim() -> String? {
         lock.withLock {
-            guard !delivered else { return nil }
-            if pending == nil {
-                // A read failure leaves the notice for a later reply.
-                guard let found = try? journal.unfinishedIntents() else { return nil }
-                pending = found
-            }
-            guard let entries = pending, !entries.isEmpty else {
-                delivered = true
-                return nil
-            }
-            delivered = true
-            // Even when the mark fails, the model hears about these once. The next start may repeat it.
-            try? journal.markReported(entries)
-            let names = entries.map { entry -> String in
+            guard !delivered, let page = try? journal.takeRestartPage(limit: 3) else { return nil }
+            delivered = page.more == 0
+            guard !page.entries.isEmpty else { return nil }
+            let names = page.entries.map { entry -> String in
                 var name = entry.app.map { "\(entry.tool) in \($0)" } ?? entry.tool
-                if let step = entry.step, let goal = entry.goal { name += " (step \(step) of '\(goal)')" }
+                if let step = entry.step { name += " (step \(step))" }
                 return name
             }
-            let shown = names.prefix(3).joined(separator: ", ") + (names.count > 3 ? " and \(names.count - 3) more" : "")
+            let shown = names.joined(separator: ", ") + (page.more > 0 ? " and \(page.more) more" : "")
             return "After a restart: \(shown) may or may not have happened. Read the app before repeating it."
         }
     }
 }
 
-/// Adds the restart notice to the first tool reply of this process.
+/// Appends a bounded restart notice to a tool reply when one is available.
 public enum OperationRestartNotice {
     public static func attach(to envelope: [String: Any], requestLine: String) -> [String: Any] {
         attach(to: envelope, requestLine: requestLine, state: .shared)

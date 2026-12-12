@@ -15,6 +15,10 @@ public enum ClientScope {
     /// Requests running right now, per client. A call that runs longer than the activity window still counts.
     nonisolated(unsafe) private static var running: [String: Int] = [:]
 
+    // A native group job gets an identity for its execution only. Each store
+    // it touches provides a release action for the final nested scope exit.
+    nonisolated(unsafe) private static var workerCleanup: [String: [() -> Void]] = [:]
+
     public static var current: String {
         (Thread.current.threadDictionary[threadKey] as? String) ?? "main"
     }
@@ -24,6 +28,18 @@ public enum ClientScope {
         try withScope(sanitized(client), body)
     }
 
+    /// Give an independent job fresh state, without creating an apparent
+    /// second user that can block turn-end cleanup for the next 30 seconds.
+    public static func withWorker<T>(_ body: () throws -> T) rethrows -> T {
+        let name = "job-" + UUID().uuidString.lowercased()
+        lock.withLock { workerCleanup[name] = [] }
+        return try withScope(name, body)
+    }
+
+    fileprivate static func releaseAtWorkerExit(_ name: String, _ release: @escaping () -> Void) {
+        lock.withLock { workerCleanup[name]?.append(release) }
+    }
+
     /// Reinstates an already resolved identity on a worker thread.
     static func withScope<T>(_ name: String, _ body: () throws -> T) rethrows -> T {
         let dictionary = Thread.current.threadDictionary
@@ -31,12 +47,17 @@ public enum ClientScope {
         dictionary[threadKey] = name
         lock.lock(); lastActive[name] = Date(); running[name, default: 0] += 1; lock.unlock()
         defer {
-            lock.lock()
-            lastActive[name] = Date()
-            running[name] = (running[name] ?? 1) - 1
-            if running[name] == 0 { running[name] = nil }
-            lock.unlock()
+            let cleanup = lock.withLock { () -> [() -> Void] in
+                running[name] = (running[name] ?? 1) - 1
+                guard running[name] == 0 else { return [] }
+                running[name] = nil
+                let release = workerCleanup.removeValue(forKey: name)
+                lastActive[name] = release == nil ? Date() : nil
+                return release ?? []
+            }
             if let previous { dictionary[threadKey] = previous } else { dictionary.removeObject(forKey: threadKey) }
+            // A drop can stop a helper or take its store's lock.
+            cleanup.forEach { $0() }
         }
         return try body()
     }
@@ -112,9 +133,17 @@ final class ScopedStore<Value>: @unchecked Sendable {
                 values[key] = nil
             }
         }
-        let value = values[scope]?.value ?? make(scope)
+        let existing = values[scope]
+        let value = existing?.value ?? make(scope)
         values[scope] = (value, now)
         lock.unlock()
+        if existing == nil {
+            ClientScope.releaseAtWorkerExit(scope) { [weak self] in
+                guard let self else { return }
+                let removed = self.lock.withLock { self.values.removeValue(forKey: scope) }
+                if let removed { self.drop(removed.value) }
+            }
+        }
         stale.forEach(drop)
         return value
     }

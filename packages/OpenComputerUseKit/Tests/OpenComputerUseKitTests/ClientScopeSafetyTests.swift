@@ -15,6 +15,31 @@ final class ClientScopeSafetyTests: XCTestCase {
         super.tearDown()
     }
 
+    func testGroupWorkersReleaseTheirObservationsWithoutForgettingTheParent() throws {
+        struct Stop: Error {}
+        var released = 0
+        let observations = ScopedStore<RecentAppMemory>(make: { _ in RecentAppMemory() }, drop: { _ in released += 1 })
+        try ClientScope.with("parent") {
+            observations.current.remember("Parent window")
+            for _ in 0..<100 {
+                XCTAssertThrowsError(try ClientScope.withWorker {
+                    XCTAssertNil(observations.existing)
+                    observations.current.remember("Worker window")
+                    let worker = ClientScope.current
+                    ClientScope.withScope(worker) {
+                        XCTAssertEqual(observations.existing?.current, "Worker window")
+                        XCTAssertTrue(ClientScope.othersActive(than: "parent", within: 0))
+                    }
+                    throw Stop()
+                })
+            }
+            XCTAssertEqual(observations.current.current, "Parent window")
+            XCTAssertEqual(released, 100)
+            XCTAssertFalse(ClientScope.othersActive())
+            XCTAssertEqual(ClientScope.activeCount(), 1)
+        }
+    }
+
     func testLongRunningCallCountsAsActiveForOtherAgents() {
         ClientScope.with("safety-long-a") {
             ClientScope.with("safety-long-b") {

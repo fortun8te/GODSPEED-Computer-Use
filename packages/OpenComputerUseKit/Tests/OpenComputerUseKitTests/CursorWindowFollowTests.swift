@@ -13,8 +13,8 @@ final class CursorWindowFollowTests: XCTestCase {
             let source = NSPanel(contentRect: sourceFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             let destination = NSPanel(contentRect: destinationFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             destination.level = .floating
-            source.orderFrontRegardless()
-            destination.orderFrontRegardless()
+            source.orderCursorFixtureInBackground()
+            destination.orderCursorFixtureInBackground()
             defer {
                 SoftwareCursorOverlay.frameObserverForTesting = nil
                 source.orderOut(nil)
@@ -322,7 +322,7 @@ final class CursorWindowFollowTests: XCTestCase {
             button.frame = CGRect(x: 20, y: 20, width: 140, height: 32)
             window.contentView?.addSubview(button)
             NSApplication.shared.finishLaunching()
-            window.orderFront(nil)
+            window.orderCursorFixtureInBackground()
             defer { window.close() }
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             guard AXIsProcessTrusted(), let app = AppDiscovery.runningApps().first(where: { $0.pid == getpid() }) else {
@@ -369,7 +369,7 @@ final class CursorWindowFollowTests: XCTestCase {
             window.title = "OCU cursor follow fixture \(UUID().uuidString)"
             window.isReleasedWhenClosed = false
             NSApplication.shared.finishLaunching()
-            window.orderFront(nil)
+            window.orderCursorFixtureInBackground()
             defer { window.close() }
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             let application = AXUIElementCreateApplication(getpid())

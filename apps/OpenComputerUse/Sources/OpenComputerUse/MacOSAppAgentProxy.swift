@@ -41,14 +41,14 @@ enum MacOSAppAgentProxy {
     @MainActor
     static func runProxy(command: OpenComputerUseCLICommand, arguments: [String]) throws -> Int32 {
         let socketPath = defaultSocketPath()
-        let client = try connectOrLaunchAgent(socketPath: socketPath)
-
         switch command {
         case .mcp:
-            try proxyMCP(client: client, socketPath: socketPath)
+            proxyMCP(socketPath: socketPath)
             return EXIT_SUCCESS
         default:
-            let response = try sendCLIRequest(arguments: arguments, client: client)
+            let deadline = AppAgentWire.now + AppAgentSocketClient.responseTimeout
+            let client = try connectOrLaunchAgent(socketPath: socketPath, deadline: deadline)
+            let response = try sendCLIRequest(arguments: arguments, client: client, deadline: deadline)
             if !response.stdout.isEmpty {
                 FileHandle.standardOutput.write(Data(response.stdout.utf8))
             }
@@ -85,191 +85,94 @@ enum MacOSAppAgentProxy {
     }
 
     @MainActor
-    private static func connectOrLaunchAgent(socketPath: String) throws -> AppAgentSocketClient {
+    private static func connectOrLaunchAgent(
+        socketPath: String, deadline: TimeInterval, cancellation: RequestCancellation? = nil
+    ) throws -> AppAgentSocketClient {
         guard let appURL = PermissionSupport.currentAppBundleURL() else {
             throw OpenComputerUseCLIError(message: "Unable to locate Open Computer Use.app for app-scoped macOS permissions.")
         }
 
-        // Two agents starting at the same moment must not each launch an app agent: the second one replaced
-        // the first one's socket, and the two halves then worked without the shared lock. One proxy at a time
-        // connects or launches; the others wait and find the agent running.
-        let launchLock = open(socketPath + ".lock", O_CREAT | O_RDWR, 0o600)
-        if launchLock >= 0 { flock(launchLock, LOCK_EX) }
-        defer {
-            if launchLock >= 0 {
-                flock(launchLock, LOCK_UN)
-                close(launchLock)
-            }
+        let connector = AppAgentConnector(path: socketPath, appURL: appURL, deadline: deadline, cancellation: cancellation)
+        return try connector.obtain {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.arguments = [appAgentCommand, socketPath]
+            configuration.activates = false
+            configuration.hides = true
+            configuration.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, _ in }
         }
-
-        var reachable = AppAgentSocketClient.connect(path: socketPath)
-        if reachable == nil, appAgentOwnerIsRunning(socketPath: socketPath) {
-            // An agent holds the owner lock but is not listening yet (still starting). Its socket is live:
-            // wait for it rather than unlinking it, which would let a second agent take the path.
-            let deadline = Date().addingTimeInterval(5)
-            while reachable == nil, Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.05)
-                reachable = AppAgentSocketClient.connect(path: socketPath)
-            }
-            guard reachable != nil else {
-                throw OpenComputerUseCLIError(message: "Open Computer Use.app agent is still starting. Retry in a moment.")
-            }
-        }
-
-        if let client = reachable {
-            do {
-                if try client.isCurrentAgent(for: appURL) { return client }
-            } catch is AppAgentResponseTimeout {
-                // Busy or wedged: never terminate an agent because it did not answer in time.
-                return client
-            } catch {}
-
-            _ = try? client.request(["kind": "terminate"])
-            guard client.waitForDisconnect() else {
-                throw OpenComputerUseCLIError(message: "Previous app agent has not exited. Retry after its current work stops.")
-            }
-            unlink(socketPath)
-        } else {
-            unlink(socketPath)
-        }
-
-        // Never active, never hidden-to-Dock: LSUIElement keeps it out of the Dock, and these keep it
-        // from taking focus or coming forward while an agent is working.
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.arguments = [appAgentCommand, socketPath]
-        configuration.activates = false
-        configuration.hides = true
-        configuration.createsNewApplicationInstance = true
-
-        NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, _ in }
-
-        // The socket usually appears within tens of milliseconds of the launch. Poll quickly at first,
-        // then settle at 50 ms, instead of waiting a fixed 50 ms before every first try.
-        let deadline = Date().addingTimeInterval(10)
-        var delay: TimeInterval = 0.005
-        while Date() < deadline {
-            if let client = AppAgentSocketClient.connect(path: socketPath) {
-                return client
-            }
-            Thread.sleep(forTimeInterval: delay)
-            delay = min(delay * 2, 0.05)
-        }
-
-        throw OpenComputerUseCLIError(message: "Timed out waiting for Open Computer Use.app agent to start.")
-    }
-
-    /// True while a running app agent holds the owner lock for `socketPath` (it holds it for its whole life).
-    private static func appAgentOwnerIsRunning(socketPath: String) -> Bool {
-        let fd = open(socketPath + ".owner", O_RDONLY | O_CLOEXEC)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-        // A shared lock fails only while the agent holds its exclusive owner lock.
-        return flock(fd, LOCK_SH | LOCK_NB) != 0
     }
 
     @MainActor
-    private static func proxyMCP(client initialClient: AppAgentSocketClient, socketPath: String) throws {
-        var client = initialClient
+    private static func proxyMCP(socketPath: String) {
+        var client: AppAgentSocketClient?
         var environment = proxiedEnvironment(mcpSession: UUID())
         var canIdentifyClient = environment[cursorNameEnvironmentKey] == nil
         let requests = MCPRequestStream()
         let output = MCPLineWriter()
         Thread.detachNewThread {
-            while let line = readLine(strippingNewline: true) {
+            let input = AppAgentFrameReader(STDIN_FILENO)
+            defer { requests.disconnect() }
+            while let line = try? input.readLine() {
                 let keepReading = autoreleasepool { requests.receiveRPCLine(line, reply: output.writeLine) }
                 if !keepReading { break }
             }
-            requests.disconnect()
         }
         while let request = requests.next() {
-            let line = request.line
-            if request.cancellation.isCancelled {
-                if let id = jsonRPCRequestID(line) {
-                    let reply = Self.mcpFailureReply(id: id, message: "Request cancelled before dispatch. No steps ran.",
-                                                     delivery: .notSent)
-                    if let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
-                        output.writeLine(data)
-                    }
+            autoreleasepool {
+                let line = request.line
+                if canIdentifyClient {
+                    canIdentifyClient = false
+                    environment = addingCursorClientName(to: environment, initializeLine: line)
                 }
-                continue
-            }
-            // Reconnect only when there is another live request to serve.
-            // A cancelled final call or a closed MCP client must not relaunch
-            // the app agent solely to replace an unused socket.
-            if client.needsReconnect {
-                do { client = try connectOrLaunchAgent(socketPath: socketPath) }
-                catch {
-                    if let id = jsonRPCRequestID(line) {
-                        let reply = Self.mcpFailureReply(id: id, message: error.localizedDescription, delivery: .notSent)
-                        if let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
-                            output.writeLine(data)
-                        }
-                    }
-                    continue
+                let deadline = request.enqueuedAt + AppAgentSocketClient.responseTimeout
+                let reply = forward(
+                    line: line, token: request.cancellation, environment: environment, client: &client, deadline: deadline
+                ) {
+                    try connectOrLaunchAgent(socketPath: socketPath, deadline: deadline, cancellation: request.cancellation)
                 }
-            }
-            if canIdentifyClient {
-                canIdentifyClient = false
-                environment = addingCursorClientName(to: environment, initializeLine: line)
-            }
-
-            // The agent exited between calls (a reinstall or its idle exit): nothing was sent on the old
-            // connection, so connect to (or start) the current agent instead of ending this MCP session.
-            if client.peerClosed {
-                client = try connectOrLaunchAgent(socketPath: socketPath)
-            }
-            // No run loop drains this thread's autorelease pool either: one per request.
-            try autoreleasepool {
-                do {
-                    let response = try client.request([
-                        "kind": "mcp",
-                        "line": line,
-                        "environment": environment,
-                    ], cancellation: request.cancellation, rpcID: jsonRPCRequestID(line))
-
-                    if let responseLine = response["response"] as? String {
-                        output.writeLine(responseLine)
-                    }
-                } catch let timeout as AppAgentResponseTimeout {
-                    // Answer this request with an error, then continue on a fresh connection: the late reply
-                    // on the old one must not be read as the answer to the next request.
-                    if let id = jsonRPCRequestID(line) {
-                        let reply = Self.mcpFailureReply(id: id, message: timeout.errorDescription ?? "timed out",
-                                                         delivery: .outcomeUnknown)
-                        if let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
-                            output.writeLine(data)
-                        }
-                    }
-                } catch let cancelled as RequestCancellation.Cancelled {
-                    if let id = jsonRPCRequestID(line) {
-                        let message = cancelled.deliveryState == .notSent
-                            ? "Request cancelled before dispatch. No steps ran."
-                            : "Request cancelled while communicating with the app agent. Inspect the current state before retrying."
-                        let reply = Self.mcpFailureReply(id: id, message: message, delivery: cancelled.deliveryState)
-                        if let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
-                            output.writeLine(data)
-                        }
-                    }
-                } catch let lost as AppAgentConnectionLost {
-                    if let id = jsonRPCRequestID(line) {
-                        let reply = Self.mcpFailureReply(id: id, message: lost.localizedDescription, delivery: .outcomeUnknown)
-                        if let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
-                            output.writeLine(data)
-                        }
-                    }
-                } catch let closed as AppAgentConnectionClosed {
-                    // The agent went away after this request went out (reinstall, crash or quit). Say so;
-                    // the next request reconnects to (or starts) the current agent, so the session stays alive.
-                    if let id = jsonRPCRequestID(line) {
-                        let reply = Self.mcpFailureReply(id: id, message: closed.errorDescription ?? "restarted",
-                                                         delivery: .outcomeUnknown)
-                        if let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
-                            output.writeLine(data)
-                        }
-                    }
-                }
+                if let reply { output.writeLine(reply) }
             }
         }
+    }
+
+    /// Reconnect only before dispatch. A failure during an action becomes
+    /// one correlated error. Never resubmit the action on a new socket.
+    static func forward(
+        line: String, token: RequestCancellation, environment: [String: String],
+        client: inout AppAgentSocketClient?, deadline: TimeInterval = AppAgentWire.now + AppAgentSocketClient.responseTimeout,
+        connect: () throws -> AppAgentSocketClient
+    ) -> String? {
+        let id = jsonRPCRequestID(line)
+        func failure(_ message: String, _ delivery: DeliveryState) -> String? {
+            guard let id else { return nil }
+            let reply = mcpFailureReply(id: id, message: message, delivery: delivery)
+            guard let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes])
+            else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        }
+        guard !token.isCancelled else { return failure("Request cancelled before dispatch. No steps ran.", .notSent) }
+        guard deadline > AppAgentWire.now else { return failure("Request expired in the queue. Nothing was sent.", .notSent) }
+        if client == nil || client?.needsReconnect == true || client?.peerClosed == true {
+            client = nil
+            do { client = try connect() }
+            catch { return failure(error.localizedDescription, .notSent) }
+        }
+        guard let client else { return failure(AppAgentUnavailable().localizedDescription, .notSent) }
+        do {
+            let response = try client.request(
+                ["kind": "mcp", "line": line, "environment": environment], cancellation: token, rpcID: id,
+                until: deadline
+            )
+            return response["response"] as? String
+        } catch let cancelled as RequestCancellation.Cancelled {
+            let message = cancelled.deliveryState == .notSent
+                ? "Request cancelled before dispatch. No steps ran."
+                : "Request cancelled while communicating with the app agent. Inspect the current state before retrying."
+            return failure(message, cancelled.deliveryState)
+        } catch let refusal as AppAgentRefusal {
+            return failure(refusal.localizedDescription, .notSent)
+        } catch { return failure(error.localizedDescription, .outcomeUnknown) }
     }
 
     /// Use a fixed product label for recognized MCP clients. Unknown client
@@ -286,6 +189,8 @@ enum MacOSAppAgentProxy {
         case "claude-ai", "claude-desktop": return "Claude"
         case "cursor", "cursor-vscode": return "Cursor"
         case "opencode": return "OpenCode"
+        case "pure", "pure-harness": return "PURE"
+        case "t3", "t3-code": return "T3"
         default: return nil
         }
     }
@@ -312,12 +217,14 @@ enum MacOSAppAgentProxy {
         return id
     }
 
-    private static func sendCLIRequest(arguments: [String], client: AppAgentSocketClient) throws -> CLIProxyResponse {
+    private static func sendCLIRequest(
+        arguments: [String], client: AppAgentSocketClient, deadline: TimeInterval
+    ) throws -> CLIProxyResponse {
         let response = try client.request([
             "kind": "cli",
             "arguments": resolvingOpenComputerUseCallFilePaths(arguments),
             "environment": proxiedEnvironment(),
-        ])
+        ], until: deadline)
 
         return CLIProxyResponse(
             stdout: response["stdout"] as? String ?? "",
@@ -426,7 +333,7 @@ private final class MacOSAppAgentRuntime: NSObject, NSApplicationDelegate {
 
 /// Arms one deadline while no clients are connected. The lock orders disarm, rearm and expiry
 /// against socket admissions so an expired deadline cannot stop a newly active agent.
-private final class AgentIdleClock: @unchecked Sendable {
+final class AgentIdleClock: @unchecked Sendable {
     private let lock = NSLock()
     private var timer: AgentIdleTimer
     private let source = DispatchSource.makeTimerSource(queue: .main)
@@ -475,36 +382,49 @@ private final class AgentIdleClock: @unchecked Sendable {
     }
 }
 
-private final class AppAgentSocketListener: @unchecked Sendable {
+final class AppAgentSocketListener: @unchecked Sendable {
     private let path: String
     private let socketFD: Int32
     private let idle: AgentIdleClock
-    private var running = true
+    private let activity = AppAgentActivity()
+    private let state = NSLock()
+    private var stopped = false
+    private var running: Bool { state.withLock { !stopped } }
     /// Exclusive lock on `<socket>.owner`, held until this process exits. Two agents starting together cannot both
     /// bind the path: the second finds the lock taken and exits, instead of replacing the first one's socket.
-    private var ownerLock: Int32 = -1
+    private let ownerLock: FileHandle
 
     init(path: String, idle: AgentIdleClock) throws {
         self.path = path
         self.idle = idle
-        let owner = open(path + ".owner", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        let owner = open(path + ".owner", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard owner >= 0, flock(owner, LOCK_EX | LOCK_NB) == 0 else {
             if owner >= 0 { close(owner) }
             throw OpenComputerUseCLIError(message: "An app agent is already running on \(path).")
         }
-        ownerLock = owner
+        var bound = false
+        ownerLock = FileHandle(fileDescriptor: owner, closeOnDealloc: true)
         // Never take the socket from an app agent that is alive and answering.
         if let live = AppAgentSocketClient.connect(path: path) {
             _ = live
             throw OpenComputerUseCLIError(message: "An app agent is already running on \(path).")
         }
-        unlink(path)
+        // The lifetime lock proves ownership of a stale socket only.
+        // Leave any other filesystem entry at this name alone.
+        var existing = stat()
+        if lstat(path, &existing) == 0 {
+            guard (existing.st_mode & S_IFMT) == S_IFSOCK, existing.st_uid == geteuid(), unlink(path) == 0 else {
+                throw OpenComputerUseCLIError(message: "Cannot safely replace the existing app agent socket.")
+            }
+        } else if errno != ENOENT { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
 
         socketFD = socket(AF_UNIX, SOCK_STREAM, 0)
         guard socketFD >= 0 else {
             throw POSIXError(.init(rawValue: errno) ?? .EIO)
         }
 
+        _ = fcntl(socketFD, F_SETFD, FD_CLOEXEC)
+        defer { if !bound { close(socketFD) } }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let pathCapacity = MemoryLayout.size(ofValue: address.sun_path)
@@ -527,22 +447,17 @@ private final class AppAgentSocketListener: @unchecked Sendable {
             }
         }
         guard bindResult == 0 else {
-            close(socketFD)
             throw POSIXError(.init(rawValue: errno) ?? .EIO)
         }
 
-        guard listen(socketFD, 16) == 0 else {
-            close(socketFD)
-            throw POSIXError(.init(rawValue: errno) ?? .EIO)
-        }
-
-        guard chmod(path, mode_t(S_IRUSR | S_IWUSR)) == 0 else {
-            close(socketFD)
+        guard chmod(path, mode_t(S_IRUSR | S_IWUSR)) == 0, listen(socketFD, 16) == 0 else {
+            let failure = POSIXError(.init(rawValue: errno) ?? .EIO)
             unlink(path)
-            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+            throw failure
         }
         var info = stat()
-        if stat(path, &info) == 0 { boundInode = info.st_ino }
+        if lstat(path, &info) == 0 { boundInode = info.st_ino }
+        bound = true
     }
 
     /// The socket file this agent made; `stop` removes the path only while it is still that file.
@@ -555,10 +470,13 @@ private final class AppAgentSocketListener: @unchecked Sendable {
     }
 
     func stop() {
-        running = false
+        guard state.withLock({ if stopped { return false }; stopped = true; return true }) else { return }
+        shutdown(socketFD, SHUT_RDWR)
         close(socketFD)
         var info = stat()
-        if stat(path, &info) == 0, info.st_ino == boundInode { unlink(path) }
+        if lstat(path, &info) == 0, info.st_ino == boundInode { unlink(path) }
+        // Keep the owner lock until process exit, after outstanding clients
+        // have seen EOF. Invoked at applicationWillTerminate.
     }
 
     private func acceptLoop() {
@@ -571,84 +489,80 @@ private final class AppAgentSocketListener: @unchecked Sendable {
                 continue
             }
 
-            // A proxy that gave up on a request closes its socket; a late reply must fail with EPIPE, not raise SIGPIPE
-            // and end the agent (and every other agent's work with it).
-            var noSigpipe: Int32 = 1
-            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigpipe, socklen_t(MemoryLayout<Int32>.size))
-
-            // Refused while the agent is exiting for idleness; the proxy relaunches it on its next call.
-            guard idle.clientConnected() else {
+            // Refused while exiting or at capacity. An incomplete handshake
+            // never gives the caller permission to retire this listener.
+            _ = fcntl(clientFD, F_SETFD, FD_CLOEXEC)
+            guard running, idle.clientConnected() else {
                 close(clientFD)
                 continue
             }
             Thread.detachNewThread {
                 defer { self.idle.clientDisconnected() }
-                AppAgentConnection(fileDescriptor: clientFD).run()
+                AppAgentConnection(fileDescriptor: clientFD, activity: self.activity).run()
             }
         }
     }
 }
 
-private final class AppAgentConnection: @unchecked Sendable {
-    private let fileDescriptor: Int32
+final class AppAgentConnection: @unchecked Sendable {
+    private let channel: AppAgentChannel
+    private let activity: AppAgentActivity
     private var server: StdioMCPServer?
     private let lockedUse: LockedUseConnection
     private var keychainProbe: LockedUseKeychainProbe?
-    /// The agent this connection serves (from its proxy); nil until its first request.
     private var client: String?
     private var browserEnvironment: [String: String]?
+    private var requiresCleanup = false
+    private var retiring = false
 
-    init(fileDescriptor: Int32) {
-        self.fileDescriptor = fileDescriptor
+    init(fileDescriptor: Int32, activity: AppAgentActivity) {
+        channel = AppAgentChannel(owning: fileDescriptor, readLimit: AppAgentWire.requestLimit)
+        self.activity = activity
         lockedUse = LockedUseConnection(clientSocket: fileDescriptor)
     }
 
     func run() {
-        // A dedicated reader can observe cancellation and EOF even during a long dispatch.
-        // Use independent streams so stdio's FILE lock cannot block replies behind reads.
-        let outputFD = dup(fileDescriptor)
-        guard outputFD >= 0, let output = fdopen(outputFD, "w") else {
-            if outputFD >= 0 { close(outputFD) }
-            close(fileDescriptor)
-            return
-        }
-        guard let input = fdopen(fileDescriptor, "r") else {
-            fclose(output)
-            close(fileDescriptor)
-            return
-        }
-        _ = fcntl(fileDescriptor, F_SETFD, FD_CLOEXEC)
-        _ = fcntl(outputFD, F_SETFD, FD_CLOEXEC)
         let requests = MCPRequestStream()
-        // The pointer belongs to the reader until EOF. The worker only writes.
-        let source = AppAgentLineSource(file: input)
-        Thread.detachNewThread { [self] in
-            source.read(into: requests, output: output)
+        Thread.detachNewThread { [channel, lockedUse] in
+            channel.readRequests(into: requests)
             lockedUse.end(disconnecting: true)
         }
         defer {
             if let probe = keychainProbe { keychainProbe = nil; LockedUseDeferredCleanup.shared.retainIfNeeded(probe) }
             server?.flushTrajectory()
-            // An explicitly shared identity must not detach browser tabs while
-            // its other connection is performing a read.
-            try? AppAgentAdmission.shared.withAdmission(.exclusive) {
-                ClientScope.with(client) {
-                    if let browserEnvironment {
-                        AppAgentEnvironment.withConfiguration(browserEnvironment) { server?.endSession() }
-                    } else {
-                        server?.endSession()
+            // CLI, health probes and handshake-only sessions own no turn.
+            // They cannot detach tabs or queue a writer behind active work.
+            if requiresCleanup, activity.releaseTurn(client), let server, activity.begin() {
+                defer { activity.end() }
+                try? AppAgentAdmission.shared.withAdmission(.exclusive) {
+                    // A reconnect can acquire the same identity while we
+                    // wait for another client's desktop action to finish.
+                    guard !activity.hasTurn(client) else { return }
+                    ClientScope.with(client) {
+                        if let browserEnvironment {
+                            AppAgentEnvironment.withConfiguration(browserEnvironment) { server.endSession() }
+                        } else { server.endSession() }
                     }
                 }
             }
-            fclose(output)
         }
 
         while let request = requests.next() {
+            guard activity.begin() else {
+                channel.reply(["error": "GODSPEED is restarting. Nothing was sent.", "notSent": true])
+                break
+            }
+            defer { activity.end() }
             autoreleasepool {
                 let response = RequestCancellation.$current.withValue(request.cancellation) {
                     handle(requestLine: request.line)
                 }
-                writeAgentLine(OperationRestartNotice.attach(to: response, requestLine: request.line), to: output)
+                channel.reply(OperationRestartNotice.attach(to: response, requestLine: request.line))
+            }
+            if retiring {
+                // Commit the acknowledgement before the main thread exits.
+                Task { @MainActor in NSApp.terminate(nil) }
+                break
             }
         }
     }
@@ -656,13 +570,7 @@ private final class AppAgentConnection: @unchecked Sendable {
     private func handle(requestLine: String) -> [String: Any] {
         let startedAt = ProcessInfo.processInfo.systemUptime
         func admissionMs() -> Double { (ProcessInfo.processInfo.systemUptime - startedAt) * 1000 }
-        do {
-            guard let request = try JSONSerialization.jsonObject(with: Data(requestLine.utf8)) as? [String: Any],
-                  let kind = request["kind"] as? String
-            else {
-                return ["error": "Invalid app-agent request"]
-            }
-
+        func dispatch(_ request: [String: Any], kind: String) throws -> [String: Any] {
             switch kind {
             case "agentInfo":
                 return [
@@ -673,18 +581,18 @@ private final class AppAgentConnection: @unchecked Sendable {
                     "buildIdentifier": appAgentBuildIdentifier,
                 ]
             case "terminate":
-                // Another agent's request is still running: refuse. The proxy then reports that the old agent has not exited.
-                guard ClientScope.requestsInFlight == 0 else { return ["ok": false, "busy": true] }
-                Task { @MainActor in
-                    NSApp.terminate(nil)
-                }
+                guard activity.retireIfAlone() else { return ["ok": false, "busy": true] }
+                retiring = true
                 return ["ok": true]
             case "mcp":
                 let line = request["line"] as? String ?? ""
                 let environment = request["environment"] as? [String: String] ?? [:]
-                client = environment[clientEnvironmentKey] ?? client
+                let offered = environment[clientEnvironmentKey] ?? client
+                if server != nil, ClientScope.sanitized(offered) != ClientScope.sanitized(client) {
+                    throw AppAgentRefusal(message: "This connection belongs to another client. Nothing was sent.")
+                }
+                client = offered
                 let browserEnvironment = AppAgentEnvironment.effectiveEnvironment(environment)
-                self.browserEnvironment = browserEnvironment
                 // Record settings belong to this MCP connection, not to the shared agent's launch environment.
                 let server = self.server ?? StdioMCPServer(trajectoryEnvironment: environment, recordOperations: true)
                 self.server = server
@@ -693,10 +601,8 @@ private final class AppAgentConnection: @unchecked Sendable {
                 let payload = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
                 if let method = payload?["method"] as? String,
                    ["initialize", "notifications/initialized", "tools/list", "ping", "resources/list", "prompts/list"].contains(method) {
-                    let response = ClientScope.with(client) {
-                        server.handle(line: line, toolListingEnvironment: browserEnvironment,
-                                      additionalTools: [AppAgentNativeGroup.definition])
-                    }
+                    let response = server.handle(line: line, toolListingEnvironment: browserEnvironment,
+                                                 additionalTools: [AppAgentNativeGroup.definition])
                     return ["response": response ?? NSNull()]
                 }
                 // list_apps only reads running apps and Spotlight. It must not queue behind a long desktop or
@@ -707,6 +613,11 @@ private final class AppAgentConnection: @unchecked Sendable {
                     }
                     return ["response": response ?? NSNull()]
                 }
+                if !requiresCleanup {
+                    activity.openTurn(client)
+                    requiresCleanup = true
+                }
+                self.browserEnvironment = browserEnvironment
                 if payload?["method"] as? String == "tools/call",
                    let params = payload?["params"] as? [String: Any],
                    params["name"] as? String == AppAgentNativeGroup.name {
@@ -831,6 +742,10 @@ private final class AppAgentConnection: @unchecked Sendable {
                     }
                     return server.handle(line: line, admissionMs: admissionMs())
                 }
+                if payload?["method"] as? String == "notifications/turn-ended" {
+                    _ = activity.releaseTurn(client)
+                    requiresCleanup = false
+                }
                 if let response {
                     return ["response": response]
                 }
@@ -874,6 +789,19 @@ private final class AppAgentConnection: @unchecked Sendable {
             default:
                 return ["error": "Unknown app-agent request kind: \(kind)"]
             }
+        }
+
+        do {
+            guard let request = try JSONSerialization.jsonObject(with: Data(requestLine.utf8)) as? [String: Any],
+                  let kind = request["kind"] as? String
+            else {
+                return ["error": "Invalid app-agent request"]
+            }
+
+            let deadline = try AppAgentWire.workDeadline(for: request, at: startedAt)
+            return try RequestDeadline.withDeadline(deadline) {
+                try dispatch(request, kind: kind)
+            }
         } catch {
             let message = (error as? RequestCancellation.Cancelled)?.deliveryState == .notSent
                 ? "Request cancelled before dispatch. No steps ran."
@@ -891,7 +819,7 @@ private final class AppAgentConnection: @unchecked Sendable {
                         server?.recordAdmissionTimeout(tool: tool, elapsedMs: admissionMs())
                     }
                     let failure = MacOSAppAgentProxy.mcpFailureReply(
-                        id: id, message: message, delivery: error is AppAgentAdmission.Timeout
+                        id: id, message: message, delivery: error is AppAgentAdmission.Timeout || error is AppAgentRefusal
                             ? .notSent : (error as? RequestCancellation.Cancelled)?.deliveryState ?? .outcomeUnknown
                     )
                     if let data = try? JSONSerialization.data(withJSONObject: failure) {
@@ -1053,6 +981,13 @@ enum AppAgentNativeBatch {
         case "click": return keys == ["tool", "label"] && step["label"] is String
         case "set_value": return keys == ["tool", "label", "value"] && step["label"] is String && step["value"] is String
         case "wait": return keys.isSubset(of: ["tool", "text", "timeout_ms"]) && step["text"] is String
+        case "wait_for":
+            return keys.isSubset(of: ["tool", "label", "condition", "timeout", "from_value", "equals"])
+                && step["label"] is String && step["condition"] is String
+        case "scroll":
+            return keys.isSubset(of: ["tool", "label", "direction", "unit", "max_steps", "until_visible", "pages"])
+                && step["label"] is String && step["direction"] is String
+                && (step["unit"] == nil || step["unit"] as? String == "pages")
         default: return false
         }
     }
@@ -1115,6 +1050,13 @@ enum AppAgentBrowserRead {
 
 enum AppAgentEnvironment {
     private static let requestEnvironmentKeys = OCUConfiguration.environmentKeys.union([
+        // A shared agent inherits its launcher's environment. Per-request cursor controls
+        // must never leak to a different harness or outrank that harness's saved preferences.
+        "OPEN_COMPUTER_USE_VISUAL_CURSOR", "OPEN_COMPUTER_USE_CURSOR_SPEED", "OPEN_COMPUTER_USE_APP_GLOW",
+        "OPEN_COMPUTER_USE_CURSOR_COLOR", "OPEN_COMPUTER_USE_CURSOR_FEEDBACK", "OPEN_COMPUTER_USE_CURSOR_MOTION",
+        "OPEN_COMPUTER_USE_CURSOR_LENS", "OPEN_COMPUTER_USE_CURSOR_LABEL", "OPEN_COMPUTER_USE_CURSOR_FLOAT",
+        "OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS", "OPEN_COMPUTER_USE_CURSOR_ASYNC",
+        "OPEN_COMPUTER_USE_CURSOR_TRACE_FILE", "OPEN_COMPUTER_USE_VISUAL_CURSOR_OBSERVATION_FILE",
         "OPEN_COMPUTER_USE_BROWSER", "OPEN_COMPUTER_USE_OBU_BIN",
         "OPEN_COMPUTER_USE_BROWSER_SESSION", "OPEN_COMPUTER_USE_BROWSER_PROFILE",
         "OPEN_COMPUTER_USE_BROWSER_APP", "OPEN_COMPUTER_USE_BROWSER_TRACE",
@@ -1150,7 +1092,11 @@ enum AppAgentEnvironment {
 
 }
 
-/// The app agent did not answer in time. The call is stopped; the agent and its other work are left running.
+struct AppAgentRefusal: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 /// The app agent went away mid-call (reinstall, crash or quit). The request was written, so it may have run.
 struct AppAgentConnectionClosed: LocalizedError {
     var errorDescription: String? {
@@ -1170,7 +1116,7 @@ struct AppAgentConnectionLost: LocalizedError {
     }
 }
 
-/// A cancellation can arrive while stdio is still flushing the request. Sending
+/// A cancellation can arrive while the socket is still sending the request. Sending
 /// a cancellation frame then would splice it into the request, so interrupt
 /// that connection instead. After a complete flush the normal RPC cancellation
 /// can use the same connection without discarding later queued work.
@@ -1193,7 +1139,7 @@ private final class AppAgentSocketCancellation: @unchecked Sendable {
     func cancel(disconnected: Bool) {
         lock.withLock {
             if !disconnected, frameSent, let envelope {
-                let count = envelope.withUnsafeBytes { send(descriptor, $0.baseAddress, $0.count, MSG_DONTWAIT) }
+                let count = envelope.withUnsafeBytes { send(descriptor, $0.baseAddress, $0.count, MSG_DONTWAIT | MSG_NOSIGNAL) }
                 if count == envelope.count { return }
             }
             interrupted = true
@@ -1203,19 +1149,13 @@ private final class AppAgentSocketCancellation: @unchecked Sendable {
 }
 
 final class AppAgentSocketClient: @unchecked Sendable {
-    private let file: UnsafeMutablePointer<FILE>
-    private let descriptor: Int32
+    private let channel: AppAgentChannel
+    private var descriptor: Int32 { channel.descriptor }
+    private let requestTimeout: TimeInterval
 
-    init(file: UnsafeMutablePointer<FILE>) {
-        self.file = file
-        descriptor = fileno(file)
-        _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
-        var noSigpipe: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSigpipe, socklen_t(MemoryLayout<Int32>.size))
-    }
-
-    deinit {
-        fclose(file)
+    init(owning descriptor: Int32, timeout: TimeInterval = AppAgentSocketClient.responseTimeout) {
+        channel = AppAgentChannel(owning: descriptor, readLimit: AppAgentWire.responseLimit)
+        requestTimeout = timeout
     }
 
     static func connect(path: String) -> AppAgentSocketClient? {
@@ -1224,6 +1164,7 @@ final class AppAgentSocketClient: @unchecked Sendable {
             return nil
         }
 
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let pathCapacity = MemoryLayout.size(ofValue: address.sun_path)
@@ -1246,22 +1187,25 @@ final class AppAgentSocketClient: @unchecked Sendable {
             return nil
         }
 
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { close(fd); return nil }
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard result == 0, let file = fdopen(fd, "r+") else {
-            close(fd)
-            return nil
+        if result != 0 {
+            var code: Int32 = 0
+            var size = socklen_t(MemoryLayout.size(ofValue: code))
+            guard errno == EINPROGRESS,
+                  (try? AppAgentWire.wait(fd, event: POLLOUT, until: AppAgentWire.now + 1)) != nil,
+                  getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &size) == 0, code == 0 else {
+                close(fd)
+                return nil
+            }
         }
-
-        // A hung agent must not hold the caller forever.
-        var timeout = timeval(tv_sec: Int(responseTimeout), tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
-        return AppAgentSocketClient(file: file)
+        guard fcntl(fd, F_SETFL, flags) == 0 else { close(fd); return nil }
+        return AppAgentSocketClient(owning: fd)
     }
 
     /// Seconds one request waits for an answer before its connection is closed.
@@ -1272,7 +1216,7 @@ final class AppAgentSocketClient: @unchecked Sendable {
     /// must never become the answer to a later request.
     private(set) var needsReconnect = false
 
-    private func invalidateConnection() {
+    func disconnect() {
         needsReconnect = true
         // Signal the reader immediately, so its active worker is cancelled
         // even when no later MCP request arrives to replace this client.
@@ -1280,13 +1224,22 @@ final class AppAgentSocketClient: @unchecked Sendable {
     }
 
     func request(
-        _ object: [String: Any], cancellation: RequestCancellation? = nil, rpcID: Any? = nil
+        _ object: [String: Any], cancellation: RequestCancellation? = nil, rpcID: Any? = nil,
+        timeout: TimeInterval? = nil, until limit: TimeInterval = .infinity
     ) throws -> [String: Any] {
         if needsReconnect { throw AppAgentConnectionLost() }
         if cancellation?.isCancelled == true { throw RequestCancellation.Cancelled(deliveryState: .notSent) }
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
-        guard let line = String(data: data, encoding: .utf8) else {
-            throw ComputerUseError.message("Failed to encode app-agent request.")
+        let start = AppAgentWire.now
+        let deadline = min(limit, start + min(timeout ?? requestTimeout, requestTimeout))
+        let duration = deadline - start
+        guard duration.isFinite, duration > 0 else { throw AppAgentRefusal(message: "Request deadline elapsed. Nothing was sent.") }
+        var envelope = object
+        if let kind = object["kind"] as? String, kind == "mcp" || kind == "cli" {
+            envelope[AppAgentWire.deadlineKey] = deadline - min(AppAgentWire.drainMargin, duration * 0.1)
+        }
+        let data = try JSONSerialization.data(withJSONObject: envelope, options: [.withoutEscapingSlashes])
+        guard data.count <= AppAgentWire.requestLimit else {
+            throw AppAgentRefusal(message: "Request exceeds the app agent frame limit. Nothing was sent.")
         }
         if cancellation?.isCancelled == true { throw RequestCancellation.Cancelled(deliveryState: .notSent) }
 
@@ -1296,38 +1249,28 @@ final class AppAgentSocketClient: @unchecked Sendable {
             // onCancel(nil) waits for an in-flight callback before the file can
             // be reused or closed, then exposes its final transport state.
             cancellation?.onCancel(nil)
-            if cancellationState.interruptedConnection { invalidateConnection() }
+            if cancellationState.interruptedConnection { disconnect() }
         }
         if cancellation?.isCancelled == true { throw RequestCancellation.Cancelled(deliveryState: .notSent) }
-        guard writeAgentLine(line, to: file) else {
-            invalidateConnection()
+        guard AppAgentWire.now < deadline else { throw AppAgentRefusal(message: "Request expired during encoding. Nothing was sent.") }
+        do {
+            try channel.sendFrame(data, until: deadline)
+            cancellationState.didSendFrame()
+            guard let line = try channel.reader.readLine(until: deadline) else { throw AppAgentConnectionClosed() }
+            guard let response = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
+                throw AppAgentConnectionLost()
+            }
+            if let error = response["error"] as? String {
+                if response["notSent"] as? Bool == true { throw AppAgentRefusal(message: error) }
+                throw ComputerUseError.message(error)
+            }
+            if let rpcID, !AppAgentWire.matches(response, id: rpcID) { throw AppAgentConnectionLost() }
+            return response
+        } catch {
+            disconnect()
             if cancellation?.isCancelled == true { throw RequestCancellation.Cancelled(deliveryState: .outcomeUnknown) }
-            throw AppAgentConnectionLost()
+            throw error
         }
-        cancellationState.didSendFrame()
-
-        let responseLine = readAgentLine(file)
-        // A read that hit the timeout returns what arrived so far (possibly a partial line): check it before using it.
-        if ferror(file) != 0, errno == EAGAIN || errno == EWOULDBLOCK {
-            invalidateConnection()
-            throw AppAgentResponseTimeout()
-        }
-
-        guard let responseLine,
-              let response = try? JSONSerialization.jsonObject(with: Data(responseLine.utf8)) as? [String: Any]
-        else {
-            invalidateConnection()
-            if cancellation?.isCancelled == true { throw RequestCancellation.Cancelled(deliveryState: .outcomeUnknown) }
-            // No reply at all means the agent went away (reinstall, crash or quit); a garbled reply does not.
-            if responseLine == nil { throw AppAgentConnectionClosed() }
-            throw AppAgentConnectionLost()
-        }
-
-        if let error = response["error"] as? String {
-            throw ComputerUseError.message(error)
-        }
-
-        return response
     }
 
     private static func cancellationEnvelope(id: Any?) -> Data? {
@@ -1344,119 +1287,8 @@ final class AppAgentSocketClient: @unchecked Sendable {
     /// True when the agent has closed this connection (it exited between calls). Never blocks.
     var peerClosed: Bool {
         var byte: UInt8 = 0
-        let count = recv(fileno(file), &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+        let count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
         if count == 0 { return true }
         return count < 0 && ![EAGAIN, EWOULDBLOCK, EINTR].contains(errno)
     }
-
-    func waitForDisconnect() -> Bool {
-        let deadline = ProcessInfo.processInfo.systemUptime + 3
-        var byte: UInt8 = 0
-        while ProcessInfo.processInfo.systemUptime < deadline {
-            let count = recv(fileno(file), &byte, 1, MSG_PEEK | MSG_DONTWAIT)
-            if count == 0 { return true }
-            if count < 0, ![EAGAIN, EWOULDBLOCK, EINTR].contains(errno) { return true }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        return false
-    }
-
-    func isCurrentAgent(for appURL: URL) throws -> Bool {
-        let response = try request(["kind": "agentInfo"])
-        let expectedBundleURL = appURL.standardizedFileURL
-
-        guard response["bundleURL"] as? String == expectedBundleURL.path else {
-            return false
-        }
-
-        if let expectedBuild = Bundle(url: expectedBundleURL)?.object(forInfoDictionaryKey: "OpenComputerUseBuildIdentifier") as? String,
-           !expectedBuild.isEmpty, response["buildIdentifier"] as? String != expectedBuild { return false }
-
-        guard let processStartTime = response["processStartTime"] as? TimeInterval else {
-            return false
-        }
-
-        guard let executableURL = executableURL(for: expectedBundleURL),
-              let modifiedAt = try? executableURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-        else {
-            return true
-        }
-
-        return processStartTime + 0.5 >= modifiedAt.timeIntervalSince1970
-    }
-
-    private func executableURL(for appURL: URL) -> URL? {
-        guard let bundle = Bundle(url: appURL),
-              let executableName = bundle.object(forInfoDictionaryKey: kCFBundleExecutableKey as String) as? String,
-              !executableName.isEmpty
-        else {
-            return nil
-        }
-
-        return appURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("MacOS", isDirectory: true)
-            .appendingPathComponent(executableName)
-            .standardizedFileURL
-    }
-}
-
-private final class AppAgentLineSource: @unchecked Sendable {
-    private let file: UnsafeMutablePointer<FILE>
-
-    init(file: UnsafeMutablePointer<FILE>) { self.file = file }
-
-    func read(into requests: MCPRequestStream, output: UnsafeMutablePointer<FILE>) {
-        defer { fclose(file) }
-        while let line = readAgentLine(file) {
-            let intake = autoreleasepool {
-                let envelope = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-                let rpc = envelope?["kind"] as? String == "mcp" ? envelope?["line"] as? String : nil
-                return requests.intake(line, rpcLine: rpc)
-            }
-            switch intake {
-            case .accepted:
-                continue
-            case .busy:
-                // Refuse this request only. The active request keeps running and the connection stays open.
-                if let reply = MCPRequestStream.busyEnvelope(for: line) { writeAgentLine(reply, to: output) }
-            case .closed:
-                shutdown(fileno(file), SHUT_RDWR)
-                requests.disconnect()
-                return
-            }
-        }
-        requests.disconnect()
-    }
-}
-
-private func readAgentLine(_ file: UnsafeMutablePointer<FILE>) -> String? {
-    var bytes: [UInt8] = []
-
-    while true {
-        let character = fgetc(file)
-        if character == EOF {
-            return bytes.isEmpty ? nil : String(decoding: bytes, as: UTF8.self)
-        }
-        if character == 10 {
-            // Lossy decode: a bad byte makes that request fail with an error reply, not end the connection.
-            return String(decoding: bytes, as: UTF8.self)
-        }
-        bytes.append(UInt8(character))
-    }
-}
-
-private func writeAgentLine(_ object: [String: Any], to file: UnsafeMutablePointer<FILE>) {
-    if let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]),
-       let line = String(data: data, encoding: .utf8)
-    {
-        writeAgentLine(line, to: file)
-    }
-}
-
-@discardableResult
-private func writeAgentLine(_ line: String, to file: UnsafeMutablePointer<FILE>) -> Bool {
-    let output = line + "\n"
-    let written = output.withCString { pointer in fputs(pointer, file) != EOF }
-    return written && fflush(file) == 0
 }

@@ -228,9 +228,9 @@ final class TrajectoryLog: @unchecked Sendable {
             object["batch_steps"] = batchReceipt.steps.count
             object["batch_failed"] = isError
             object["decision_hint"] = batchReceipt.decisionHint
-            object["batch_step_receipts"] = batchReceipt.steps.enumerated().map { offset, step in
-                step.metadata(number: offset + 1)
-            }
+            object["batch_step_receipts"] = batchReceipt.stepMetadata
+            object["batch_original_step_numbers"] = batchReceipt.originalStepNumbers
+            object["batch_original_total_steps"] = batchReceipt.originalTotalSteps
             object["batch_stop_code"] = batchReceipt.stop?.rawValue
             object["batch_recovery"] = batchReceipt.recovery
             object["batch_not_run"] = batchReceipt.totalSteps - batchReceipt.steps.count
@@ -590,6 +590,19 @@ final class TrajectoryLog: @unchecked Sendable {
         /// Full click details remain available to the opt-in content log after the reply is compacted.
         var fullStepReport: String?
         var wantsCompactMetadata = false
+        /// Indices into steps stay local. Every external step reference uses the
+        /// original expanded plan, even when resuming an already resumed batch.
+        var originalStepNumbers: [Int]?
+        var originalTotalSteps: Int?
+
+        func number(at offset: Int) -> Int {
+            guard let originalStepNumbers, originalStepNumbers.indices.contains(offset) else { return offset + 1 }
+            return originalStepNumbers[offset]
+        }
+
+        var stepMetadata: [[String: Any]] {
+            steps.enumerated().map { $0.element.metadata(number: number(at: $0.offset)) }
+        }
 
         var canSummarizeSteps: Bool {
             guard wantsCompactMetadata, stop == nil, observation != .failed,
@@ -613,11 +626,26 @@ final class TrajectoryLog: @unchecked Sendable {
             return steps.contains { [.acknowledged, .verified].contains($0.deliveryState) } ? .acknowledged : .notSent
         }
 
+        /// Keep live recovery advice in agreement with the saved checkpoint.
+        static func requiresInspection(delivery: DeliveryState, failed: Bool, observation: String?, verdict: String?) -> Bool {
+            delivery == .acknowledged && (failed || observation == BatchEffects.Receipt.noEffectSeen.rawValue
+                || verdict == ClickVerifier.Verdict.noEffectSeen.rawValue)
+        }
+
         /// Recovery uses expanded step numbers, which can differ from the caller's input array.
         var recovery: [String: Any]? {
+            if stop != nil, let index = steps.firstIndex(where: { $0.deliveryState == .outcomeUnknown || $0.observation == .outcomeUnknown }) {
+                return ["action": "inspect_before_retry", "step": number(at: index)]
+            }
+            if stop != nil, let index = steps.firstIndex(where: { step in
+                Self.requiresInspection(delivery: step.deliveryState, failed: step.failureCode != nil,
+                                        observation: step.observation?.rawValue, verdict: step.verification?.rawValue)
+            }) {
+                return ["action": "inspect_result", "step": number(at: index)]
+            }
             if stop == .timeBudget || stop == .windowChanged {
                 guard steps.count < totalSteps else { return nil }
-                return ["action": "refresh_then_continue", "step": steps.count + 1]
+                return ["action": "refresh_then_continue", "step": number(at: steps.count)]
             }
             if stop != nil, let last = steps.last, last.failureCode != nil {
                 let action: String
@@ -626,7 +654,7 @@ final class TrajectoryLog: @unchecked Sendable {
                 case .reconcileFirst: action = "inspect_before_retry"
                 case .doNotRetry: action = "inspect_result"
                 }
-                return ["action": action, "step": steps.count]
+                return ["action": action, "step": number(at: steps.count - 1)]
             }
             if stop != nil || doneCheck == .unmet || doneCheck == .weakEvidence || observation == .failed {
                 return ["action": "inspect_result"]

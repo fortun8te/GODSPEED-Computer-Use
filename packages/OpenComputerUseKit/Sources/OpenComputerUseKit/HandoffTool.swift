@@ -46,7 +46,10 @@ enum HandoffTool {
             throw ComputerUseError.invalidArguments("handoff needs \"goal\" (one bounded subtask)")
         }
         var doneWhen = try DoneCheck.parse(arguments["done_when"])
-        guard !doneWhen.contains(where: \.requiresBaseline) else {
+        guard !doneWhen.contains(where: { condition in
+            if case .control = condition { return true }
+            return condition.requiresBaseline
+        }) else {
             throw ComputerUseError.invalidArguments("Use batch for a change-aware done_when check.")
         }
         guard !doneWhen.isEmpty else {

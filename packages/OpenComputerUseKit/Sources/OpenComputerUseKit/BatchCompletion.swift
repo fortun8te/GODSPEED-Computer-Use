@@ -17,6 +17,14 @@ struct BatchCompletion {
         var canProveAbsence: Bool
         var observedFields: [DoneCheck.Field]? = nil
         var browserDocument: BrowserDocumentIdentity? = nil
+        var controls: [NativeControlState] = []
+
+        func control(_ label: String) -> NativeControlState? {
+            guard case .native = target, canProveAbsence else { return nil }
+            let name = DoneCheck.normalizedFieldLabel(label)
+            let matches = controls.filter { DoneCheck.normalizedFieldLabel($0.label) == name }
+            return matches.count == 1 ? matches.first : nil
+        }
 
         func fieldValue(_ label: String) -> String? {
             if case .browser = target {
@@ -186,6 +194,11 @@ struct BatchCompletion {
         case .text(let text): return meets(.appeared(text), after: after)
         case .field(let label, let value): return meets(.fieldChanged(label: label, equals: value), after: after)
         case .gone(let label): return meets(.disappeared(label), after: after)
+        case .control(let label, let state):
+            guard let before, let after, before.target == after.target,
+                  let previous = before.control(label), let current = after.control(label),
+                  previous.representsSameControl(as: current) else { return false }
+            return previous.matches(state) == false && current.matches(state) == true
         case .urlContains(let part):
             guard let before, let after, before.target == after.target,
                   let previous = before.url, let current = after.url else { return false }
@@ -225,7 +238,8 @@ struct BatchCompletion {
         return Observation(
             target: .native(pid: binding.app.pid, launch: launch, window: binding.id),
             screen: appHeader + screen.joined(separator: "\n"), canProveAbsence: complete,
-            observedFields: snapshot.completionFields
+            observedFields: snapshot.completionFields,
+            controls: snapshot.elements.values.compactMap(\.completionControl)
         )
     }
 

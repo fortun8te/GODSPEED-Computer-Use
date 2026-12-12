@@ -67,11 +67,14 @@ func verifySetValueReadBack(
     now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
     sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
 ) throws {
-    let deadline = now() + 0.6
+    let deadline = now() + min(0.6, max(0, RequestDeadline.remaining ?? 0.6))
     while true {
+        try RequestDeadline.check(.acknowledged)
         try validate()
+        try RequestDeadline.check(.acknowledged)
         let matches = setValueMatches(requested: requested, actual: read())
         try validate()
+        try RequestDeadline.check(.acknowledged)
         if matches { return }
         let remaining = deadline - now()
         guard remaining > 0 else {

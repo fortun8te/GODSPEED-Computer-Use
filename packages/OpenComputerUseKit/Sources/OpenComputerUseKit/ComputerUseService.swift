@@ -228,7 +228,8 @@ func makeVisualCursorTarget(
                 layer: targetWindowLayer ?? 0,
                 windowLocalPoint: CGPoint(x: localFrame.midX, y: localFrame.midY),
                 windowBounds: windowBounds,
-                frameSource: windowElement.map(CursorFrameSource.init)
+                frameSource: windowElement.map(CursorFrameSource.init),
+                controlSize: localFrame.size
             )
         }
     )
@@ -741,6 +742,11 @@ public final class ComputerUseService {
     @TaskLocal static var skipsVerifiedSelectionSettle = false
     @TaskLocal static var mayResolvePinnedLabelBeforeValidation = false
 
+    private struct ObservedRoot {
+        let element: AXUIElement
+        let title: String?
+    }
+    private var windowHistory = ObservedWindowHistory<ObservedRoot>()
     private var snapshotsByApp: [String: AppSnapshot] = [:]
     /// Counts stored reads; the label-miss cache treats each count as one snapshot generation.
     private var snapshotStoreCount = 0
@@ -765,6 +771,7 @@ public final class ComputerUseService {
     public func clearQueryIndexes() { targetedElements.clear() }
 
     func clearSnapshotRefs() {
+        windowHistory.clear()
         for key in Array(snapshotsByApp.keys) {
             snapshotsByApp[key]?.elementRefs = nil
         }
@@ -1576,45 +1583,89 @@ public final class ComputerUseService {
         default: CGVector(dx: 1, dy: 0)
         }
         let target = visualCursorTarget(for: record, snapshot: snapshot)
-        try withVisualFeedback(.scroll(direction), at: target) {
-            var scrolledByAccessibility = false
-            if let repeatCount = integralScrollPageCount(pages),
-               let rawAction = record.rawActions.first(where: { $0.caseInsensitiveCompare("AXScroll\(normalized.capitalized)ByPage") == .orderedSame }),
-               let element = record.element {
-                let outcome = try scrollPagesByAccessibility(element, action: rawAction, count: repeatCount)
-                if let refusal = outcome.refusal {
-                    // Some pages moved: stop and say so, rather than repeating the scroll by another route.
-                    if outcome.done > 0 {
-                        throw ComputerUseError.stateUnavailable(scrollPagesRefusedMessage(done: outcome.done, requested: repeatCount, error: refusal))
+        let verified = try withVisualFeedback(.scroll(direction), at: target) {
+            if let count = integralScrollPageCount(pages), let element = record.element {
+                if let window = snapshot.windowElement,
+                   let area = scrollAncestor(of: element, in: window, includingSelf: true),
+                   try performScrollbarPages(snapshot: snapshot, area: area, direction: normalized, count: count) {
+                    return true
+                }
+                if let action = record.rawActions.first(where: { $0.caseInsensitiveCompare("AXScroll\(normalized.capitalized)ByPage") == .orderedSame }) {
+                    let outcome = try scrollPagesByAccessibility(element, action: action, count: count)
+                    if let refusal = outcome.refusal {
+                        // An AX timeout can follow an actual scroll. Never convert it to a second route.
+                        throw ComputerUseError.stateUnavailable(scrollPagesRefusedMessage(done: outcome.done, requested: count, error: refusal))
                     }
-                } else {
-                    scrolledByAccessibility = true
+                    return false
                 }
             }
-
-            if !scrolledByAccessibility {
-                if StrictBackground.enabled() {
-                    throw ComputerUseError.backgroundUnsupported("This element cannot scroll by whole pages through accessibility.")
-                }
-                guard Self.requiredWindowID == nil else {
-                    throw ComputerUseError.stateUnavailable("This element cannot scroll by whole pages through accessibility in the bound window.")
-                }
-                // Refused before the first page, or not a page-scrolling element: a scroll-wheel event over its frame.
-                guard let point = try globalPoint(for: record, snapshot: snapshot) else {
-                    throw ComputerUseError.stateUnavailable("element \(elementIndex) has no scrollable frame")
-                }
-                try performScrollEvent(
-                    at: point,
-                    direction: normalized,
-                    pages: pages,
-                    targetDescription: "element_index=\(elementIndex)",
-                    snapshot: snapshot
-                )
+            guard !StrictBackground.enabled(), Self.requiredWindowID == nil else {
+                throw ComputerUseError.backgroundUnsupported("No accessibility page action or usable page button in this scroll area.")
             }
+            guard let point = try globalPoint(for: record, snapshot: snapshot) else {
+                throw ComputerUseError.notSent("element \(elementIndex) has no scrollable frame")
+            }
+            try performScrollEvent(at: point, direction: normalized, pages: pages,
+                                   targetDescription: "element_index=\(elementIndex)", snapshot: snapshot)
+            return false
         }
 
-        pauseBeforeReadBack(0.1, windowID: snapshot.targetWindowID, window: snapshot.windowElement)
-        return try actionResult(for: query)
+        if !verified { pauseBeforeReadBack(0.1, windowID: snapshot.targetWindowID, window: snapshot.windowElement) }
+        do {
+            let result = try actionResult(for: query)
+            return verified ? result.replacingContent(result.content, deliveryState: .verified) : result
+        } catch {
+            throw ComputerUseError.acknowledged("Scroll delivered. Inspect the window before another scroll. \(SmartSteps.messageText(error))")
+        }
+    }
+
+    /// False means there is no such AX affordance and no input was attempted.
+    /// Once the first press starts, only success or an explicit error may leave this route.
+    private func performScrollbarPages(snapshot: AppSnapshot, area: AXUIElement, direction: String, count: Int) throws -> Bool {
+        let page = NativePageScroll(direction: direction)
+        guard let window = snapshot.windowElement, let id = snapshot.targetWindowID,
+              let bar = Self.elementAttribute(area, page.attribute),
+              stringValue(of: bar, attribute: kAXRoleAttribute) == kAXScrollBarRole as String else { return false }
+        let requested = "AXScroll\(direction.capitalized)ByPage"
+        let action = copyActions(for: area)?.first { $0.caseInsensitiveCompare(requested) == .orderedSame }
+        var pageButton: AXUIElement?
+        if action == nil {
+            let buttons = copyChildren(of: bar).filter {
+                stringValue(of: $0, attribute: kAXSubroleAttribute) == page.subrole
+            }
+            guard !buttons.isEmpty else { return false }
+            guard buttons.count == 1, let button = buttons.first,
+                  stringValue(of: button, attribute: kAXRoleAttribute) == kAXButtonRole as String,
+                  copyActions(for: button)?.contains(kAXPressAction) == true else {
+                throw ComputerUseError.backgroundUnsupported("The scrollbar has no unique page button for this direction.")
+            }
+            pageButton = button
+        }
+        func validate() throws {
+            try requireUsableComputerUseSession()
+            guard let current = try? SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: id),
+                  CFEqual(current.windowElement, window), SnapshotBuilder.belongsToWindow(area, window: window),
+                  let live = Self.elementAttribute(area, page.attribute), CFEqual(live, bar),
+                  SnapshotBuilder.belongsToWindow(bar, window: window) else {
+                throw ComputerUseError.notSent("The original scroll area or scrollbar is no longer in this window.")
+            }
+        }
+        try page.perform(count: count, position: {
+            try validate()
+            return nativeObservedValue(bar).flatMap(Double.init)
+        }, press: {
+            if let action {
+                try RequestDeadline.check()
+                return AXUIElementPerformAction(area, action as CFString)
+            }
+            guard let button = pageButton, let parent = copyParent(of: button), CFEqual(parent, bar),
+                  stringValue(of: button, attribute: kAXSubroleAttribute) == page.subrole else {
+                throw ComputerUseError.notSent("The scroll area’s page button changed.")
+            }
+            try RequestDeadline.check()
+            return AXUIElementPerformAction(button, kAXPressAction as CFString)
+        })
+        return true
     }
 
     func scroll(app query: String, direction: String, elementIndex: String, chunks: ScrollChunks) throws -> ToolCallResult {
@@ -1664,14 +1715,10 @@ public final class ComputerUseService {
             _ = try validate()
             let before = try position()
             if chunks.unit == .pages {
-                let requested = "AXScroll\(direction.capitalized)ByPage"
-                guard let action = copyActions(for: area)?.first(where: { $0.caseInsensitiveCompare(requested) == .orderedSame }) else {
-                    throw ComputerUseError.backgroundUnsupported("This area exposes no AX page scroll. Try unit points or lines.")
+                guard try performScrollbarPages(snapshot: snapshot, area: area, direction: direction, count: 1) else {
+                    throw ComputerUseError.backgroundUnsupported("No AX page action or scrollbar page button. Try unit points or lines.")
                 }
-                let status = AXUIElementPerformAction(area, action as CFString)
-                guard status == .success else {
-                    throw ComputerUseError.stateUnavailable("AX scroll returned \(status.rawValue). Check the position before trying another step.")
-                }
+                return true
             } else {
                 guard let frame = localFrame(of: area, windowBounds: bounds) else {
                     throw ComputerUseError.stateUnavailable("The scroll area has no current frame.")
@@ -1685,15 +1732,31 @@ public final class ComputerUseService {
                 try BackgroundDragDispatcher.scroll(target: .init(start: location, end: location, windowBounds: bounds, windowID: id, pid: snapshot.app.pid),
                                                     direction: direction, unit: chunks.unit, size: chunks.size)
             }
-            // Allow a short asynchronous AX update before treating this chunk as stalled.
-            for _ in 0..<3 {
-                Thread.sleep(forTimeInterval: 0.05)
-                _ = try validate()
-                if try position() != before { return true }
+            // The input has been posted. Losing the position or window at this
+            // point must not produce a "nothing sent" receipt.
+            do {
+                for _ in 0..<3 {
+                    try RequestDeadline.check(.acknowledged)
+                    Thread.sleep(forTimeInterval: min(0.05, max(0, RequestDeadline.remaining ?? 0.05)))
+                    try RequestDeadline.check(.acknowledged)
+                    _ = try validate()
+                    let next = try position()
+                    if next != before {
+                        guard (direction == "down" || direction == "right") ? next > before : next < before else {
+                            throw ComputerUseError.acknowledged("The area moved in the opposite direction. Inspect its current position.")
+                        }
+                        return true
+                    }
+                }
+            } catch {
+                if ToolCallResult.delivery(of: error) == .notSent {
+                    throw ComputerUseError.acknowledged("Scroll posted. Position unavailable. Check the area before continuing.")
+                }
+                throw error
             }
             return false
         })
-        return .text(try outcome.reply(label: chunks.untilVisible))
+        return .text(try outcome.reply(label: chunks.untilVisible), deliveryState: outcome.delivery)
     }
 
     func zoomControl(app query: String, elementIndex: String, increase: Bool) throws -> ToolCallResult {
@@ -1727,18 +1790,25 @@ public final class ComputerUseService {
     }
 
     func waitForControl(app query: String, wait: ControlWait) throws -> ToolCallResult {
+        try prepareNamedWindow(query)
         // A label wait searches live AX controls in the same bound root on each poll.
         // Layout changes while a control appears do not invalidate window identity.
         let snapshot = try currentSnapshot(for: query, needScreenshot: false, recoveryPolicy: .readOnly,
                                            requireStableBounds: false)
-        return .text(try waitForControl(in: snapshot, wait: wait))
+        return .text(try waitForControl(in: snapshot, wait: wait), deliveryState: .notSent)
     }
 
     private func waitForControl(in snapshot: AppSnapshot, wait: ControlWait) throws -> String {
         guard let id = snapshot.targetWindowID, let window = snapshot.windowElement else {
             throw ComputerUseError.backgroundUnsupported("This wait requires an observed native window.")
         }
-        let reply = try wait.run { () -> ControlWait.Sample<AXWaitIdentity> in
+        let monitor = AXChangeMonitor.shared
+        let pid = snapshot.app.pid
+        var generation = monitor.track(pid)
+        let reply = try wait.run(pause: { duration in
+            monitor.awaitChange(pid: pid, since: generation, upTo: duration)
+        }) { () -> ControlWait.Sample<AXWaitIdentity> in
+            generation = monitor.generation(pid)
             try requireUsableComputerUseSession()
             let context = try SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: id)
             guard CFEqual(context.windowElement, window) else {
@@ -1750,11 +1820,22 @@ public final class ComputerUseService {
             if search.records.isEmpty {
                 return search.truncated ? .unreadable : .absent
             }
-            guard wait.condition == .valueChanged else { return .present }
+            guard wait.condition.needsValue || wait.condition.state != nil else { return .present }
             guard !search.truncated, search.records.count == 1, let record = search.records.first,
-                  let element = record.element, let value = nativeObservedValue(element) else {
-                return .unreadable
+                  let element = record.element, SnapshotBuilder.belongsToWindow(element, window: window),
+                  let name = [record.title, stringValue(of: element, attribute: kAXDescriptionAttribute), record.identifier]
+                    .compactMap({ $0 }).first(where: { !$0.isEmpty }),
+                  DoneCheck.normalizedFieldLabel(name) == DoneCheck.normalizedFieldLabel(wait.label) else { return .unreadable }
+            if let state = wait.condition.state {
+                guard let role = record.role, NativeControlState.canRepresent(role) else { return .unreadable }
+                let control = NativeControlState.read(label: name, role: role, identifier: record.identifier) { key in
+                    var raw: CFTypeRef?
+                    return AXUIElementCopyAttributeValue(element, key as CFString, &raw) == .success ? raw : nil
+                }
+                guard let matches = control.matches(state) else { return .unreadable }
+                return .state(AXWaitIdentity(element: element), matches)
             }
+            guard let value = nativeObservedValue(element) else { return .unreadable }
             return .value(AXWaitIdentity(element: element), value)
         }
         return reply
@@ -2525,12 +2606,25 @@ public final class ComputerUseService {
     }
 
     public func pressKey(app query: String, key: String, keyMethod: KeyMethod = .auto) throws -> ToolCallResult {
-        // The cursor shows the key as a keycap beside the arrow (when the cursor is on screen).
-        if VisualCursorSupport.isEnabled {
-            VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.showKey(key) }
-        }
         let recoveryPolicy = backgroundOnlyMode() ? .readOnly : keyActionSnapshotRecoveryPolicy(for: keyMethod)
         let snapshot = try currentSnapshot(for: query, needScreenshot: false, recoveryPolicy: recoveryPolicy)
+        let scope = CursorEventTarget(windowID: snapshot.targetWindowID, pid: snapshot.app.pid)
+        CursorCallSignal.note(scope)
+        let result = try deliverKey(app: query, key: key, keyMethod: keyMethod, snapshot: snapshot, recoveryPolicy: recoveryPolicy)
+        if VisualCursorSupport.isEnabled, !result.isError, result.deliveryState != .notSent {
+            // Use geometry already in the snapshot. No extra AX lookup to position a key.
+            if let focused = snapshot.focusedElement,
+               let record = snapshot.elements.values.first(where: { $0.element.map { CFEqual($0, focused) } == true }),
+               let cursor = visualCursorTarget(for: record, snapshot: snapshot) {
+                moveVisualCursor(to: cursor)
+            }
+            VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.showKey(key, target: scope) }
+        }
+        return result
+    }
+
+    private func deliverKey(app query: String, key: String, keyMethod: KeyMethod, snapshot: AppSnapshot,
+                            recoveryPolicy: SnapshotRecoveryPolicy) throws -> ToolCallResult {
         if let action = PrivateClipboard.Action(key: key) {
             return try nativeClipboard(action, snapshot: snapshot, query: query, keyMethod: keyMethod)
         }
@@ -2686,12 +2780,24 @@ public final class ComputerUseService {
             return try pressKey(app: query, key: key)
         }
         try requireUsableComputerUseSession()
-        // A menu command moves no pointer: its path shows in the cursor's state pill ("File › Save").
-        if VisualCursorSupport.isEnabled {
-            let label = String(titles.suffix(2).joined(separator: " › ").prefix(28))
-            VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.showLabel(label) }
-        }
         let app = try AppDiscovery.resolveRunning(query)
+        let result = try deliverMenu(app: app, titles: titles)
+        if VisualCursorSupport.isEnabled, !result.isError, result.deliveryState != .notSent {
+            // A menu is app-wide. Decorate a cursor only if the destination is unambiguous.
+            let pid = app.pid
+            let id = Self.requiredWindowID ?? CursorEventTarget.menuWindow(pid: pid, windows:
+                CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+            if let id {
+                let scope = CursorEventTarget(windowID: id, pid: pid)
+                CursorCallSignal.note(scope)
+                let label = String(titles.suffix(2).joined(separator: " › ").prefix(28))
+                VisualCursorSupport.performCursorAnimation { SoftwareCursorOverlay.showLabel(label, target: scope) }
+            }
+        }
+        return result
+    }
+
+    private func deliverMenu(app: RunningAppDescriptor, titles: [String]) throws -> ToolCallResult {
         // Finder's selection commands are disabled in a background Finder's menus; its scripting does them.
         if NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier == "com.apple.finder",
            let last = titles.last?.lowercased().replacingOccurrences(of: "…", with: "").trimmingCharacters(in: .whitespaces) {
@@ -2819,6 +2925,40 @@ public final class ComputerUseService {
             throw ComputerUseError.notSent("The person is focused in this field, so nothing was sent. Wait for them to pause, or write a different field.")
         }
 
+        if Self.isToggleRole(record.role) {
+            guard Self.expectedSetValue == nil, let window = snapshot.windowElement, let id = snapshot.targetWindowID else {
+                throw ComputerUseError.notSent("Cannot use a text-field precondition for a toggle or an unbound control.")
+            }
+            let target = visualCursorTarget(for: record, snapshot: snapshot)
+            let effect = try ToggleAssignment.apply(value, role: record.role, read: {
+                try requireUsableComputerUseSession()
+                guard let live = try? SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: id, matchingRoot: window),
+                      CFEqual(live.windowElement, window), SnapshotBuilder.belongsToWindow(element, window: window),
+                      stringValue(of: element, attribute: kAXRoleAttribute) == record.role else { return nil }
+                let state = NativeControlState.read(label: "", role: record.role ?? "", identifier: record.identifier) { attribute in
+                    var raw: CFTypeRef?
+                    return AXUIElementCopyAttributeValue(element, attribute as CFString, &raw) == .success ? raw : nil
+                }
+                return state.checked ?? (record.role == "AXRadioButton" ? state.selected : nil)
+            }, press: {
+                try refuseDisabledControl(record, elementIndex: elementIndex)
+                guard copyActions(for: element)?.contains(kAXPressAction) == true else {
+                    throw ComputerUseError.notSent("The toggle does not offer a direct accessibility action.")
+                }
+                try RequestCancellation.check(delivery: .notSent)
+                try requireUsableComputerUseSession()
+                moveVisualCursor(to: target)
+                try RequestDeadline.check()
+                let response = AXUIElementPerformAction(element, kAXPressAction as CFString)
+                pulseVisualCursor(at: target, clickCount: 1, mouseButton: .left)
+                return response
+            })
+            if effect == .notSent { return .text("Already in the requested state. No input needed.", deliveryState: .notSent) }
+            return try Self.verifiedSetValueResult(verified: true) {
+                try actionResult(for: query, recoveryPolicy: .readOnly)
+            }
+        }
+
         // Some fields refuse a direct value or even the question (web and Electron editors answer the settable
         // check with an error). A text field is then filled the way a person does it: focus, select all, type.
         let settable = (try? isSettableForSetValue(element: element, attribute: kAXValueAttribute)) ?? false
@@ -2834,6 +2974,7 @@ public final class ComputerUseService {
             throw ComputerUseError.message(nonSettableSetValueErrorMessage + setValueFallbackHint)
         }
 
+        let assignment = try NativeControlValue.prepare(value, role: record.role, element: element)
         var cursorTarget = Self.requiredWindowID == nil ? visualCursorTarget(for: record, snapshot: snapshot) : nil
         moveVisualCursor(to: cursorTarget)
 
@@ -2846,14 +2987,14 @@ public final class ComputerUseService {
                     throw ComputerUseError.notSent("The field no longer matches the expected current value. Nothing was sent.")
                 }
             }
+            try RequestDeadline.check()
             delivery = .outcomeUnknown
-            let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString)
+            let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, assignment.payload)
             guard result == .success else {
                 throw ComputerUseError.message("AXUIElementSetAttributeValue failed with \(result.rawValue)")
             }
 
             delivery = .acknowledged
-            if Self.requiredWindowID != nil { moveVisualCursor(to: cursorTarget) }
             try requireUsableComputerUseSession()
             if Self.requiredWindowID != nil {
                 cursorTarget = visualCursorTarget(for: record, snapshot: snapshot)
@@ -2862,11 +3003,14 @@ public final class ComputerUseService {
             // A password field's value is never read back: AppKit answers "" whatever it holds, so the check failed a
             // write that had worked and invited sending it again.
             if !isSecureTextField(subrole: stringValue(of: element, attribute: kAXSubroleAttribute)) {
-                try verifySetValueReadBack(requested: value, elementIndex: elementIndex, read: {
+                try verifySetValueReadBack(requested: assignment.expected, elementIndex: elementIndex, read: {
                     // Direct AX reads: never verify against a cached snapshot value.
                     var actual: CFTypeRef?
                     return AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &actual) == .success ? actual : nil
-                }, validate: { try requireUsableComputerUseSession() })
+                }, validate: {
+                    try RequestCancellation.check(delivery: .acknowledged)
+                    try requireUsableComputerUseSession()
+                })
                 delivery = .verified
             }
         } catch {
@@ -3197,6 +3341,7 @@ public final class ComputerUseService {
                     try requireUsableComputerUseSession()
                 } catch {
                     snapshotsByApp.removeAll()
+                    windowHistory.clear()
                     throw error
                 }
             }
@@ -3212,6 +3357,31 @@ public final class ComputerUseService {
                                    observation: needScreenshot ? .defaults : SnapshotObservationOptions(includeAX: true, includeScreenshot: false))
     }
 
+    /// Re-enter only a root this client actually saw. A prior read of another
+    /// window must not redirect a label or turn an expired index into a new one.
+    private func prepareNamedWindow(_ query: String) throws {
+        guard let id = Self.requiredWindowID, Self.requiredRefGeneration == nil,
+              snapshotsByApp[query.lowercased()]?.observedWindowID != id else { return }
+        try RequestCancellation.check(delivery: .notSent)
+        try requireUsableComputerUseSession()
+        guard let app = try? AppDiscovery.resolveRunning(query),
+              let previous = windowHistory.root(for: id, app: TargetedAppIdentity(app: app)) else {
+            throw windowBindingError(id, reason: "No current observation of this process and window on this connection")
+        }
+        guard let live = try? SnapshotBuilder.resolveTargetWindow(for: app, windowID: id, matchingRoot: previous.element),
+              live.windowID == id, CFEqual(live.windowElement, previous.element) else {
+            throw windowBindingError(id, reason: "The original accessibility window is unavailable")
+        }
+        guard let fresh = try? SnapshotBuilder.build(for: app, recoveryPolicy: .readOnly,
+                  observation: SnapshotObservationOptions(includeAX: true, includeScreenshot: false), windowID: id),
+              let element = fresh.windowElement, fresh.observedWindowID == id,
+              CFEqual(element, previous.element), previous.title == fresh.windowTitle else {
+            throw windowBindingError(id, reason: "The refreshed root or document no longer matches the observation")
+        }
+        try RequestCancellation.check(delivery: .notSent)
+        rememberSnapshot(fresh, for: query)
+    }
+
     /// Element index for the first of `labels` (a title, AX identifier, or value-as-title; then aliases)
     /// in the app's current window. Clickable roles win over others; a partial match (3+ characters)
     /// is the last resort. A miss re-reads the window once, so an item that appeared after an earlier
@@ -3220,6 +3390,7 @@ public final class ComputerUseService {
     func resolveLabel(app query: String, labels: [String], strict: Bool = false,
                       recoveryPolicy: SnapshotRecoveryPolicy = .allowActivation,
                       allowCachedLabelForAction: Bool = false, writingValue: Bool = false) throws -> ElementRecord {
+        try prepareNamedWindow(query)
         // Compared without spaces, so "All Clear" matches the identifier "AllClear".
         func norm(_ s: String?) -> String {
             (s ?? "").replacingOccurrences(of: " External link", with: "").lowercased().filter { !$0.isWhitespace }
@@ -3494,6 +3665,9 @@ public final class ComputerUseService {
                 invalidatedSnapshotAliases.insert(alias)
             }
             targetedElements.removeAll(forPIDs: pids)
+            windowHistory.remove(processes: pids)
+        } else if let binding = snapshot.nativeWindow, let element = snapshot.windowElement {
+            windowHistory.observe(binding, root: ObservedRoot(element: element, title: snapshot.windowTitle))
         }
 
         let keys = Set([
@@ -4721,6 +4895,7 @@ public final class ComputerUseService {
             return
         }
 
+        CursorCallSignal.note(.init(windowID: target.window?.windowID))
         VisualCursorSupport.performCursorAnimation(kind: .move) {
             SoftwareCursorOverlay.moveCursor(to: target.point, in: target.window, anchor: target.anchor)
         }
@@ -4731,6 +4906,7 @@ public final class ComputerUseService {
             return
         }
 
+        CursorCallSignal.note(.init(windowID: target.window?.windowID))
         VisualCursorSupport.performCursorAnimation {
             SoftwareCursorOverlay.settle(at: target.point, in: target.window, anchor: target.anchor)
         }
@@ -4768,6 +4944,7 @@ public final class ComputerUseService {
             return
         }
 
+        CursorCallSignal.note(.init(windowID: target.window?.windowID))
         VisualCursorSupport.performCursorAnimation {
             SoftwareCursorOverlay.pulseClick(
                 at: target.point,
@@ -4810,7 +4987,13 @@ public final class ComputerUseService {
     private func scrollPagesByAccessibility(_ element: AXUIElement, action: String, count: Int) throws -> (done: Int, refusal: AXError?) {
         var done = 0
         for _ in 0..<count {
-            try requireUsableComputerUseSession()
+            try RequestCancellation.check(delivery: done == 0 ? .notSent : .acknowledged)
+            do { try requireUsableComputerUseSession() }
+            catch {
+                if done > 0 { throw ComputerUseError.acknowledged("Scroll interrupted after \(done) pages.") }
+                throw error
+            }
+            try RequestDeadline.check(done == 0 ? .notSent : .acknowledged)
             let result = AXUIElementPerformAction(element, action as CFString)
             guard result == .success else {
                 return (done, result)

@@ -18,6 +18,7 @@ final class ElementRecord {
     /// What the snapshot showed at this index, checked before any action on it; nil where no check applies.
     let identity: ElementIdentity?
     let completionField: DoneCheck.Field?
+    let completionControl: NativeControlState?
 
     init(
         index: Int,
@@ -31,7 +32,8 @@ final class ElementRecord {
         prettyActions: [String],
         isSyntheticText: Bool = false,
         identity: ElementIdentity? = nil,
-        completionField: DoneCheck.Field? = nil
+        completionField: DoneCheck.Field? = nil,
+        completionControl: NativeControlState? = nil
     ) {
         self.index = index
         self.identifier = identifier
@@ -45,6 +47,7 @@ final class ElementRecord {
         self.isSyntheticText = isSyntheticText
         self.identity = identity
         self.completionField = completionField
+        self.completionControl = completionControl
     }
 }
 
@@ -1343,8 +1346,19 @@ private struct TreeRenderer {
         if ComputerUseService.typingRoles.contains(SmartSteps.roleKey(role)), let name = identity.name {
             completionField = DoneCheck.Field(label: name, value: isSecureTextField(subrole: subrole)
                 ? nil : attributeValue(of: root, attribute: kAXValueAttribute) as? String)
+        } else if let name = identity.name, NativeControlState.numericRoles.contains(role),
+                  let number = attributeValue(of: root, attribute: kAXValueAttribute) as? NSNumber, number.doubleValue.isFinite {
+            completionField = .init(label: name, value: number.stringValue)
         } else {
             completionField = nil
+        }
+        let control = identity.name.flatMap { name -> NativeControlState? in
+            guard NativeControlState.canRepresent(role) else { return nil }
+            var state = NativeControlState.read(label: name, role: role, identifier: identity.identifier) {
+                attributeValue(of: root, attribute: $0)
+            }
+            state.identity = .init(element: root)
+            return state
         }
 
         let record = ElementRecord(
@@ -1356,7 +1370,8 @@ private struct TreeRenderer {
             rawActions: actions,
             prettyActions: prettyActions,
             identity: identity,
-            completionField: completionField
+            completionField: completionField,
+            completionControl: control
         )
         records[index] = record
 

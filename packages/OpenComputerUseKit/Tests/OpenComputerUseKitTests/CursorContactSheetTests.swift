@@ -22,7 +22,7 @@ final class CursorContactSheetTests: XCTestCase {
         guard let out = ProcessInfo.processInfo.environment["CURSOR_SHEET"] else {
             throw XCTSkip("set CURSOR_SHEET to a PNG path to write the contact sheet")
         }
-        SoftwareCursorGlyphRenderer.keyLabel = PureCursorLook.keyLabel("cmd+c")
+        let shortcut = PureCursorLook.keyLabel("cmd+c")
         let rows: [Row] = [
             ("moving", 0, nil, nil, nil, nil),
             ("hover", 0, nil, nil, CursorStatusFrame(kind: .hovering, age: 1), nil),
@@ -41,6 +41,8 @@ final class CursorContactSheetTests: XCTestCase {
             ("dragging (lifted)", 0, nil, CursorInteractionIndicator(feedback: .drag), nil, nil),
             ("scrolling", 0, nil, CursorInteractionIndicator(feedback: .scroll(CGVector(dx: 0, dy: 40))), nil, nil),
             ("key press ⌘C", 0, nil, nil, CursorStatusFrame(kind: .pressing, age: 0.16), nil),
+            ("sent", 0, nil, nil, CursorStatusFrame(kind: .delivered, age: 0.26), nil),
+            ("uncertain", 0, nil, nil, CursorStatusFrame(kind: .uncertain, age: 0.5), nil),
             ("second agent", 0, nil, nil, nil, 2),
         ]
         let scale: CGFloat = 2, cellW: CGFloat = 92, cellH: CGFloat = 52, labelW: CGFloat = 118
@@ -99,7 +101,7 @@ final class CursorContactSheetTests: XCTestCase {
                         state: SoftwareCursorGlyphRenderState(rotation: 0, cursorBodyOffset: .zero, fogOffset: .zero,
                                                               fogOpacity: 0, fogScale: 1, clickProgress: row.press),
                         ripple: row.ripple, indicator: row.indicator,
-                        typingBlend: row.indicator?.feedback == .typing ? 1 : 0, status: row.status, agentNumber: row.agent)
+                        typingBlend: row.indicator?.feedback == .typing ? 1 : 0, status: row.status, agentNumber: row.agent, pillLabel: shortcut)
                 }
                 context.restoreGState()
             }
@@ -115,7 +117,7 @@ final class CursorContactSheetTests: XCTestCase {
         guard let out = ProcessInfo.processInfo.environment["CURSOR_STRIPS"] else {
             throw XCTSkip("set CURSOR_STRIPS to a PNG path to write the motion strips")
         }
-        SoftwareCursorGlyphRenderer.keyLabel = PureCursorLook.keyLabel("cmd+c")
+        let shortcut = PureCursorLook.keyLabel("cmd+c")
         typealias Frame = (press: CGFloat, ripple: CursorClickRipple?, status: CursorStatusFrame?, typing: CGFloat)
         let steps = 10
         let strips: [(String, (CGFloat) -> Frame)] = [
@@ -165,7 +167,7 @@ final class CursorContactSheetTests: XCTestCase {
                         state: SoftwareCursorGlyphRenderState(rotation: 0, cursorBodyOffset: .zero, fogOffset: .zero,
                                                               fogOpacity: 0, fogScale: 1, clickProgress: f.press),
                         ripple: f.ripple, indicator: f.typing > 0 ? CursorInteractionIndicator(feedback: .typing) : nil,
-                        typingBlend: f.typing, status: f.status, agentNumber: nil)
+                        typingBlend: f.typing, status: f.status, agentNumber: nil, pillLabel: shortcut)
                     context.restoreGState()
                 }
             }

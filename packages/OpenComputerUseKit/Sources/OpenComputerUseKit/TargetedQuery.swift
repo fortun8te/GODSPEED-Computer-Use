@@ -8,7 +8,9 @@ struct TargetedAppIdentity: Equatable {
     init(app: RunningAppDescriptor) {
         pid = app.pid
         bundleIdentifier = app.bundleIdentifier
-        launchedAt = app.runningApplication.launchDate
+        // Launch Services can report nil for a directly launched AppKit helper.
+        // Match the native group and recovery code's kernel-backed process identity.
+        launchedAt = app.processLaunchDate
     }
 
     init(pid: Int32, bundleIdentifier: String?, launchedAt: Date?) {

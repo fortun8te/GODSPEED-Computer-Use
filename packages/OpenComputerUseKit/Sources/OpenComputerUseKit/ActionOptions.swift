@@ -79,6 +79,12 @@ struct ScrollChunks {
         enum Stop: Equatable { case visible, stalled, limit }
         var chunks = 0
         let stop: Stop
+        var attempted = 0
+
+        var delivery: DeliveryState {
+            guard attempted > 0 else { return .notSent }
+            return attempted == chunks ? .verified : .acknowledged
+        }
 
         func reply(label: String?) throws -> String {
             let progress = "Scrolled \(chunks) chunk\(chunks == 1 ? "" : "s")."
@@ -87,7 +93,9 @@ struct ScrollChunks {
             case .stalled, .limit:
                 let reason = stop == .stalled ? " No further movement." : ""
                 if let label {
-                    throw ComputerUseError.stateUnavailable("\(progress)\(reason) Could not confirm \(label) in view.")
+                    let message = "\(progress)\(reason) Could not confirm \(label) in view."
+                    if attempted > 0 { throw ComputerUseError.acknowledged(message) }
+                    throw ComputerUseError.notSent(message)
                 }
                 return progress + reason
             }
@@ -97,17 +105,24 @@ struct ScrollChunks {
     /// Each attempt must observe a position change before another chunk can be sent.
     func run(visible: () throws -> Bool, advance: () throws -> Bool) throws -> Outcome {
         if untilVisible != nil, try visible() { return Outcome(stop: .visible) }
-        for step in 0..<limit {
-            guard BrowserCallBudget.activeRemaining.map({ $0 > 0 }) ?? true else {
-                throw ComputerUseError.stateUnavailable("Scroll stopped after \(step) chunks. The step time budget ended.")
+        var attempted = 0
+        do {
+            for step in 0..<limit {
+                try RequestDeadline.check(attempted == 0 ? .notSent : .acknowledged)
+                let moved = try advance()
+                attempted += 1
+                if untilVisible != nil, try visible() {
+                    return Outcome(chunks: step + (moved ? 1 : 0), stop: .visible, attempted: attempted)
+                }
+                if !moved { return Outcome(chunks: step, stop: .stalled, attempted: attempted) }
             }
-            let moved = try advance()
-            if untilVisible != nil, try visible() {
-                return Outcome(chunks: step + (moved ? 1 : 0), stop: .visible)
+            return Outcome(chunks: limit, stop: .limit, attempted: attempted)
+        } catch {
+            if attempted > 0, ToolCallResult.delivery(of: error) == .notSent {
+                throw ComputerUseError.acknowledged("Scroll stopped after \(attempted) attempted chunks. Inspect the position before continuing.")
             }
-            if !moved { return Outcome(chunks: step, stop: .stalled) }
+            throw error
         }
-        return Outcome(chunks: limit, stop: .limit)
     }
 }
 
@@ -203,12 +218,18 @@ struct DragOptions {
 
 
 struct ControlWait {
-    enum Condition: String, CaseIterable { case appears, disappears, valueChanged = "value_changed" }
+    enum Condition: String, CaseIterable {
+        case appears, disappears, valueChanged = "value_changed", valueEquals = "value_equals"
+        case enabled, disabled, selected, unselected, checked, unchecked
+        var state: NativeControlState.Predicate? { NativeControlState.Predicate(rawValue: rawValue) }
+        var needsValue: Bool { self == .valueChanged || self == .valueEquals }
+    }
 
     let label: String
     let condition: Condition
     let timeout: TimeInterval
     let fromValue: String?
+    let expectedValue: String?
 
     init?(_ args: [String: Any]) throws {
         guard let condition = (args["condition"] as? String).flatMap(Condition.init(rawValue:)) else { return nil }
@@ -224,10 +245,15 @@ struct ControlWait {
             throw ComputerUseError.invalidArguments("from_value needs a string and condition value_changed.")
         }
         fromValue = baseline
+        let expected = args["equals"] as? String
+        guard condition == .valueEquals ? expected != nil : args["equals"] == nil else {
+            throw ComputerUseError.invalidArguments("Use equals only with value_equals and supply an exact string.")
+        }
+        expectedValue = expected
     }
 
     enum Sample<ID: Equatable> {
-        case absent, present, value(ID, String), unreadable
+        case absent, present, value(ID, String), state(ID, Bool), unreadable
     }
 
     func run<ID: Equatable>(now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -236,6 +262,7 @@ struct ControlWait {
         try RequestCancellation.check(delivery: .notSent)
         let deadline = now() + min(timeout, max(0, BrowserCallBudget.activeRemaining ?? timeout))
         var baseline: (id: ID, value: String)?
+        var observedControl: ID?
         return try BrowserCallBudget.withDeadline(deadline) {
             while now() < deadline {
                 try RequestCancellation.check(delivery: .notSent)
@@ -247,6 +274,18 @@ struct ControlWait {
                     return "\(label) appeared."
                 case (.disappears, .absent):
                     return "\(label) is absent."
+                case (_, .state(let id, let matches)) where condition.state != nil:
+                    if let observedControl, observedControl != id {
+                        throw ComputerUseError.stateUnavailable("The control changed identity during the wait.")
+                    }
+                    observedControl = id
+                    if matches { return "\(label) is \(condition.rawValue)." }
+                case (.valueEquals, .value(let id, let value)):
+                    if let observedControl, observedControl != id {
+                        throw ComputerUseError.stateUnavailable("The field changed identity during the wait.")
+                    }
+                    observedControl = id
+                    if let expectedValue, value.utf16.elementsEqual(expectedValue.utf16) { return "\(label) has the expected value." }
                 case (.valueChanged, .value(let id, let value)):
                     if let baseline, baseline.id != id {
                         throw ComputerUseError.stateUnavailable("The control changed identity during the wait.")

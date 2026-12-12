@@ -16,8 +16,13 @@ class ArdiaReceipts(unittest.TestCase):
         spec.loader.exec_module(adapter)
         adapter.ardia_ready = lambda: True
         for action in ("open", "go", "reload", "back", "forward"):
-            steps = [{"action": action, "url": "http://localhost/"},
-                     {"action": "click", "ref": "f1e7"}]
+            # Per-action argument validation is strict: only open/go take a
+            # url. Sending one to reload/back/forward is refused outright
+            # rather than silently ignored (it could mean "navigate elsewhere").
+            first = {"action": action}
+            if action in ("open", "go"):
+                first["url"] = "http://localhost/"
+            steps = [first, {"action": "click", "ref": "f1e7"}]
             refused = adapter.handle_batch({"steps": steps}, validate_only=True)
             self.assertTrue(refused["isError"], action)
             self.assertIn("after navigation", refused["content"][0]["text"])
@@ -257,6 +262,10 @@ def run(argv, timeout=36):
         "command": command[0], **({} if "--no-changes" in command else {"changes": "extra snapshot"})
     }} for command in commands])
 adapter._run = run
+# A bare close_tab must bind to the one selected owned tab (fail-closed);
+# production establishes that selection through the launcher, so mock it here.
+adapter._selected_tab_id = lambda: 1
+adapter._owned_tabs = lambda: {"t1"}
 print(json.dumps(adapter.handle_batch({"steps":[
     {"action":"fill_field","label":"Reference","text":"TEST"},
     {"action":"click","label":"Apply"},

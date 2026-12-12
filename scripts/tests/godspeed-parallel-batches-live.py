@@ -17,6 +17,18 @@ bench = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bench)
 
 
+def idle_if_passive():
+    if os.environ.get("GODSPEED_TEST_PASSIVE") != "1":
+        return
+    import Quartz
+    session = Quartz.CGSessionCopyCurrentDictionary()
+    values = subprocess.check_output(["ioreg", "-r", "-c", "IOHIDSystem", "-d", "1"], text=True)
+    idle = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', values)
+    if (session.get("CGSSessionScreenIsLocked",False) or Quartz.CGDisplayIsAsleep(Quartz.CGMainDisplayID())
+            or not idle or int(idle.group(1)) < 8_000_000_000):
+        raise SystemExit("HOLD desktop locked or active")
+
+
 def run(driver, root, stack, compare_driver=None, recovery_only=False):
     cases = []
     for index in range(2):
@@ -25,6 +37,7 @@ def run(driver, root, stack, compare_driver=None, recovery_only=False):
         for name in ("other-file.txt", "target-file.txt"):
             (folder / name).write_text("Owned benchmark fixture.\n")
         identifier, executable = bench.compile_fixture(folder)
+        idle_if_passive()
         app = stack.enter_context(subprocess.Popen(
             [str(executable)], env={**os.environ, "GODSPEED_BENCH_FIXTURE_ROOT": str(folder)},
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -67,7 +80,8 @@ def run(driver, root, stack, compare_driver=None, recovery_only=False):
                 "use": "round", "range": [1, 27], "values": [f"{tag} {{n}}\nStatus: triage", pattern],
                 "checkpoint": {"every": 3, "text": pattern},
             }],
-            "done_when": [{"text": "Selected: target-file.txt"}],
+            "done_when": [{"field": "Benchmark document", "equals": pattern.replace("{n}", "27"),
+                           "since_start": "changed"}],
         }
 
     def expected(tag):
@@ -80,6 +94,9 @@ def run(driver, root, stack, compare_driver=None, recovery_only=False):
         return rows
 
     def assert_background(initial, after):
+        if os.environ.get("GODSPEED_TEST_PASSIVE") == "1":
+            assert not after["pointerChanged"] and not after["everKey"] and not after["active"]
+            assert after["frontPID"] == initial["frontPID"]
         assert after["activations"] == initial["activations"]
         assert after["foregroundChanges"] == initial["foregroundChanges"]
 
@@ -101,6 +118,7 @@ def run(driver, root, stack, compare_driver=None, recovery_only=False):
             assert initial["document"] == after["document"]
 
     def long_pair(tag, *, local=False, executable=driver, environment=None):
+        idle_if_passive()
         before = all_states()
         args = {"jobs": [job(case, tag) for case in cases]}
         started = monotonic()
@@ -127,7 +145,9 @@ def run(driver, root, stack, compare_driver=None, recovery_only=False):
         for initial, after in zip(before, all_states()):
             assert after["selectionHistory"][len(initial["selectionHistory"]):] == expected(tag)
             assert_background(initial, after)
-        return {"seconds": seconds, "overlap_ms": overlap, "verified_jobs": 2, "checkpoints": 18}
+        return {"seconds": seconds, "overlap_ms": overlap, "verified_jobs": 2, "checkpoints": 18,
+                "response_text_bytes":sum(len(item.get("text","").encode()) for item in body["content"]),
+                "response_json_bytes":len(json.dumps(body, separators=(",",":")).encode())}
 
     def failed_completion():
         jobs = [{
@@ -272,7 +292,7 @@ def run(driver, root, stack, compare_driver=None, recovery_only=False):
                     "OPEN_COMPUTER_USE_MODEL_HELPERS": "0",
                 }
                 series[arm].append(long_pair(
-                    f"{arm} run {index + 1}", local=True, executable=drivers[arm], environment=environment,
+                    f"Test run {index + 1} pass {order.index(arm) + 1}", local=True, executable=drivers[arm], environment=environment,
                 ))
         return series
 

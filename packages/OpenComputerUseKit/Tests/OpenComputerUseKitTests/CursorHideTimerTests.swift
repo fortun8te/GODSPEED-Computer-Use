@@ -62,7 +62,7 @@ final class CursorHideTimerTests: XCTestCase {
             styleMask: [.titled], backing: .buffered, defer: false
         )
         target.isReleasedWhenClosed = false
-        target.orderFront(nil)
+        target.orderCursorFixtureInBackground()
         // The window list only knows the window after the window server has run a turn.
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         let targetWindow = CursorTargetWindow(windowID: CGWindowID(target.windowNumber), layer: 0)
@@ -95,7 +95,7 @@ final class CursorHideTimerTests: XCTestCase {
         )
         target.isReleasedWhenClosed = false
         defer { target.close() }
-        target.orderFront(nil)
+        target.orderCursorFixtureInBackground()
         RunLoop.main.run(until: Date().addingTimeInterval(0.08))
         let window = CursorTargetWindow(windowID: CGWindowID(target.windowNumber), layer: 0)
         target.orderOut(nil)
@@ -138,8 +138,8 @@ final class CursorHideTimerTests: XCTestCase {
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         let second = NSPanel(contentRect: CGRect(x: visible.midX + 100, y: visible.midY, width: 160, height: 120),
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        first.orderFrontRegardless()
-        second.orderFrontRegardless()
+        first.orderCursorFixtureInBackground()
+        second.orderCursorFixtureInBackground()
         defer { first.orderOut(nil); second.orderOut(nil) }
         RunLoop.main.run(until: Date().addingTimeInterval(0.08))
         let from = CursorTargetWindow(windowID: CGWindowID(first.windowNumber), layer: first.level.rawValue)

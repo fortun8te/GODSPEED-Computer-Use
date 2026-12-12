@@ -122,20 +122,19 @@ public final class StdioMCPServer {
                 let telemetry = ToolTelemetry()
                 if ParallelNativeTarget.current != nil { telemetry.add("parallel_native_batch") }
                 let result: ToolCallResult
-                let signalsCursor = CursorCallSignal.begin(tool: name)
                 do {
                     let call = { try self.dispatcher.callTool(name: name, arguments: arguments) }
                     result = try ToolTelemetry.$current.withValue(telemetry) {
-                        try recordOperations ? withOperationJournal(call) : call()
+                        try CursorCallSignal.around(tool: name) {
+                            try recordOperations ? withOperationJournal(call) : call()
+                        }
                     }
                 } catch {
-                    if signalsCursor { CursorCallSignal.end(tool: name, isError: true) }
                     let reply = telemetry.reply(ToolCallResult.failureReply(error), startedAt: startedAt)
                     trajectory.recordFailedToolCall(name: name, arguments: arguments, error: error, startedAt: startedAt,
                                                     admissionMs: admissionMs, telemetry: telemetry.snapshot())
                     return try encodeJSONRPCResult(id: id, result: reply)
                 }
-                if signalsCursor { CursorCallSignal.end(tool: name, isError: result.isError) }
                 // Keep the full baseline locally. Only shorten the transport reply,
                 // after the dispatcher has finished its readback and delivery checks.
                 var reply = result
@@ -183,7 +182,7 @@ public final class StdioMCPServer {
         let conditions = try DoneCheck.parse(arguments["done_when"])
         guard !conditions.isEmpty, conditions.allSatisfy({ condition in
             switch condition {
-            case .text, .field, .fieldChanged, .appeared, .disappeared, .gone: true
+            case .text, .field, .fieldChanged, .appeared, .disappeared, .gone, .control: true
             default: false
             }
         }) else {
@@ -207,8 +206,8 @@ public final class StdioMCPServer {
         }
         let steps = try BatchTool.parseSteps(rawSteps, defaultApp: app, limit: limit)
         try BatchTool.validateAutomaticPin(steps, app: app, background: true)
-        for step in steps where step.tool == BatchTool.waitName {
-            _ = try BatchEffects.Wait(arguments: step.arguments)
+        try StrictBackground.$requested.withValue(true) {
+            try ComputerUseToolDispatcher.preflightBatchTargets(steps)
         }
     }
 
