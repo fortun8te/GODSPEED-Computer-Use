@@ -105,8 +105,13 @@ final class LockedUseConnection: @unchecked Sendable {
         guard let requirement = try? LockedUseSigningIdentity.brokerRequirement() else {
             throw ComputerUseError.stateUnavailable("This app has no approved signing identity for Locked Use. Unlock the Mac normally before using it.")
         }
-        let connection = try LockedUseIPCClient(endpoint: .agent,
-            brokerRequirement: requirement, clientSocket: clientSocket)
+        let connection: LockedUseIPCClient
+        do {
+            connection = try LockedUseIPCClient(endpoint: .agent,
+                brokerRequirement: requirement, clientSocket: clientSocket)
+        } catch let error as POSIXError where error.code == .ENOENT || error.code == .ECONNREFUSED {
+            throw ComputerUseError.stateUnavailable("The Mac is locked and Locked Use is unavailable. Unlock normally or check Locked Use in settings.")
+        }
         let reply = try connection.request(.init(operation: recoveryProbe ? .beginRecoveryProbe : .begin, session: session))
         let now = ProcessInfo.processInfo.systemUptime
         let startupDeadline = reply.startupDeadline ?? now + LockedUseStateMachine.unlockTimeout

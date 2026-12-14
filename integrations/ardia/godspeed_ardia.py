@@ -191,7 +191,11 @@ def plan(args):
             return None
         verb = "fill" if (a == "fill_field" or args.get("replace")) else "type"
         t = _target(args, verb, str(text))
-        return [t] if t else None
+        if t:
+            return [t]
+        if a == "type" and not args.get("replace") and not ({"ref", "index", "label", "role"} & args.keys()):
+            return [["keyboard", "type", str(text)]]
+        return None
     if a == "key":
         chord = _key(args.get("key"), args.get("modifiers", []))
         return [["press", chord]] if chord else None
@@ -215,9 +219,9 @@ def plan(args):
         tmo = str(int(_timeout_s(args.get("timeout"), 10) * 1000))
         condition = args.get("condition") or "visible"
         if args.get("url_contains"):
-            return [["wait", "--url", f"*{args['url_contains']}*", "--timeout", tmo]] if condition in ("visible", "appears") else None
+            return [["wait", "--url", f"*{args['url_contains']}*", "--timeout", tmo]] if condition in ("visible", "appears", "url_contains") else None
         if text:
-            return [["wait", "--text", str(text), "--timeout", tmo]] if condition in ("visible", "appears") else None
+            return [["wait", "--text", str(text), "--timeout", tmo]] if condition in ("visible", "appears", "text") else None
         sel = _sel(args)
         if sel and condition in ("visible", "appears", "disappears"):
             state = "hidden" if condition == "disappears" else "visible"
@@ -479,7 +483,7 @@ _TARGET_FIELDS = {
     "key": {"key"}, "modifiers": {"key"}, "files": {"upload"}, "option": {"select"},
     "click_count": {"click"}, "mouse_button": {"click"}, "replace": {"type", "fill_field"},
     "direction": {"scroll"}, "amount": {"scroll"},
-    "find": {"read"}, "find_exact": {"read"},
+    "find": {"read"}, "find_exact": {"read"}, "compact": {"read"},
     "condition": {"wait_for", "control_state"}, "url_contains": {"wait_for"},
     "text": {"type", "fill_field", "wait_for"}, "urls": {"peek"},
     "url": {"open", "new_tab", "open_tab", "go", "navigate"},
@@ -503,7 +507,7 @@ def _arguments_valid(args):
         return False
     if action in ("form", "close_tab", "use_tab", "tabs") and set(args) - {"action","tab_id"}:
         return False
-    for name in ("replace", "full", "interactive", "if_changed", "include_link_urls"):
+    for name in ("replace", "full", "interactive", "if_changed", "include_link_urls", "compact"):
         if name in args and type(args[name]) is not bool:
             return False
     for name in ("text", "label", "url", "ref", "to_ref", "key", "direction", "option", "find", "find_exact",
@@ -784,7 +788,7 @@ def tool_definition():
         **{k: {"type": "string"} for k in ("url", "label", "text", "find", "find_exact", "direction", "ref", "to_ref",
                                            "key", "option", "state", "condition", "url_contains", "mouse_button")},
         **{k: {"type": "number"} for k in ("index", "to_index", "tab_id", "click_count", "timeout", "amount")},
-        **{k: {"type": "boolean"} for k in ("interactive", "full", "if_changed", "include_link_urls", "replace")},
+        **{k: {"type": "boolean"} for k in ("interactive", "full", "if_changed", "include_link_urls", "replace", "compact")},
         **{k: {"type": "array", "items": {"type": "string"}} for k in ("urls", "files", "modifiers")},
     }
     properties["timeout"]["description"] = "Wait duration in seconds, up to 30. Values above 100 are milliseconds. With open or go, waits for load unless state is specified."
@@ -1065,7 +1069,8 @@ def compile_batch_steps(steps, *, isolated):
                          or (index == 1 and action != "open")):
             raise ValueError(f"Step {index}: a fresh browser session must start with open and omit tab IDs and element refs.")
         if (action not in supported_actions or
-                action in {"screenshot", "peek"} or (action == "read" and (step.get("find_exact") or step.get("find"))) or
+                action in {"screenshot", "peek"} or
+                (action == "read" and (step.get("find_exact") or (step.get("find") and not step.get("interactive")))) or
                 (action == "upload" and not _sel(step))):
             raise ValueError(f"Step {index} needs the separate browser tool.")
         # A click can change the active tab. Keep subsequent commands on
@@ -1087,9 +1092,15 @@ def compile_batch_steps(steps, *, isolated):
             planned = None
         if not planned:
             raise ValueError(f"Step {index} has unsupported arguments.")
+        # Keep the destination out of the user's sidebar. Only hide our own new
+        # replay tabs. --bail stops before navigation if offscreen setup fails.
+        if isolated and action in ("open", "new_tab", "open_tab") and step.get("url"):
+            planned = [["tab", "new", "data:text/html,%3Ctitle%3EResearch%3C/title%3E"],
+                       ["set", "viewport", "1440", "960"],
+                       ["open", str(step["url"]), "--no-changes"], *planned[1:]]
         is_non_final = index < len(steps)
         if (locally_verified or is_non_final) and action in {"click", "fill_field", "type", "select", "check", "uncheck"}:
-            planned = [command + ["--no-changes"] for command in planned]
+            planned = [command if command[0] == "keyboard" else command + ["--no-changes"] for command in planned]
         if "tab_id" in step:
             tab_requests[len(commands)] = (step, action, index)
         commands.extend(planned)

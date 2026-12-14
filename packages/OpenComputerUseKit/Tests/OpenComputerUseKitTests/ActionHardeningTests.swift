@@ -26,7 +26,9 @@ final class ActionHardeningTests: XCTestCase {
         XCTAssertThrowsError(try DragOptions.validateEndpoint(index: "1", x: 20, y: 30, name: "destination"))
         let native = try BatchTool.parseSteps([["tool": "drag", "from_label": "Card", "to_label": "List"]], defaultApp: "Fixture")
         XCTAssertEqual(native.first?.tool, "drag")
-        let web = try BatchTool.parseSteps([["tool": "drag", "web": true, "label": "Card", "to_label": "List"]], defaultApp: "Fixture")
+        let web = try RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BROWSER": "1", "OPEN_COMPUTER_USE_OBU_BIN": "/usr/bin/true"]) {
+            try BatchTool.parseSteps([["tool": "drag", "web": true, "label": "Card", "to_label": "List"]], defaultApp: "Fixture")
+        }
         XCTAssertEqual(web.first?.tool, "browser")
     }
 
@@ -46,10 +48,12 @@ final class ActionHardeningTests: XCTestCase {
         XCTAssertLessThan(probes, 10)
         XCTAssertEqual(try gone.run { () -> ControlWait.Sample<Int> in .absent }, "Loading is absent.")
 
-        let steps = try BatchTool.parseSteps([
-            ["tool": "wait_for", "label": "Ready", "condition": "appears"],
-            ["tool": "wait_for", "web": true, "label": "Ready", "condition": "appears"],
-        ], defaultApp: "Fixture")
+        let steps = try RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BROWSER": "1", "OPEN_COMPUTER_USE_OBU_BIN": "/usr/bin/true"]) {
+            try BatchTool.parseSteps([
+                ["tool": "wait_for", "label": "Ready", "condition": "appears"],
+                ["tool": "wait_for", "web": true, "label": "Ready", "condition": "appears"],
+            ], defaultApp: "Fixture")
+        }
         XCTAssertEqual(steps.map(\.tool), ["wait_for", "browser"])
         XCTAssertTrue(steps.allSatisfy(\.isReadOnly))
     }
@@ -124,10 +128,12 @@ final class ActionHardeningTests: XCTestCase {
         XCTAssertThrowsError(try TextSelectionResolver.resolve(value: value, start: 1, length: Int.max))
         XCTAssertThrowsError(try TextRangeRequest(["start": 0, "length": 1, "text": "A"]))
 
-        let steps = try BatchTool.parseSteps([
-            ["tool": "select_text", "label": "Body", "start": 1, "length": 2],
-            ["tool": "select_text", "web": true, "label": "Body", "start": 1, "length": 2],
-        ], defaultApp: "Fixture")
+        let steps = try RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BROWSER": "1", "OPEN_COMPUTER_USE_OBU_BIN": "/usr/bin/true"]) {
+            try BatchTool.parseSteps([
+                ["tool": "select_text", "label": "Body", "start": 1, "length": 2],
+                ["tool": "select_text", "web": true, "label": "Body", "start": 1, "length": 2],
+            ], defaultApp: "Fixture")
+        }
         XCTAssertEqual(steps.map(\.tool), ["select_text", "browser"])
         let command = FixtureCommand(kind: "select_text", identifier: "fixture-input", rangeStart: 1, rangeLength: 2)
         let roundTrip = try JSONDecoder().decode(FixtureCommand.self, from: JSONEncoder().encode(command))
@@ -238,10 +244,12 @@ final class ActionHardeningTests: XCTestCase {
         XCTAssertEqual(GestureAction.swipeBack.historyOperation, "back")
         XCTAssertThrowsError(try GestureAction(arguments: ["kind": "swipe"]))
 
-        let steps = try BatchTool.parseSteps([
-            ["tool": "gesture", "kind": "rotate_left"],
-            ["tool": "gesture", "web": true, "kind": "swipe_back"],
-        ], defaultApp: "Fixture")
+        let steps = try RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BROWSER": "1", "OPEN_COMPUTER_USE_OBU_BIN": "/usr/bin/true"]) {
+            try BatchTool.parseSteps([
+                ["tool": "gesture", "kind": "rotate_left"],
+                ["tool": "gesture", "web": true, "kind": "swipe_back"],
+            ], defaultApp: "Fixture")
+        }
         XCTAssertEqual(steps.map(\.tool), ["gesture", "browser"])
         let result = ComputerUseToolDispatcher().callToolAsResult(name: "gesture", arguments: steps[0].arguments)
         XCTAssertEqual(result.failureCode, .backgroundUnsupported)
@@ -330,10 +338,12 @@ final class ActionHardeningTests: XCTestCase {
     }
 
     func testScrollIntoViewRoutesOnEitherSurfaceAndUnsupportedIsTyped() throws {
-        let steps = try BatchTool.parseSteps([
-            ["tool": "scroll_into_view", "label": "End"],
-            ["tool": "scroll_into_view", "web": true, "label": "End"],
-        ], defaultApp: "Fixture")
+        let steps = try RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_BROWSER": "1", "OPEN_COMPUTER_USE_OBU_BIN": "/usr/bin/true"]) {
+            try BatchTool.parseSteps([
+                ["tool": "scroll_into_view", "label": "End"],
+                ["tool": "scroll_into_view", "web": true, "label": "End"],
+            ], defaultApp: "Fixture")
+        }
         XCTAssertEqual(steps.map(\.tool), ["scroll_into_view", "browser"])
         XCTAssertEqual(steps[1].arguments["action"] as? String, "scroll_into_view")
         let error = ComputerUseError.backgroundUnsupported("Test refusal")

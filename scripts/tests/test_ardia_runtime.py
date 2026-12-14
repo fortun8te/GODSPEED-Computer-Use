@@ -1792,6 +1792,46 @@ class BrowserRuntime(unittest.TestCase):
             self.assertTrue(result["isError"])
             self.assertEqual(result["_meta"]["godspeed/delivery_state"], "outcome_unknown")
 
+    def test_wait_for_condition_aliases_and_focused_type_and_compact_read(self):
+        self.assertEqual(
+            self.api.plan({"action": "wait_for", "condition": "text", "text": "In cart", "timeout": 15}),
+            [["wait", "--text", "In cart", "--timeout", "15000"]],
+        )
+        self.assertEqual(
+            self.api.plan({"action": "wait_for", "condition": "url_contains", "url_contains": "search", "timeout": 15}),
+            [["wait", "--url", "*search*", "--timeout", "15000"]],
+        )
+        # Contradictory wait_for conditions still fail closed.
+        self.assertIsNone(self.api.plan({"action": "wait_for", "condition": "url_contains", "text": "In cart"}))
+        self.assertIsNone(self.api.plan({"action": "wait_for", "condition": "text", "url_contains": "search"}))
+        self.assertIsNone(self.api.plan({"action": "wait_for", "condition": "disappears", "text": "In cart"}))
+        # Focused typing compiles to keyboard type without --no-changes in batches.
+        self.assertEqual(self.api.plan({"action": "type", "text": "hello"}), [["keyboard", "type", "hello"]])
+        self.assertIsNone(self.api.plan({"action": "type", "text": "hello", "replace": True}))
+        self.assertIsNone(self.api.plan({"action": "type", "text": "hello", "ref": "bad-ref"}))
+        self.assertIsNone(self.api.plan({"action": "fill_field", "text": "hello"}))
+        commands, _, _, _ = self.api.compile_batch_steps(
+            [{"action": "click", "ref": "e12"}, {"action": "type", "text": "hello"}, {"action": "key", "key": "Enter"}],
+            isolated=False,
+        )
+        self.assertEqual(commands, [["click", "@e12", "--no-changes"], ["keyboard", "type", "hello"], ["press", "Enter"]])
+        # Compact boolean is accepted on read and rejected on other actions.
+        self.assertEqual(
+            self.api.plan({"action": "read", "interactive": True, "find": "search", "compact": True}),
+            [["snapshot", "find", "search", "-i"]],
+        )
+        self.assertIsNone(self.api.plan({"action": "click", "label": "Save", "compact": True}))
+        # Interactive find is allowed in browser_batch; non-interactive find and find_exact still require browser.
+        batch_cmds, _, _, _ = self.api.compile_batch_steps(
+            [{"action": "open", "url": "https://example.test"}, {"action": "read", "interactive": True, "find": "search"}],
+            isolated=False,
+        )
+        self.assertEqual(batch_cmds[-1], ["snapshot", "find", "search", "-i"])
+        for blocked in ({"action": "read", "find": "search"}, {"action": "read", "find_exact": "Search"}):
+            with self.subTest(blocked=blocked):
+                with self.assertRaises(ValueError):
+                    self.api.compile_batch_steps([blocked], isolated=False)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.1
+
+- Port upstream Open Computer Use reliability fixes: synthesize descendant labels for unnamed pressable accessibility controls and guard against stale labels before `AXPress`; redeliver lost Locked Use Guardian release commands on recovery reconnect; and explain locked sessions cleanly when the Locked Use broker socket is absent.
+- Smooth out Godspeed's Ardia browser bridge: accept `condition: "text"` and `condition: "url_contains"` on `wait_for`, allow focused `type` without a ref or label via `keyboard type`, accept `compact` on `read`, allow single-command interactive `find` reads inside `browser_batch`, and keep isolated replay tabs offscreen before navigating.
+- Fix `ActionHardeningTests` to isolate browser-tool environment settings and update `GodspeedLeanTests` to cover strict conflicting-argument rejection.
+
 ## 2.2.0
 
 - Inspect explicit plans before input. Reject malformed checks before the first step, expose write positions and keep original step numbers on recovery.

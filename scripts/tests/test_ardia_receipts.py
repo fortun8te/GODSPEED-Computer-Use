@@ -73,9 +73,12 @@ mode = sys.argv[3]
 def run(argv, timeout=36):
     assert mode != "invalid"
     commands = [json.loads(command) for command in argv[3:]]
-    assert len(commands) == 6, commands
-    states = {"success": [True]*6, "failed": [True]*4+[False], "short": [True]*4,
-              "inconsistent": [True]*4+[False, True]}[mode]
+    assert len(commands) == 8, commands
+    assert commands[0][:2] == ["tab","new"] and commands[0][2].startswith("data:text/html,")
+    assert commands[1:3] == [["set","viewport","1440","960"],["open","http://localhost/","--no-changes"]]
+    assert commands[6] == ["get","title"]
+    states = {"success": [True]*8, "failed": [True]*6+[False], "short": [True]*6,
+              "hidden_failed": [True,False], "inconsistent": [True]*6+[False, True]}[mode]
     return int(mode != "success"), json.dumps([{"success": result, "result": None} for result in states])
 adapter._run = run
 steps = [{"action": "open", "url": "http://localhost/", "state": "load"},
@@ -88,7 +91,7 @@ raise SystemExit(adapter.main(["--args-file", sys.argv[2]]))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "job.json"
             for mode, status in (
-                ("success", "completed"), ("failed", "stopped"), ("short", "outcome_unknown"),
+                ("success", "completed"), ("failed", "stopped"), ("hidden_failed", "stopped"), ("short", "outcome_unknown"),
                 ("inconsistent", "outcome_unknown"), ("invalid", "not_sent"),
             ):
                 with self.subTest(mode=mode):
@@ -107,6 +110,11 @@ raise SystemExit(adapter.main(["--args-file", sys.argv[2]]))
                     if mode == "failed":
                         self.assertEqual(progress["failed_step"], 3)
                         self.assertEqual(progress["not_started_steps"], 1)
+                    elif mode == "hidden_failed":
+                        self.assertEqual(progress["completed_steps"], 0)
+                        self.assertEqual(progress["failed_step"], 1)
+                        self.assertEqual(progress["not_started_steps"], 3)
+                        self.assertEqual(progress["passed_checks"], [])
                     elif mode != "success":
                         self.assertNotIn("failed_step", progress)
                         self.assertNotIn("not_started_steps", progress)
@@ -124,7 +132,9 @@ def run(argv, timeout=36, *, stdin=None):
     assert mode == "valid", mode
     assert argv == ["batch", "--bail", "--json"], argv
     rounds = [json.loads(line) for line in stdin.splitlines()]
-    assert len(rounds) == 120
+    assert len(rounds) == 122
+    assert rounds[1] == ["set","viewport","1440","960"]
+    assert rounds[2] == ["open","http://localhost/","--no-changes"]
     assert rounds[0][0:2] == ["tab", "new"]
     assert rounds[-1][0] == "wait"
     return 0, json.dumps([{"success": True, "result": None}] * len(rounds))
