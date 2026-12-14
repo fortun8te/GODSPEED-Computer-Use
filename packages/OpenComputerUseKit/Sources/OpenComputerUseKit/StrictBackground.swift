@@ -49,8 +49,13 @@ enum StrictBackground {
             let method = (arguments["click_method"] as? String ?? "auto").lowercased()
             let button = (arguments["mouse_button"] as? String ?? "left").lowercased()
             guard ["", "auto", "accessibility"].contains(method), button == "left",
+                  !ActionOptions.usesStrictRoute("click", arguments),
                   !["x", "y"].contains(where: { arguments[$0] != nil }) else {
                 throw ComputerUseError.backgroundUnsupported("Strict background clicks need an accessibility element.")
+            }
+        case "scroll":
+            if let unit = arguments["unit"] as? String, unit != "pages" {
+                throw ComputerUseError.backgroundUnsupported("Strict scroll uses accessibility pages. Choose unit pages.")
             }
         case "type_text":
             let replace = arguments["replace"] ?? arguments["replace_existing"] ?? arguments["clear"] ?? arguments["clear_first"]

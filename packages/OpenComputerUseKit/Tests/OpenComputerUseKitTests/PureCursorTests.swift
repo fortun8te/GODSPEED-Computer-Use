@@ -2,8 +2,8 @@ import AppKit
 import XCTest
 @testable import OpenComputerUseKit
 
-/// The cursor is PURE's menu-bar pointer (MenuCursor art): a soft pink-to-red rounded triangle, no outline.
-/// These tests pin the art against PURE's own file and every state's parameters and timings.
+/// Preserve PURE's silhouette at the original hot spot, with a transparent face, a lit edge
+/// and legible, distinguishable feedback at display scale.
 final class PureCursorTests: XCTestCase {
     private static let fixture: URL = {
         var url = URL(fileURLWithPath: #filePath)
@@ -147,7 +147,6 @@ final class PureCursorTests: XCTestCase {
             XCTAssertLessThanOrEqual(m.arrowAlpha, lastArrow + 0.0001); lastArrow = m.arrowAlpha
             XCTAssertGreaterThanOrEqual(m.beamAlpha, lastBeam - 0.0001); lastBeam = m.beamAlpha
         }
-        XCTAssertEqual(PureCursorLook.caretColor, PureCursorLook.ink)
         let beam = PureCursorLook.beamPath(tip: .zero, size: 1).boundingBox
         XCTAssertLessThan(abs(beam.midX), 3, "the beam stands on the tip")
         XCTAssertEqual(beam.height, PureCursorLook.beamHeight, accuracy: 0.5)
@@ -199,21 +198,21 @@ final class PureCursorTests: XCTestCase {
         XCTAssertEqual(PureCursorLook.shake(at: 0), 0, accuracy: 0.001)
     }
 
-    func testFailedShowsTheMenuBarProblemDot() {
-        XCTAssertEqual(PureCursorLook.problemDotDiameter, 4)
+    func testFailureMarkUsesPURERedAndHasRoomForACross() {
+        XCTAssertGreaterThan(PureCursorLook.errorDiameter, 10)
+        XCTAssertLessThan(PureCursorLook.errorDiameter, PureCursorLook.tagHeight)
         XCTAssertEqual(CursorStatus.failed.lifetime ?? 0, 1.5, accuracy: 0.25)
-        XCTAssertEqual(PureCursorLook.problemDotAlpha(at: 0.05), 1, accuracy: 0.001)
-        XCTAssertEqual(PureCursorLook.problemDotAlpha(at: 1.2), 1, accuracy: 0.001, "held")
-        XCTAssertEqual(PureCursorLook.problemDotAlpha(at: CursorStatus.failed.lifetime!), 0, accuracy: 0.01)
-        let red = PureCursorLook.problemDotColor.usingColorSpace(.sRGB)!
+        XCTAssertEqual(PureCursorLook.errorAlpha(at: 0.05), 1, accuracy: 0.001)
+        XCTAssertEqual(PureCursorLook.errorAlpha(at: 1.2), 1, accuracy: 0.001, "held")
+        XCTAssertEqual(PureCursorLook.errorAlpha(at: CursorStatus.failed.lifetime!), 0, accuracy: 0.01)
+        let red = PureCursorLook.errorColor.usingColorSpace(.sRGB)!
         XCTAssertEqual(red.redComponent, 0xE5 / 255.0, accuracy: 0.01, "PURE's one accent red")
         XCTAssertEqual(red.greenComponent, 0x30 / 255.0, accuracy: 0.01)
     }
 
-    func testAgentNumeralIsTinyMonoOnSixtyPercentBlack() {
-        XCTAssertGreaterThanOrEqual(PureCursorLook.numeralPointSize, 8)
-        XCTAssertLessThanOrEqual(PureCursorLook.numeralPointSize, 9)
-        XCTAssertEqual(PureCursorLook.numeralBackingAlpha, 0.6)
+    func testAgentNumeralFitsTheSameCapsule() {
+        XCTAssertGreaterThanOrEqual(PureCursorLook.numeralPointSize, 9)
+        XCTAssertLessThanOrEqual(PureCursorLook.numeralPointSize, PureCursorLook.tagHeight - 6)
     }
 
     /// The lens setting (a glass magnifier from the old dart) must not turn PURE's pointer back into glass or make it lean.
@@ -241,7 +240,7 @@ final class PureCursorTests: XCTestCase {
     }
 
     /// No coloured badges: the state pill is glass with white marks, never green.
-    func testNoLabelsOrBadgesRemain() throws {
+    func testVerifiedMarkUsesWhiteInkWithoutAGreenBadge() throws {
         let sheet = try bitmap(width: 126, height: 126) { context in
             SoftwareCursorGlyphRenderer.style = .pure
             SoftwareCursorGlyphRenderer.draw(
@@ -266,7 +265,7 @@ final class PureCursorTests: XCTestCase {
 
     /// The agent's name rides beside the arrow in a small black pill.
     func testNameTagIsAPill() {
-        XCTAssertEqual(PureCursorLook.tagHeight, 20, accuracy: 0.5)
+        XCTAssertEqual(PureCursorLook.tagHeight, 18, accuracy: 0.25, "compact enough to sit between lines")
         XCTAssertEqual(PureCursorLook.tagRadius, PureCursorLook.tagHeight / 2, accuracy: 0.01, "a capsule")
     }
 }

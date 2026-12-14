@@ -135,11 +135,20 @@ final class CursorStatusTests: XCTestCase {
     }
 
     func testCallOutcomes() {
-        XCTAssertEqual(CursorCallSignal.outcome(tool: "click", isError: false), .done)
-        XCTAssertEqual(CursorCallSignal.outcome(tool: "batch", isError: false), .done)
-        XCTAssertNil(CursorCallSignal.outcome(tool: "get_app_state", isError: false), "reads never claim done")
-        XCTAssertNil(CursorCallSignal.outcome(tool: "query", isError: true), "a missed read is not a failed step")
-        XCTAssertEqual(CursorCallSignal.outcome(tool: "type_text", isError: true), .failed)
+        func mark(_ tool: String, _ state: DeliveryState, failure: Bool = false) -> CursorStatus? {
+            CursorCallSignal.outcome(tool: tool, result: .text("", isError: failure, deliveryState: state))
+        }
+        XCTAssertEqual(mark("click", .acknowledged), .delivered)
+        XCTAssertEqual(mark("click", .verified), .done)
+        XCTAssertEqual(mark("batch", .verified), .done)
+        XCTAssertNil(mark("batch", .notSent))
+        XCTAssertNil(mark("get_app_state", .verified), "reads never claim done")
+        XCTAssertNil(mark("query", .notSent, failure: true), "a missed read is not a failed step")
+        XCTAssertEqual(mark("type_text", .notSent, failure: true), .failed)
+        XCTAssertEqual(mark("click", .outcomeUnknown, failure: true), .uncertain)
+        let read = TrajectoryLog.BatchReceipt(totalSteps: 1, steps: [.init(deliveryState: .notSent)], doneCheck: .verified)
+        let result = ToolCallResult(content: [], isError: false, batchReceipt: read, deliveryState: read.deliveryState)
+        XCTAssertNil(CursorCallSignal.outcome(tool: "batch", result: result), "No check after a read-only batch")
         XCTAssertTrue(CursorCallSignal.quietTools.contains("browser"))
     }
 

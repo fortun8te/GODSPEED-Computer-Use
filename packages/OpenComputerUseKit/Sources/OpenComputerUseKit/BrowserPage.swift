@@ -2433,8 +2433,9 @@ final class BrowserPage {
 
     /// Waits for the text to appear on the page, or for a labelled element to exist. False when the time runs out.
     func waitForControl(_ wait: ControlWait) throws -> String {
-        let startingDocument = wait.condition == .valueChanged ? try documentIdentity() : nil
-        if wait.condition == .valueChanged, startingDocument == nil {
+        let bindsDocument = wait.condition.needsValue || wait.condition.state != nil
+        let startingDocument = bindsDocument ? try documentIdentity() : nil
+        if bindsDocument, startingDocument == nil {
             throw ComputerUseError.stateUnavailable("Could not bind the value wait to the current document.")
         }
         let wanted = Self.normalize(wait.label)
@@ -2445,16 +2446,37 @@ final class BrowserPage {
             }
             let raw = try queryNamedRaw(wait.label)
             let matchesLabel: ([String: Any]) -> Bool = { Self.namedWaitMatch($0, wanted: wanted) }
-            guard wait.condition == .valueChanged else {
+            guard bindsDocument else {
                 return raw.contains(where: matchesLabel) ? .present : .absent
             }
             let named = raw.filter(matchesLabel)
             guard !named.isEmpty else { return .absent }
             let matches = Self.namedCandidates(named)
-            guard Set(matches.map(\.backendNodeID)).count == 1, let node = matches.first,
-                  let value = try observedControlValue(node) else { return .unreadable }
+            guard Set(matches.map(\.backendNodeID)).count == 1, let node = matches.first else { return .unreadable }
+            if let state = wait.condition.state {
+                let properties = named.filter { ($0["backendDOMNodeId"] as? NSNumber)?.intValue == node.backendNodeID }
+                guard properties.count == 1, let record = properties.first,
+                      let matches = Self.controlMatches(state, in: record) else { return .unreadable }
+                return .state(node.backendNodeID, matches)
+            }
+            guard let value = try observedControlValue(node) else { return .unreadable }
             return .value(node.backendNodeID, value)
         }
+    }
+
+    /// CDP state properties are optional. A missing state cannot prove the inverse.
+    static func controlMatches(_ condition: NativeControlState.Predicate, in node: [String: Any]) -> Bool? {
+        let properties = node["properties"] as? [[String: Any]] ?? []
+        func bit(_ name: String) -> Bool? {
+            guard let record = properties.first(where: { $0["name"] as? String == name }),
+                  let value = (record["value"] as? [String: Any])?["value"] else { return nil }
+            if let flag = value as? Bool { return flag }
+            if let literal = value as? String { return Bool(literal) }
+            return nil
+        }
+        let state = NativeControlState(label: "", role: "", identifier: nil, enabled: bit("disabled").map(!),
+                                       selected: bit("selected"), checked: bit("checked"))
+        return state.matches(condition)
     }
 
     static func namedWaitMatch(_ node: [String: Any], wanted: String) -> Bool {
@@ -3456,7 +3478,9 @@ enum BrowserCallBudget {
     static func withDeadline<T>(_ deadline: TimeInterval, _ body: () throws -> T) rethrows -> T {
         let dictionary = Thread.current.threadDictionary
         let previous = dictionary[threadKey]
-        dictionary[threadKey] = deadline
+        // A nested tap, browser wait or recovery pass may shorten the
+        // enclosing request, but cannot renew the time spent in admission.
+        dictionary[threadKey] = min((previous as? TimeInterval) ?? deadline, deadline)
         defer {
             if let previous { dictionary[threadKey] = previous }
             else { dictionary.removeObject(forKey: threadKey) }

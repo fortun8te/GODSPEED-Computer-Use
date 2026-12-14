@@ -42,6 +42,7 @@ public struct ToolCallResult: @unchecked Sendable {
     let browserFullObservationText: String?
     let observedFields: [DoneCheck.Field]?
     let nativeCompletion: BatchCompletion.Observation?
+    let inspectedPlan: WorkflowInspection?
     let browserContinuationTabID: Int?
     let browserPreviewPages: [[String: Any]]?
 
@@ -56,7 +57,7 @@ public struct ToolCallResult: @unchecked Sendable {
         browserPreviewPages: [[String: Any]]? = nil, browserFullObservationText: String? = nil,
         browserEvidenceScope: BrowserEvidenceScope? = nil, observedFields: [DoneCheck.Field]? = nil,
         deliveryState: DeliveryState? = nil, handoffMetrics: [String: Int]? = nil,
-        nativeCompletion: BatchCompletion.Observation? = nil
+        nativeCompletion: BatchCompletion.Observation? = nil, inspectedPlan: WorkflowInspection? = nil
     ) {
         self.content = content
         self.isError = isError
@@ -68,6 +69,7 @@ public struct ToolCallResult: @unchecked Sendable {
         self.browserEvidenceScope = browserEvidenceScope
         self.observedFields = observedFields
         self.nativeCompletion = nativeCompletion
+        self.inspectedPlan = inspectedPlan
         self.browserFullObservationText = browserFullObservationText
         self.browserContinuationTabID = browserContinuationTabID
         self.browserPreviewPages = browserPreviewPages
@@ -92,6 +94,7 @@ public struct ToolCallResult: @unchecked Sendable {
         var metadata: [String: Any] = [:]
         for (key, value) in deliveryState.metadata { metadata["godspeed/\(key)"] = value }
         metadata["godspeed/handoff"] = handoffMetrics
+        metadata["godspeed/plan"] = inspectedPlan?.metadata
         metadata["godspeed/preview_pages"] = browserPreviewPages
         let code = batchReceipt?.failureCode ?? failureCode
         if let code, code == .staleRef || code == .windowChanged || code.isActionRefusal {
@@ -104,13 +107,15 @@ public struct ToolCallResult: @unchecked Sendable {
                 "observation": receipt.observation.rawValue,
                 "completion": receipt.doneCheck.rawValue,
             ]
+            batch["original_step_numbers"] = receipt.originalStepNumbers
+            batch["original_total_steps"] = receipt.originalTotalSteps
             if receipt.canSummarizeSteps, !isError {
                 batch["step_summary"] = [
                     "completed": receipt.steps.count,
                     "verified": receipt.steps.filter { $0.deliveryState == .verified }.count,
                 ]
             } else {
-                batch["steps"] = receipt.steps.enumerated().map { $0.element.metadata(number: $0.offset + 1) }
+                batch["steps"] = receipt.stepMetadata
             }
             batch["stop"] = receipt.stop?.rawValue
             batch["recovery"] = receipt.recovery
@@ -126,7 +131,7 @@ public struct ToolCallResult: @unchecked Sendable {
             browserObservationURL: browserObservationURL, browserContinuationTabID: browserContinuationTabID,
             browserPreviewPages: browserPreviewPages, browserFullObservationText: browserFullObservationText,
             browserEvidenceScope: browserEvidenceScope, observedFields: observedFields, deliveryState: deliveryState ?? self.deliveryState,
-            handoffMetrics: handoffMetrics, nativeCompletion: nativeCompletion
+            handoffMetrics: handoffMetrics, nativeCompletion: nativeCompletion, inspectedPlan: inspectedPlan
         )
     }
 

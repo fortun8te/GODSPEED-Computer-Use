@@ -18,6 +18,7 @@ enum DoneCheck {
         case field(label: String, equals: String)
         case urlContains(String)
         case gone(String)
+        case control(label: String, state: NativeControlState.Predicate)
         case appeared(String)
         case disappeared(String)
         case fieldChanged(label: String, equals: String)
@@ -45,14 +46,14 @@ enum DoneCheck {
         /// becomes true during the batch can be reported as verified rather than weak.
         var needsVerificationBaseline: Bool {
             switch self {
-            case .fileExists, .text, .field, .gone, .urlContains: return true
+            case .fileExists, .text, .field, .gone, .urlContains, .control: return true
             default: return requiresBaseline
             }
         }
 
         var needsVerificationScreen: Bool {
             switch self {
-            case .text, .field, .gone, .appeared, .disappeared, .fieldChanged: return true
+            case .text, .field, .gone, .appeared, .disappeared, .fieldChanged, .control: return true
             default: return false
             }
         }
@@ -71,6 +72,7 @@ enum DoneCheck {
             case .field(let label, let value): return ["field": label, "equals": value]
             case .urlContains(let part): return ["url_contains": part]
             case .gone(let label): return ["gone": label]
+            case .control(let label, let state): return ["control": label, "state": state.rawValue]
             case .appeared(let text): return ["appeared": text]
             case .disappeared(let text): return ["disappeared": text]
             case .fieldChanged(let label, let value): return ["field": label, "equals": value, "since_start": "changed"]
@@ -86,6 +88,7 @@ enum DoneCheck {
             case .field(let label, let value): return "\(label) = \(value)"
             case .urlContains(let part): return "the page URL contains \(part)"
             case .gone(let label): return "\(label) is gone"
+            case .control(let label, let state): return "\(label) is \(state.rawValue)"
             case .appeared(let text): return "\"\(text)\" appeared"
             case .disappeared(let text): return "\"\(text)\" disappeared"
             case .fieldChanged(let label, let value): return "\(label) changed to \(value)"
@@ -135,17 +138,49 @@ enum DoneCheck {
         guard entries.count <= 8 else {
             throw ComputerUseError.invalidArguments("done_when allows at most 8 conditions")
         }
-        // Every recognized key in an object is its own condition (all must hold); none is dropped.
-        return try entries.flatMap { entry -> [Condition] in
-            guard var object = entry as? [String: Any] else {
+        let result = try entries.flatMap { entry -> [Condition] in
+            guard let supplied = entry as? [String: Any] else {
                 throw ComputerUseError.invalidArguments(
                     "done_when needs check objects. For a replacement, use set_value and check {\"field\":\"Field label\",\"equals\":\"exact value\",\"since_start\":\"changed\"}. Other examples are {\"text\": \"Message sent\"} or {\"file_exists\": \"~/x.pdf\"}"
                 )
             }
-            for (alias, key) in Self.keyAliases where object[key] == nil {
-                if let value = object[alias] { object[key] = value }
+            // Validate every member, including aliases. A malformed second predicate must
+            // never turn a two-part success condition into a much easier single check.
+            let supported: Set<String> = ["appeared", "disappeared", "url_changed", "file_changed", "file_exists",
+                                          "text", "field", "equals", "since_start", "url_contains", "gone", "control", "state"]
+            var object: [String: Any] = [:]
+            for (rawKey, value) in supplied {
+                let key = Self.keyAliases[rawKey] ?? rawKey
+                guard supported.contains(key) else {
+                    throw ComputerUseError.invalidArguments("Unknown done_when condition. Use text, control and state, field and equals, appeared, disappeared, gone, file_exists, file_changed, url_contains or url_changed.")
+                }
+                if key == "equals" {
+                    guard value is String || (value as? NSNumber)?.doubleValue.isFinite == true else {
+                        throw ComputerUseError.invalidArguments("done_when equals must be a scalar field value.")
+                    }
+                } else {
+                    guard let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          !text.utf8.contains(0) else {
+                        throw ComputerUseError.invalidArguments("done_when \(key) needs a nonempty string.")
+                    }
+                }
+                if let previous = object[key], "\(previous)" != "\(value)" {
+                    throw ComputerUseError.invalidArguments("Conflicting aliases for done_when \(key). Use separate check objects.")
+                }
+                object[key] = value
+            }
+            if object["equals"] != nil, object["field"] == nil {
+                throw ComputerUseError.invalidArguments("done_when equals requires a field name.")
             }
             var conditions: [Condition] = []
+            if object["control"] != nil || object["state"] != nil {
+                guard let label = object["control"] as? String,
+                      let rawState = object["state"] as? String,
+                      let state = NativeControlState.Predicate(rawValue: rawState) else {
+                    throw ComputerUseError.invalidArguments("Use control with state enabled, disabled, checked, unchecked, selected or unselected.")
+                }
+                conditions.append(.control(label: label, state: state))
+            }
             // `since_start` turns `field` + `equals` into a transition check, so the field is not a plain match too.
             var fieldIsTransition = false
             if let mode = object["since_start"] {
@@ -187,6 +222,10 @@ enum DoneCheck {
             }
             return conditions
         }
+        guard result.count <= 8 else {
+            throw ComputerUseError.invalidArguments("done_when allows at most 8 conditions across all objects")
+        }
+        return result
     }
 
     /// A final-state match is weak evidence unless it became true during the batch (see
@@ -228,6 +267,10 @@ enum DoneCheck {
                     didFetchURL = true
                 }
                 ok = fetchedURL.map { contains($0, part) } ?? false
+            case .control(let label, let state):
+                // Text that happens to say "checked" is not a native accessibility property.
+                ok = baseline?.before?.target == after?.target
+                    && after?.control(label)?.matches(state) == true
             case .gone(let label):
                 ok = evidence.supportsAbsence && (evidence.screenText.map {
                     supportsAbsenceCheck($0) && !linesMention($0, label: label)
@@ -264,6 +307,7 @@ enum DoneCheck {
     /// ambiguous evidence goes through the normal recovery observation.
     static func directCompletion(
         _ conditions: [Condition],
+        baseline: BatchCompletion? = nil, target: BatchCompletion.Target? = nil,
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
         fieldValue: (String) -> String?
     ) -> Result? {
@@ -273,19 +317,23 @@ enum DoneCheck {
             default: return false
             }
         }) else { return nil }
-        func normalized(_ value: String) -> String {
-            value.trimmingCharacters(in: .whitespaces).lowercased()
-        }
+        var fields: [Field] = []
+        let hasField = conditions.contains { if case .field = $0 { return true }; return false }
+        if hasField, let original = baseline?.before?.target, target != original { return nil }
         for condition in conditions {
             switch condition {
             case .fileExists(let path):
                 guard fileExists(path) else { return nil }
             case .field(let label, let expected):
-                guard let actual = fieldValue(label), normalized(actual) == normalized(expected) else { return nil }
+                guard let actual = fieldValue(label), fieldValuesEqual(actual, expected) else { return nil }
+                fields.append(.init(label: label, value: actual))
             default: return nil
             }
         }
-        return .weak(met: conditions.map(\.summary))
+        let after = target.map { BatchCompletion.Observation(target: $0, screen: nil, canProveAbsence: true, observedFields: fields) }
+        let met = conditions.map(\.summary)
+        return conditions.allSatisfy { baseline?.confirmsTransition($0, after: after) == true }
+            ? .verified(met: met) : .weak(met: met)
     }
 
     static func supportsAbsenceCheck(_ text: String) -> Bool {

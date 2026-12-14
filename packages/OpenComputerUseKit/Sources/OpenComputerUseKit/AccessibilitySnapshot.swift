@@ -18,6 +18,7 @@ final class ElementRecord {
     /// What the snapshot showed at this index, checked before any action on it; nil where no check applies.
     let identity: ElementIdentity?
     let completionField: DoneCheck.Field?
+    let completionControl: NativeControlState?
 
     init(
         index: Int,
@@ -31,7 +32,8 @@ final class ElementRecord {
         prettyActions: [String],
         isSyntheticText: Bool = false,
         identity: ElementIdentity? = nil,
-        completionField: DoneCheck.Field? = nil
+        completionField: DoneCheck.Field? = nil,
+        completionControl: NativeControlState? = nil
     ) {
         self.index = index
         self.identifier = identifier
@@ -45,6 +47,7 @@ final class ElementRecord {
         self.isSyntheticText = isSyntheticText
         self.identity = identity
         self.completionField = completionField
+        self.completionControl = completionControl
     }
 }
 
@@ -1181,6 +1184,10 @@ private struct TreeRenderer {
             hasWebArea = true
         }
         let subrole = stringValue(of: root, attribute: kAXSubroleAttribute)
+        if AXLabelAndStaleGuard.shouldSkipWindowChromeButtons(),
+           AXLabelAndStaleGuard.isWindowChromeButton(subrole: subrole) {
+            return
+        }
         let baseRoleText = roleDescription(of: root, role: role, subrole: subrole)
         let label = stringValue(of: root, attribute: kAXDescriptionAttribute)
             .map { sanitizeText($0, textLimit: context.textLimit) }
@@ -1242,9 +1249,17 @@ private struct TreeRenderer {
             textLimit: context.textLimit
         )
         let linkText = role == "AXLink" ? markdownLinkText(for: root, title: title, label: label, value: value, textLimit: context.textLimit) : nil
-        let displayTitle = linkText ?? title
+        let synthesizedTitle = (linkText ?? title) == nil
+            ? AXLabelAndStaleGuard.synthesizeLabel(
+                role: role,
+                existingTitle: title,
+                existingLabel: label,
+                children: childElements
+            )
+            : nil
+        let displayTitle = linkText ?? title ?? synthesizedTitle
         let inlineRowSummary = outlineRowSummary(for: root, role: role, selectedChildren: childElements)
-        let hidesChildren = shouldSuppressChildren(
+        let hidesChildren = synthesizedTitle != nil || shouldSuppressChildren(
             role: role,
             title: displayTitle,
             label: label,
@@ -1343,8 +1358,19 @@ private struct TreeRenderer {
         if ComputerUseService.typingRoles.contains(SmartSteps.roleKey(role)), let name = identity.name {
             completionField = DoneCheck.Field(label: name, value: isSecureTextField(subrole: subrole)
                 ? nil : attributeValue(of: root, attribute: kAXValueAttribute) as? String)
+        } else if let name = identity.name, NativeControlState.numericRoles.contains(role),
+                  let number = attributeValue(of: root, attribute: kAXValueAttribute) as? NSNumber, number.doubleValue.isFinite {
+            completionField = .init(label: name, value: number.stringValue)
         } else {
             completionField = nil
+        }
+        let control = identity.name.flatMap { name -> NativeControlState? in
+            guard NativeControlState.canRepresent(role) else { return nil }
+            var state = NativeControlState.read(label: name, role: role, identifier: identity.identifier) {
+                attributeValue(of: root, attribute: $0)
+            }
+            state.identity = .init(element: root)
+            return state
         }
 
         let record = ElementRecord(
@@ -1356,7 +1382,8 @@ private struct TreeRenderer {
             rawActions: actions,
             prettyActions: prettyActions,
             identity: identity,
-            completionField: completionField
+            completionField: completionField,
+            completionControl: control
         )
         records[index] = record
 

@@ -218,6 +218,7 @@ enum BackgroundDragDispatcher {
         try validateSession()
         try io.validateWindow(target)
         try delivery.check()
+        try RequestDeadline.check()
         event.timestamp = DispatchTime.now().uptimeNanoseconds
         io.post(event, target.pid)
         delivery.didPost()

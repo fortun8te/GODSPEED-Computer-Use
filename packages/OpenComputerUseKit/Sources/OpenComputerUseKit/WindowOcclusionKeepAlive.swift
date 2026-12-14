@@ -61,6 +61,11 @@ final class WindowOcclusionKeepAlive: @unchecked Sendable {
     /// notifications that another owner had already disabled.
     private var frozenWindowPreviousStates: [CGWindowID: Bool] = [:]
     private var exitHookInstalled = false
+    private let coveringBounds: @Sendable (CGWindowID) -> [CGRect]
+
+    init(coveringBounds: @escaping @Sendable (CGWindowID) -> [CGRect] = coveringWindowBounds(above:)) {
+        self.coveringBounds = coveringBounds
+    }
 
     /// Returns `true` when the window's visible state is pinned (now or already).
     @discardableResult
@@ -81,7 +86,7 @@ final class WindowOcclusionKeepAlive: @unchecked Sendable {
         if frozenWindowPreviousStates[windowID] != nil {
             return true
         }
-        guard windowLooksUnoccluded(bounds: bounds, coveringBounds: coveringWindowBounds(above: windowID)) else {
+        guard windowLooksUnoccluded(bounds: bounds, coveringBounds: coveringBounds(windowID)) else {
             return false
         }
         do {

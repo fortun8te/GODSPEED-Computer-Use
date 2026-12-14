@@ -1,6 +1,11 @@
 import AppKit
 import Foundation
 
+private final class PassiveTaskPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 @MainActor
 final class FourTaskFixture: NSObject, NSApplicationDelegate {
     private let root: URL
@@ -16,6 +21,9 @@ final class FourTaskFixture: NSObject, NSApplicationDelegate {
     private var selected: String?
     private var selectionHistory: [[String: String]] = []
     private var activations = 0
+    private let pointer = NSEvent.mouseLocation
+    private var pointerChanged = false
+    private var everKey = false
     private var foregroundChanges = 0
     private var lastForegroundPID: pid_t?
     private var lastWrite: Data?
@@ -27,8 +35,21 @@ final class FourTaskFixture: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        window = NSWindow(contentRect: CGRect(x: 40, y: 55, width: 550, height: 380),
-                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let frame = CGRect(x: 40, y: 55, width: 550, height: 380)
+        let passive = ProcessInfo.processInfo.environment["GODSPEED_TEST_PASSIVE"] == "1"
+        if passive {
+            let panel = PassiveTaskPanel(contentRect: frame, styleMask: [.titled, .nonactivatingPanel],
+                                         backing: .buffered, defer: false)
+            panel.hidesOnDeactivate = false
+            panel.isReleasedWhenClosed = false
+            panel.hasShadow = false
+            panel.ignoresMouseEvents = true
+            panel.animationBehavior = .none
+            panel.alphaValue = 0.001
+            window = panel
+        } else {
+            window = NSWindow(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        }
         window.title = "Godspeed Four Task Fixture"
         let content = NSStackView()
         content.orientation = .vertical
@@ -65,7 +86,7 @@ final class FourTaskFixture: NSObject, NSApplicationDelegate {
         }))
         content.addArrangedSubview(selectionStatus)
         window.contentView = content
-        window.makeFirstResponder(document)
+        if !passive { window.makeFirstResponder(document) }
 
         lastForegroundPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activated(_:)),
@@ -128,7 +149,9 @@ final class FourTaskFixture: NSObject, NSApplicationDelegate {
             window.close()
         }
 
-        let value: [String: Any] = ["answer": answer as Any? ?? NSNull(), "document": document.string,
+        pointerChanged = pointerChanged || NSEvent.mouseLocation != pointer
+        everKey = everKey || window?.isKeyWindow == true
+        let value: [String: Any] = ["pointerChanged": pointerChanged, "everKey": everKey, "answer": answer as Any? ?? NSNull(), "document": document.string,
                                    "selected": selected as Any? ?? NSNull(), "selectionHistory": selectionHistory,
                                    "activations": activations,
                                    "foregroundChanges": foregroundChanges,

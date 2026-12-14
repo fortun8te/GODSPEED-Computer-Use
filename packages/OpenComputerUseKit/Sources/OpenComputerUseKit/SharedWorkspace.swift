@@ -57,7 +57,8 @@ enum SharedWorkspace {
             let method = (arguments["click_method"] as? String ?? "auto").lowercased()
             let button = (arguments["mouse_button"] as? String ?? "left").lowercased()
             let count = (arguments["click_count"] as? Int) ?? Int((arguments["click_count"] as? String) ?? "") ?? 1
-            return ["", "auto", "accessibility"].contains(method) && button == "left" && count <= 1
+            return ["", "auto", "accessibility"].contains(method) && button == "left" && count == 1
+                && !ActionOptions.usesStrictRoute("click", arguments)
                 && !["x", "y"].contains { arguments[$0] != nil }
                 && namedTarget
         case "set_value":

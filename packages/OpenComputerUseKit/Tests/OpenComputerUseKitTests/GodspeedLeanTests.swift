@@ -128,12 +128,15 @@ final class GodspeedLeanTests: XCTestCase {
 
     func testNestedArgsAreUsedAndInlineArgsOverrideThem() throws {
         let steps = try parse([
-            ["tool": "click", "args": ["label": "Send", "app": "Mail"], "label": "Override"],
+            ["tool": "click", "args": ["label": "Send", "app": "Mail"], "label": "Send"],
         ])
         XCTAssertEqual(steps.count, 1)
         XCTAssertEqual(steps[0].tool, "click")
-        XCTAssertEqual(steps[0].arguments["label"] as? String, "Override", "inline wins over nested")
-        XCTAssertEqual(steps[0].arguments["app"] as? String, "Mail", "nested value kept when not overridden")
+        XCTAssertEqual(steps[0].arguments["label"] as? String, "Send", "matching inline and nested values merge cleanly")
+        XCTAssertEqual(steps[0].arguments["app"] as? String, "Mail", "nested value kept alongside inline arguments")
+        assertInvalid([
+            ["tool": "click", "args": ["label": "Send", "app": "Mail"], "label": "Override"],
+        ], contains: "conflicting argument values")
     }
 
     func testArgumentsSpellingWorksLikeArgs() throws {

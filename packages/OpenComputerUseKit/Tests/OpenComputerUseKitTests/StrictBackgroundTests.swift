@@ -54,6 +54,31 @@ final class StrictBackgroundTests: XCTestCase {
         XCTAssertEqual(result.failureCode, .backgroundUnsupported)
     }
 
+    func testNamedPointerOptionsNeverQualifyForSharedAccessibilityDelivery() throws {
+        for options: [String:Any] in [["anchor":"center"],["offset_x":1],["offset_y":-2],
+                                      ["modifiers":["shift"]],["modifiers":[]],["click_count":3]] {
+            let args = options.merging(["label":"Confirm"]){ value,_ in value }
+            XCTAssertFalse(SharedWorkspace.accessibilityOnlyEligible(tool:"click",arguments:args))
+            XCTAssertThrowsError(try StrictBackground.$requested.withValue(true) {
+                try StrictBackground.validate("click",arguments:args)
+            }) { XCTAssertEqual(ToolCallResult.delivery(of:$0),.notSent) }
+        }
+        let plain = ["label":"Confirm","click_method":"accessibility"]
+        XCTAssertTrue(SharedWorkspace.accessibilityOnlyEligible(tool:"click",arguments:plain))
+        XCTAssertNoThrow(try StrictBackground.$requested.withValue(true) {
+            try StrictBackground.validate("click",arguments:plain)
+        })
+    }
+
+    func testStrictScrollNeverFallsBackToPointerEvents() throws {
+        try StrictBackground.$requested.withValue(true) {
+            for unit in ["points", "lines"] {
+                XCTAssertThrowsError(try StrictBackground.validate("scroll", arguments: ["unit": unit]))
+            }
+            XCTAssertNoThrow(try StrictBackground.validate("scroll", arguments: ["unit":"pages"]))
+        }
+    }
+
     func testStrictSettingAndCallOverrideFocusAndPointerPreferences() {
         let flags = GodspeedSettings.mappedVariables(from: ["strict_background": true])
         let env = flags.merging([

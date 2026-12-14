@@ -114,15 +114,15 @@ public enum ToolDefinitions {
     private static let definitions: [ToolDefinition] = [
         ToolDefinition(
             name: BatchTool.name,
-            description: "Use for ordered steps. set_value replaces a field, type_text inserts. Check field and equals. Wait example: {\"tool\": \"wait\", \"window\": \"Export\"}.",
+            description: "Use for ordered steps. set_value replaces a field, type_text inserts. Check field and equals. A wait uses {\"tool\": \"wait\", \"window\": \"Export\"}.",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [
                     "app": stringProperty(description: "Default app name or bundle ID."),
-                    "window_id": positiveIntegerProperty(description: "Pin an observed native window. Requires app, explicit steps and background."),
-                    "pin_window": ["type": "boolean", "description": "Pin current window locally. Use app and named clicks, writes and waits. Omit window_id."],
-                    "extended": ["type": "boolean", "description": "Up to 120 actions and waits in a pinned native template batch."],
-                    "parallel": ["type": "boolean", "description": "Independent apps only. Use bundle ID, pin_window, strict_background and named steps."],
+                    "window_id": positiveIntegerProperty(description: "Observed window ID. Requires app and background steps."),
+                    "pin_window": ["type": "boolean", "description": "Bind named clicks, writes, waits or scrolls to the current app window."],
+                    "extended": ["type": "boolean", "description": "120 steps with pin_window and templates."],
+                    "parallel": ["type": "boolean", "description": "Use pinned, strict, independent apps by bundle ID."],
                     "steps": [
                         "type": "array",
                         "maxItems": BatchTool.maxSteps,
@@ -135,7 +135,7 @@ public enum ToolDefinitions {
                                     "description": "App tool, browser or fill.",
                                 ],
                                 "use": ["type": "string", "description": "Template name."],
-                                "values": ["type": "array", "items": ["type": "string"], "description": "One literal string per set_value, in order."],
+                                "values": ["type": "array", "items": ["type": "string"], "description": "One string per set_value."],
                                 "range": ["type": "array", "items": ["type": "integer"], "description": "Inclusive [first,last]. Expands {n} in values and checkpoint."],
                                 "checkpoint": ["type": "object", "description": #"{"every":3,"text":"Draft {n}","timeout_ms":4000}. Text is a literal UI match."#],
                             ],
@@ -144,16 +144,17 @@ public enum ToolDefinitions {
                         ],
                     ],
                     "templates": ["type": "object", "description": #"Use with pin_window: {"entry":[{"set_value":"Name"},{"click":"Save"}]}. Counts expanded steps."#],
-                    "goal": stringProperty(description: "Task description. Same app, exact goal and values replay a verified recipe without steps."),
-                    "resume": stringProperty(description: "Token and required values only. Rechecks the target and skips sent or uncertain steps."),
-                    "inspect_resume": stringProperty(description: "Token only. Read pending steps and value slots without input or consuming it."),
-                    "done_when": ["type": ["object", "array"], "items": ["type": "object"], "description": #"Check object or list, e.g. {"text":"Saved"}, {"appeared":"Sent"}, {"field":"Name","equals":"Ada","since_start":"changed"}, {"disappeared":"Loading"}, {"file_changed":"/path"}, {"url_changed":"https://example.com"}. Presence alone is weak."#],
+                    "goal": stringProperty(description: "Exact saved goal plus app and values replays a recipe."),
+                    "resume": stringProperty(description: "Token and required values. Revalidates before continuing."),
+                    "inspect_plan": ["type": "object", "description": "Nested batch only. Validate steps without input."],
+                    "inspect_resume": stringProperty(description: "Token only. Inspect without resuming."),
+                    "done_when": ["type": ["object", "array"], "items": ["type": "object"], "description": #"Require all checks, e.g. {"text":"Saved"}, {"appeared":"Sent"}, {"control":"Week","state":"checked"}, {"field":"Name","equals":"Ada","since_start":"changed"}, {"disappeared":"Loading"}, {"file_changed":"/path"}, {"url_changed":"https://example.com"}. Presence alone is weak."#],
                     "foreground": ["type": "boolean", "default": false, "description": "Last resort. Skips activation while the user is using the Mac."],
                     "remember": ["type": "boolean", "default": false, "description": "Save a verified recipe. Mutations need a passing done_when."],
-                    "values": ["type": "object", "description": "Named recipe or resume values. Replay needs confirmation if values change or are missing."],
-                    "return_state": ["type": "boolean", "description": "True asks for final state. False permits a receipt-only pinned batch. Recovery keeps state."],
-                    "compact": ["type": "boolean", "description": "Compact receipts. Default on for click sequences or done_when. Failures and uncertainty keep details."],
-                    "effects": ["type": "boolean", "description": "False skips interim effect reads. Calculator defaults to final display only."],
+                    "values": ["type": "object", "description": "Named recipe or checkpoint inputs."],
+                    "return_state": ["type": "boolean", "description": "False permits a short pinned receipt. Recovery keeps state."],
+                    "compact": ["type": "boolean", "description": "Short receipts. Keeps failure details."],
+                    "effects": ["type": "boolean", "description": "False skips interim effect reads."],
                     "screenshot": ["type": "boolean", "default": false, "description": "Also return a screenshot."],
                 ],
                 required: []
@@ -486,7 +487,7 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: "wait_for",
-            description: "Use to wait for an exact control label or a value change in the observed window.",
+            description: "Use to wait for an exact control label, state or value in one window.",
             annotations: readOnlyAnnotations(),
             inputSchema: objectSchema(properties: [
                 "app": stringProperty(description: "App name or bundle identifier"),
@@ -494,6 +495,7 @@ public enum ToolDefinitions {
                 "label": stringProperty(description: "Exact control label."),
                 "condition": stringProperty(description: "What to verify.", enumValues: ControlWait.Condition.allCases.map(\.rawValue)),
                 "from_value": stringProperty(description: "Previous value for value_changed. Defaults to the first sample."),
+                "equals": stringProperty(description: "Literal string for value_equals."),
                 "timeout": integerProperty(description: "Seconds, 1 to 30. Default 10."),
             ], required: ["app", "label", "condition"])
         ),
@@ -622,6 +624,7 @@ private func dropVerificationProperty() -> [String: Any] {
         "label": stringProperty(description: "Expected control."),
         "condition": stringProperty(description: "Drop check.", enumValues: ControlWait.Condition.allCases.map(\.rawValue)),
         "from_value": stringProperty(description: "Previous value for value_changed."),
+        "equals": stringProperty(description: "Literal string for value_equals."),
         "timeout": integerProperty(description: "Seconds, up to 30."),
     ], required: ["label", "condition"])
 }

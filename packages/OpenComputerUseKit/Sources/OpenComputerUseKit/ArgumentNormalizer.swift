@@ -23,7 +23,7 @@ enum ArgumentNormalizer {
     static let elementTools: Set<String> = ["click", "hover", "perform_secondary_action", "scroll", "scroll_into_view", "set_value", "select_text", "gesture"]
 
     /// Spellings for `app` on every app tool and on batch.
-    private static let appAliases = [
+    static let appAliases = [
         "application": "app", "app_name": "app", "appName": "app", "application_name": "app",
         "bundle_id": "app", "bundleId": "app", "target_app": "app", "program": "app",
     ]
@@ -124,7 +124,7 @@ enum ArgumentNormalizer {
 
     /// What each tool needs before it can run. Each entry needs at least one of its keys.
     private static let needs: [String: [Need]] = [
-        "batch": [Need(keys: ["steps", "goal", "resume", "inspect_resume"], text: "\"steps\" (a list of steps), a \"goal\" with a saved recipe, a \"resume\" token, or \"inspect_resume\" to read its checkpoint")],
+        "batch": [Need(keys: ["steps", "goal", "resume", "inspect_resume", "inspect_plan"], text: "\"steps\" (a list of steps), a \"goal\" with a saved recipe, a \"resume\" token, or \"inspect_resume\" to read its checkpoint")],
         "get_app_state": [appNeed],
         "list_apps": [],
         "query": [appNeed, Need(keys: ["text", "role"], text: "\"text\" or \"role\"")],
@@ -295,7 +295,7 @@ enum ArgumentNormalizer {
 
     /// {"menu": "File", "item": "Save As…"} (and submenu/menu_item spellings) is one path, "File > Save As…".
     /// The plain renames below would keep only one of the two titles.
-    private static func mergeMenuPath(_ args: inout [String: Any]) {
+    static func mergeMenuPath(_ args: inout [String: Any]) {
         guard !isPresent(args["path"], allowsEmpty: false), let menu = args["menu"] as? String, !menu.isEmpty else { return }
         var parts = [menu]
         for key in ["submenu", "item", "menu_item", "menuItem", "command"] {
@@ -359,6 +359,52 @@ enum ArgumentNormalizer {
             guard let value = args.removeValue(forKey: key) else { continue }
             let isNumber = !(value is String) && numeric(value) != nil
             put(value, as: isNumber ? numberKey : "label", into: &args)
+        }
+    }
+
+    /// Check batch aliases before normalization can discard competing values.
+    static func validateClickIntent(_ args: [String: Any], spelling: String, number: Int) throws {
+        var count: Int? = ["double_click", "doubleclick"].contains(spelling) ? 2 : nil
+        var doubleFlag: Bool?
+        for key in ["double_click", "double"] {
+            guard let raw = args[key] else { continue }
+            guard let flag = boolean(raw) as? Bool, doubleFlag == nil || doubleFlag == flag else {
+                throw ComputerUseError.invalidArguments("step \(number): invalid or conflicting double-click flags")
+            }
+            doubleFlag = flag
+        }
+        if doubleFlag == true { count = 2 }
+        for key in ["click_count", "clicks", "count", "times"] {
+            guard let raw = args[key] else { continue }
+            guard let value = integer(raw) as? Int, count == nil || count == value else {
+                throw ComputerUseError.invalidArguments("step \(number): invalid or conflicting click counts")
+            }
+            count = value
+        }
+        if doubleFlag == false, count == 2 {
+            throw ComputerUseError.invalidArguments("step \(number): double-click is disabled")
+        }
+        var button: String? = ["right_click", "rightclick"].contains(spelling) ? "right" : nil
+        if spelling == "left_click" { button = "left" }
+        var rightFlag: Bool?
+        if let raw = args["right_click"] {
+            guard let flag = boolean(raw) as? Bool, !flag || button != "left" else {
+                throw ComputerUseError.invalidArguments("step \(number): invalid or conflicting mouse buttons")
+            }
+            rightFlag = flag
+            if flag { button = "right" }
+        }
+        for key in ["mouse_button", "button"] {
+            guard let raw = args[key] as? String else { continue }
+            let word = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            if key == "button", !["left", "right", "middle"].contains(word) { continue }
+            guard button == nil || button == word else {
+                throw ComputerUseError.invalidArguments("step \(number): conflicting mouse buttons")
+            }
+            button = word
+        }
+        if rightFlag == false, button == "right" {
+            throw ComputerUseError.invalidArguments("step \(number): right-click is disabled")
         }
     }
 

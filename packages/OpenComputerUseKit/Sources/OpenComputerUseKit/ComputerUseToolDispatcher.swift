@@ -67,6 +67,7 @@ public final class ComputerUseToolDispatcher {
     /// the result text: the batch writes them itself, and a note in the text would also be read as the step's error line.
     func callTool(name: String, arguments rawArguments: [String: Any], log: SmartLog, notesInResult: Bool = true,
                   beforeNativeDispatch: (() -> Void)? = nil) throws -> ToolCallResult {
+        CursorCallSignal.beginStep(name)
         if let value = rawArguments["strict_background"],
            !(value is NSNumber && CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()) {
             throw ComputerUseError.invalidArguments("strict_background must be true or false")
@@ -88,6 +89,11 @@ public final class ComputerUseToolDispatcher {
         let arguments = ArgumentNormalizer.normalize(
             tool: name, arguments: rawArguments, lastApp: RecentAppMemory.shared.current
         )
+        // Inspection does not enter the execution path, including app discovery, focus,
+        // journal writes, previous window state, helper inference or a live AX read.
+        if name == BatchTool.name, arguments["inspect_plan"] != nil {
+            return try WorkflowInspection.inspect(arguments)
+        }
         let ref = try NativeSnapshotRefs.argument(in: arguments, tool: name)
         if let problem = ArgumentNormalizer.problem(tool: name, arguments: arguments) {
             throw ComputerUseError.notSent(problem)
@@ -525,8 +531,9 @@ public final class ComputerUseToolDispatcher {
         try requireSharedWorkspace(name: name, arguments: arguments)
         switch name {
         case BatchTool.name:
-            // The goal and step number go into each journaled intent, so a restart notice can name them.
-            return try OperationJournal.withBatchGoal(arguments["goal"] as? String ?? "") { try runBatch(arguments: arguments) }
+            return try OperationJournal.withBatchGoal(arguments["goal"] as? String ?? "") {
+                try runBatch(arguments: arguments, inheritedDeadline: RequestDeadline.current)
+            }
         case HandoffTool.name:
             return try runHandoff(arguments: arguments)
         case LocalDecisionTool.name:
@@ -568,106 +575,50 @@ public final class ComputerUseToolDispatcher {
             return service.listApps()
         case "query":
             // The targeted search or a full-tree read, whichever ReadRouting has learned to be better for this app.
+            let options = try NativeStepValidation.Query(arguments)
             let matches = try ReadRouting.query(
-                service: service,
-                app: requireString("app", in: arguments),
-                text: try validatedQueryString(arguments["text"], key: "text"),
-                role: try validatedQueryString(arguments["role"], key: "role"),
-                exact: try validatedQueryExact(arguments["exact"]),
-                limit: try optionalPositiveInt("limit", in: arguments) ?? 20,
-                maxNodes: try optionalPositiveInt("max_nodes", in: arguments) ?? 500,
-                windowID: try validatedQueryWindowID(arguments["window_id"])
+                service: service, app: requireString("app", in: arguments),
+                text: options.text, role: options.role, exact: options.exact,
+                limit: options.limit, maxNodes: options.maxNodes, windowID: options.windowID
             )
             return .text(try renderedQueryMatches(matches))
         case "get_app_state":
-            // A settle wait the caller asked for is capped by the tuned wait when that is shorter (ReadRouting).
             let stateApp = try requireString("app", in: arguments)
-            let stateWindow = try validatedQueryWindowID(arguments["window_id"])
-            let visualQueries = try VisualSearch.queries(arguments["visual_queries"])
-            let visualRegion = try VisualSearch.region(arguments["visual_region"])
-            if visualRegion != nil, visualQueries.isEmpty {
-                throw ComputerUseError.invalidArguments("visual_region requires visual_queries.")
-            }
-            if !visualQueries.isEmpty {
-                guard stateWindow != nil,
-                      try strictObservationBool("include_ax", in: arguments),
-                      try strictObservationBool("include_screenshot", in: arguments, default: false) else {
-                    throw ComputerUseError.invalidArguments("visual_queries requires window_id, include_ax and include_screenshot: true.")
-                }
-            }
-            let settle = ReadRouting.settlePlan(requested: try optionalSettleMs(in: arguments), app: stateApp, windowID: stateWindow)
+            let options = try NativeStepValidation.State(arguments)
+            let settle = ReadRouting.settlePlan(requested: options.settleMs, app: stateApp, windowID: options.windowID)
             let settleStarted = Date()
             let state = try service.getAppState(
-                app: stateApp,
-                textLimit: try optionalTextLimit("text_limit", in: arguments) ?? .defaults,
-                treeLimits: AccessibilityTreeLimits.defaults.replacing(
-                    maxNodeCount: try optionalPositiveInt("max_tree_nodes", in: arguments),
-                    maxDepth: try optionalPositiveInt("max_tree_depth", in: arguments)
-                ),
-                windowPlacement: try parseWindowPlacement(optionalString("window_placement", in: arguments)),
-                observation: SnapshotObservationOptions(
-                    includeAX: try strictObservationBool("include_ax", in: arguments),
-                    includeScreenshot: try strictObservationBool(
-                        "include_screenshot", in: arguments, default: LeanDefaults.includeScreenshot
-                    ),
-                    includeRefs: try strictObservationBool("include_refs", in: arguments, default: false),
-                    // The menu tree is separate from the window's controls.
-                    includeMenuBar: try strictObservationBool("include_menu_bar", in: arguments, default: false)
-                ),
-                settleMs: settle.wait,
-                compact: visualQueries.isEmpty ? try strictObservationBool(
-                    "compact", in: arguments,
-                    default: LeanOutput.usesCompactReads
-                ) : false,
-                windowID: stateWindow
+                app: stateApp, textLimit: options.textLimit, treeLimits: options.treeLimits,
+                windowPlacement: options.placement, observation: options.observation,
+                settleMs: settle.wait, compact: options.compact, windowID: options.windowID
             )
             ReadRouting.recordSettle(settle.tuned, result: state, startedAt: settleStarted, app: stateApp)
-            if let stateWindow, !visualQueries.isEmpty {
-                return try VisualSearch.annotate(state, queries: visualQueries, region: visualRegion, windowID: stateWindow)
+            if let window = options.windowID, !options.visualQueries.isEmpty {
+                return try VisualSearch.annotate(state, queries: options.visualQueries, region: options.visualRegion, windowID: window)
             }
             return state
         case "click":
+            let options = try NativeStepValidation.Click(arguments)
             // Precise clicks use one window-addressed route and never fall back to vision.
-            if ActionOptions.usesStrictRoute(name, arguments) {
+            if let placement = options.placement {
                 let app = try requireString("app", in: arguments)
-                let method = try parseClickMethod(optionalString("click_method", in: arguments))
-                guard method == .auto || method == .appPost else {
-                    throw ComputerUseError.backgroundUnsupported("Precise clicks use window-addressed delivery.")
-                }
-                let count = try ActionOptions.integer("click_count", in: arguments, range: 1...3) ?? 1
-                let button = optionalString("mouse_button", in: arguments) ?? "left"
-                let modifiers = arguments["modifiers"] as? [String]
-                guard arguments["modifiers"] == nil || modifiers != nil else {
-                    throw ComputerUseError.invalidArguments("modifiers must be an array of key names")
-                }
                 let index = try strictActionIndex(app: app, arguments: arguments)
-                return try service.preciseClick(app: app, elementIndex: index,
-                    x: optionalDouble("x", in: arguments), y: optionalDouble("y", in: arguments),
-                    placement: ClickPlacement(arguments), hasPlacement: ClickPlacement.isRequested(arguments),
-                    count: count, buttonName: button, modifiers: modifiers ?? [])
-            }
-            let clickCount = try optionalPositiveInt("click_count", in: arguments) ?? 1
-            guard clickCount <= 32 else {
-                throw ComputerUseError.invalidArguments("click_count must be between 1 and 32")
+                return try service.preciseClick(app: app, elementIndex: index, x: options.x, y: options.y,
+                    placement: placement, hasPlacement: ClickPlacement.isRequested(arguments),
+                    count: options.count, buttonName: options.button, modifiers: options.modifiers)
             }
             let elementIndex: String?
-            // A pixel click needs both points; one of them alone would click somewhere the model did not mean.
-            if optionalDouble("x", in: arguments) != nil || optionalDouble("y", in: arguments) != nil,
-               optionalDouble("x", in: arguments) == nil || optionalDouble("y", in: arguments) == nil,
-               labelArguments(in: arguments) == nil, optionalElementIndex(in: arguments) == nil {
-                throw ComputerUseError.invalidArguments("click at pixels needs both x and y (from a screenshot)")
-            }
             do {
                 elementIndex = try labelledElementIndex(in: arguments, log: log) ?? optionalElementIndex(in: arguments)
             } catch let error as ComputerUseError {
                 // Only a real, unambiguous label miss can use the local perception path (OCR, then the vision
                 // model), never in strict background mode or for a window-bound action.
                 if ComputerUseService.allowsLocalPerceptionFallback(error: error, strict: StrictBackground.enabled(),
-                   windowBound: ComputerUseService.requiredWindowID != nil, clickCount: clickCount,
-                   mouseButton: optionalString("mouse_button", in: arguments) ?? "left"),
+                   windowBound: ComputerUseService.requiredWindowID != nil, clickCount: options.count,
+                   mouseButton: options.button),
                    let label = labelArguments(in: arguments)?.first,
                    let result = try service.visionClick(app: requireString("app", in: arguments), label: label,
-                                                       method: parseClickMethod(optionalString("click_method", in: arguments))) {
+                                                       method: options.method) {
                     return result
                 }
                 throw error
@@ -675,11 +626,11 @@ public final class ComputerUseToolDispatcher {
             return try service.click(
                 app: requireString("app", in: arguments),
                 elementIndex: elementIndex,
-                x: optionalDouble("x", in: arguments),
-                y: optionalDouble("y", in: arguments),
-                clickCount: clickCount,
-                mouseButton: optionalString("mouse_button", in: arguments) ?? "left",
-                clickMethod: try parseClickMethod(optionalString("click_method", in: arguments))
+                x: options.x,
+                y: options.y,
+                clickCount: options.count,
+                mouseButton: options.button,
+                clickMethod: options.method
             )
         case "perform_secondary_action":
             return try service.performSecondaryAction(
@@ -723,7 +674,7 @@ public final class ComputerUseToolDispatcher {
             return try service.zoomControl(app: app, elementIndex: index, increase: increase)
         case "wait_for":
             guard let wait = try ControlWait(arguments) else {
-                throw ComputerUseError.invalidArguments("wait_for requires appears, disappears or value_changed.")
+                throw ComputerUseError.invalidArguments("wait_for needs a supported control state, presence or value condition.")
             }
             return try service.waitForControl(app: requireString("app", in: arguments), wait: wait)
         case "scroll_into_view":
@@ -746,14 +697,10 @@ public final class ComputerUseToolDispatcher {
                 pages: optionalDouble("pages", in: arguments) ?? 1
             )
         case "drag":
-            let modifiers = arguments["modifiers"] as? [String]
-            guard arguments["modifiers"] == nil || modifiers != nil else {
-                throw ComputerUseError.invalidArguments("drag modifiers must be an array of strings")
-            }
+            let modifiers = try NativeStepValidation.modifiers(arguments)
             // Extended drags resolve both endpoints before the only press.
-            if DragOptions.isRequested(arguments) {
+            if let options = try NativeStepValidation.validateDrag(arguments) {
                 let app = try requireString("app", in: arguments)
-                let options = try DragOptions(arguments)
                 let sourceArguments = ["label": arguments["from_label"] ?? arguments["label"],
                                        "element_index": arguments["from_index"] ?? arguments["element_index"]]
                 let destinationArguments = ["label": arguments["to_label"], "element_index": arguments["to_index"]]
@@ -762,7 +709,7 @@ public final class ComputerUseToolDispatcher {
                 return try service.dragBetween(app: app, sourceIndex: source, destinationIndex: destination,
                     fromX: optionalDouble("from_x", in: arguments), fromY: optionalDouble("from_y", in: arguments),
                     toX: optionalDouble("to_x", in: arguments), toY: optionalDouble("to_y", in: arguments),
-                    modifiers: modifiers ?? [], options: options)
+                    modifiers: modifiers, options: options)
             }
             return try service.drag(
                 app: requireString("app", in: arguments),
@@ -770,12 +717,12 @@ public final class ComputerUseToolDispatcher {
                 fromY: requireDouble("from_y", in: arguments),
                 toX: requireDouble("to_x", in: arguments),
                 toY: requireDouble("to_y", in: arguments),
-                modifiers: modifiers ?? []
+                modifiers: modifiers
             )
         case "type_text":
             let app = try requireString("app", in: arguments)
             let text = try requireString("text", in: arguments)
-            let keyMethod = try parseKeyMethod(optionalString("key_method", in: arguments))
+            let keyMethod = try NativeStepValidation.keyMethod(arguments)
             // replace: true selects what the focused field holds (cmd+a) before typing, so a search
             // box or contenteditable that set_value cannot write gets the new text instead of an
             // appended one. Seen in Discord search (2026-11-19).
@@ -788,12 +735,12 @@ public final class ComputerUseToolDispatcher {
         case "press_key":
             if let hold = try ActionOptions.duration("hold_ms", in: arguments, maxMs: 1000) {
                 return try service.holdKey(app: requireString("app", in: arguments), key: requireString("key", in: arguments),
-                    method: parseKeyMethod(optionalString("key_method", in: arguments)), hold: hold)
+                    method: NativeStepValidation.keyMethod(arguments), hold: hold)
             }
             return try service.pressKey(
                 app: requireString("app", in: arguments),
                 key: requireString("key", in: arguments),
-                keyMethod: try parseKeyMethod(optionalString("key_method", in: arguments))
+                keyMethod: try NativeStepValidation.keyMethod(arguments)
             )
         case "press_menu":
             if arguments["file_path"] != nil || arguments["new_name"] != nil {
@@ -813,13 +760,6 @@ public final class ComputerUseToolDispatcher {
             if let labels = labelArguments(in: arguments) {
                 let record = try resolveLabelHealing(app: app, labels: labels, log: log, forValue: true)
                 let value = try requireString("value", in: arguments, allowEmpty: true)
-                // set_value on a toggle does nothing in most apps: click it, only if its state differs.
-                if ComputerUseService.isToggleRole(record.role) {
-                    let on: (String?) -> Bool = { ["1", "true", "on", "yes"].contains(($0 ?? "").lowercased()) }
-                    if on(value) == on(record.value) { return .text("already \(on(value) ? "on" : "off")") }
-                    return try service.click(app: app, elementIndex: String(record.index), x: nil, y: nil,
-                                             clickCount: 1, mouseButton: "left", clickMethod: .auto)
-                }
                 return try service.setValue(app: app, elementIndex: String(record.index), value: value)
             }
             return try service.setValue(
@@ -891,14 +831,6 @@ public final class ComputerUseToolDispatcher {
         return value
     }
 
-    private func strictObservationBool(_ key: String, in arguments: [String: Any], default fallback: Bool = true) throws -> Bool {
-        guard let value = arguments[key] else { return fallback }
-        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-            throw ComputerUseError.invalidArguments("\(key) must be a boolean")
-        }
-        return number.boolValue
-    }
-
     private func optionalBool(_ key: String, in arguments: [String: Any]) -> Bool? {
         switch arguments[key] {
         case let value as Bool: return value
@@ -957,22 +889,6 @@ public final class ComputerUseToolDispatcher {
         }
 
         return mode
-    }
-
-    private func optionalTextLimit(_ key: String, in arguments: [String: Any]) throws -> SnapshotTextLimit? {
-        guard let value = arguments[key] else {
-            return nil
-        }
-
-        if let string = value as? String {
-            guard string.lowercased() == SnapshotTextLimit.maxKeyword else {
-                throw ComputerUseError.invalidArguments("\(key) must be a positive integer or max")
-            }
-            return .max
-        }
-
-        let maxCount = try positiveInt(from: value, key: key, expectedDescription: "a positive integer or max")
-        return SnapshotTextLimit(maxCount: maxCount)
     }
 
     private func requireElementIndex(in arguments: [String: Any]) throws -> String {
@@ -1040,62 +956,6 @@ public final class ComputerUseToolDispatcher {
         }
 
         return nil
-    }
-
-    /// settle_ms: a positive number of ms to wait while the window is busy; 0 means do not wait (a batch's own
-    /// reads send 0, which used to fail as "must be a positive integer" and silently disabled effects and waits).
-    private func optionalSettleMs(in arguments: [String: Any]) throws -> Int? {
-        if let number = arguments["settle_ms"] as? NSNumber, CFGetTypeID(number as CFTypeRef) != CFBooleanGetTypeID(),
-           number.doubleValue == 0 {
-            return nil
-        }
-        return try optionalPositiveInt("settle_ms", in: arguments)
-    }
-
-    private func optionalPositiveInt(_ key: String, in arguments: [String: Any]) throws -> Int? {
-        guard let value = arguments[key] else {
-            return nil
-        }
-
-        return try positiveInt(from: value, key: key, expectedDescription: "a positive integer")
-    }
-
-    private func positiveInt(from value: Any, key: String, expectedDescription: String) throws -> Int {
-        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
-            throw ComputerUseError.invalidArguments("\(key) must be \(expectedDescription)")
-        }
-        if let integer = value as? Int {
-            return try validatePositiveInt(integer, key: key, expectedDescription: expectedDescription)
-        }
-
-        if let double = value as? Double {
-            return try validatePositiveWholeNumber(double, key: key, expectedDescription: expectedDescription)
-        }
-
-        if let number = value as? NSNumber {
-            return try validatePositiveWholeNumber(number.doubleValue, key: key, expectedDescription: expectedDescription)
-        }
-
-        throw ComputerUseError.invalidArguments("\(key) must be \(expectedDescription)")
-    }
-
-    private func validatePositiveWholeNumber(_ value: Double, key: String, expectedDescription: String) throws -> Int {
-        guard value.isFinite, value.rounded(.towardZero) == value else {
-            throw ComputerUseError.invalidArguments("\(key) must be \(expectedDescription)")
-        }
-
-        guard let integer = Int(exactly: value) else {
-            throw ComputerUseError.invalidArguments("\(key) is outside the supported integer range")
-        }
-
-        return try validatePositiveInt(integer, key: key, expectedDescription: expectedDescription)
-    }
-
-    private func validatePositiveInt(_ value: Int, key: String, expectedDescription: String) throws -> Int {
-        guard value > 0 else {
-            throw ComputerUseError.invalidArguments("\(key) must be \(expectedDescription)")
-        }
-        return value
     }
 }
 

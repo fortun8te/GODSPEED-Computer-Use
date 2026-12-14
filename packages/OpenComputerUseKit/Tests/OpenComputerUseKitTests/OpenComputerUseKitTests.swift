@@ -2262,9 +2262,13 @@ final class OpenComputerUseKitTests: XCTestCase {
             }
         }
 
-        let keepAlive = WindowOcclusionKeepAlive()
+        // Synthetic window numbers can coincide with real windows. The screen state
+        // belongs to the same fixture as the SPI, independent of the current desktop.
         let spi = FakeOcclusionSPI()
         let visibleBounds = CGRect(x: 10, y: 10, width: 100, height: 100)
+        let keepAlive = WindowOcclusionKeepAlive { id in id == 103 ? [visibleBounds] : [] }
+        XCTAssertFalse(keepAlive.keepVisible(windowID: 103, bounds: visibleBounds, spi: spi))
+        XCTAssertNil(spi.calls[103])
         XCTAssertTrue(keepAlive.keepVisible(windowID: 101, bounds: visibleBounds, spi: spi))
         XCTAssertTrue(keepAlive.keepVisible(windowID: 102, bounds: visibleBounds, spi: spi))
         XCTAssertEqual(spi.states[101], false)
@@ -2441,7 +2445,8 @@ final class OpenComputerUseKitTests: XCTestCase {
                     windowID: 321,
                     layer: 8,
                     windowLocalPoint: CGPoint(x: 84, y: 56),
-                    windowBounds: CGRect(x: 400, y: 220, width: 900, height: 640)
+                    windowBounds: CGRect(x: 400, y: 220, width: 900, height: 640),
+                    controlSize: CGSize(width: 120, height: 48)
                 )
             )
         )

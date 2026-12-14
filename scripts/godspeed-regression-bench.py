@@ -7,6 +7,7 @@ Timings cover a scripted native workload, with source telemetry when returned by
 """
 
 import argparse
+import os
 from collections import Counter
 import importlib.util
 import json
@@ -91,6 +92,8 @@ def grade(before_restart, final):
                          and before_restart["pid"] != final["pid"] and final.get("generation") == 2
                          and final.get("windows") == ["Relaunched"]),
     }
+    if os.environ.get("GODSPEED_TEST_PASSIVE") == "1":
+        transitions["background"] = all(state.get("desktopChanged") is False for state in [before_restart, final])
     return {"fixture_pass": events == EXPECTED and all(transitions.values()),
             "wrong_targets": wrong, "duplicate_actions": duplicates, "transitions": transitions}
 
@@ -116,8 +119,21 @@ def summarize(runs):
     }
 
 
+def require_passive_desktop():
+    if os.environ.get("GODSPEED_TEST_PASSIVE") != "1":
+        return
+    import Quartz
+    session = Quartz.CGSessionCopyCurrentDictionary()
+    values = subprocess.check_output(["ioreg", "-r", "-c", "IOHIDSystem", "-d", "1"], text=True)
+    idle = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', values)
+    if (session.get("CGSSessionScreenIsLocked",False) or Quartz.CGDisplayIsAsleep(Quartz.CGMainDisplayID())
+            or not idle or int(idle.group(1)) < 6_000_000_000):
+        raise SystemExit("HOLD desktop locked or active")
+
+
 def run_workload(client, app, restart, steps):
     def call(tool, *, drop_reply=False, **arguments):
+        require_passive_desktop()
         result = client.call(tool, {"app": app, **arguments}, drop_reply=drop_reply)
         steps.append(result)
         if result.get("error"):
@@ -171,6 +187,7 @@ def run_once(driver, fixture, app, root):
 
     def launch(generation):
         nonlocal process
+        require_passive_desktop()
         process = subprocess.Popen([str(fixture), str(root), str(generation)],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         _, ready = native.read_receipt(root, lambda _, state: state.get("generation") == generation)

@@ -366,27 +366,12 @@ final class CursorMotionFilmstripTests: XCTestCase {
             context.fill(CGRect(x: 1180, y: 130, width: 130, height: 40))
             let p = frame.tip
             let rect = CGRect(x: p.x - anchor.x, y: p.y - anchor.y, width: windowSize.width, height: windowSize.height)
+            let presentation = CursorPresentation(name: "Claude", viewport: CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2),
+                                                  light: frame.state.rotation * 4)
             SoftwareCursorGlyphRenderer.draw(in: rect, context: context, state: SoftwareCursorGlyphRenderState(
                 rotation: frame.state.rotation, cursorBodyOffset: frame.state.cursorBodyOffset, fogOffset: frame.state.fogOffset,
                 fogOpacity: frame.state.fogOpacity, fogScale: frame.state.fogScale, clickProgress: frame.press
-            ), ripple: frame.ripple)
-            // The name tag, placed as the overlay places it (same frame function, same style).
-            let name = NSAttributedString(string: "Claude", attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white,
-            ])
-            let panelOrigin = CGPoint(x: p.x - SoftwareCursorPanelMetrics.tipAnchor.x, y: p.y - SoftwareCursorPanelMetrics.tipAnchor.y)
-            let panelBounds = CGRect(origin: .zero, size: SoftwareCursorPanelMetrics.size)
-            let viewport = panelBounds.insetBy(dx: 4, dy: 0)
-                .intersection(CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2).offsetBy(dx: -panelOrigin.x, dy: -panelOrigin.y))
-            let tag = visualCursorNameTagFrame(width: ceil(name.size().width) + 14, height: 19, available: viewport)
-                .offsetBy(dx: panelOrigin.x, dy: panelOrigin.y)
-            let pill = NSBezierPath(roundedRect: tag, xRadius: 5, yRadius: 5)
-            NSColor(white: 0.085, alpha: 0.93).setFill()
-            pill.fill()
-            NSColor(white: 1, alpha: 0.24).setStroke()
-            pill.lineWidth = 1
-            pill.stroke()
-            name.draw(in: tag.insetBy(dx: 7, dy: 2))
+            ), ripple: frame.ripple, presentation: presentation)
             NSGraphicsContext.restoreGraphicsState()
             guard let image = context.makeImage(),
                   let destination = CGImageDestinationCreateWithURL(

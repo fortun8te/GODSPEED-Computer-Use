@@ -173,4 +173,34 @@ final class CursorWindowAnchorTests: XCTestCase {
         // No stale queued requests from the 1,000 render ticks may remain.
         XCTAssertEqual(entered.wait(timeout: .now() + 0.05), .timedOut)
     }
+
+    func testInFlightPollCannotRewindAMoreRecentAXNotification() {
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let drained = DispatchSemaphore(value: 0)
+        let original = builtInDisplayFrame
+        CursorWindowFrameTracker.forgetAll()
+        CursorWindowFrameTracker.installFrameReaderForTesting { id in
+            if id == 10 {
+                entered.signal()
+                _ = release.wait(timeout: .now() + 1)
+                return original
+            }
+            drained.signal()
+            return nil
+        }
+        defer {
+            release.signal()
+            CursorWindowFrameTracker.forgetAll()
+            CursorWindowFrameTracker.installFrameReaderForTesting(nil)
+        }
+        CursorWindowFrameTracker.register(windowID: 10, element: nil)
+        CursorWindowFrameTracker.register(windowID: 11, element: nil)
+        _ = CursorWindowFrameTracker.liveFrame(for: 10)
+        XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+        CursorWindowFrameTracker.recordLiveFrame(mainDisplayFrame, for: 10)
+        _ = CursorWindowFrameTracker.liveFrame(for: 11)
+        release.signal()
+        XCTAssertEqual(drained.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(CursorWindowFrameTracker.liveFrame(for: 10), mainDisplayFrame)
+    }
 }

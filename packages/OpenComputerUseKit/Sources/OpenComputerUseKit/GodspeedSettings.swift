@@ -8,7 +8,7 @@ import Foundation
 ///     {
 ///       "cursor_visible": true,            -> OPEN_COMPUTER_USE_VISUAL_CURSOR
 ///       "cursor_color": "#2F6FDE",         -> OPEN_COMPUTER_USE_CURSOR_COLOR ("default" = the original grey)
-///       "cursor_lens": true,               -> OPEN_COMPUTER_USE_CURSOR_LENS (the glass pointer magnifies what is under it)
+///       "cursor_lens": true,               -> OPEN_COMPUTER_USE_CURSOR_LENS (optional for legacy pointer styles)
 ///       "cursor_speed": "normal",          -> OPEN_COMPUTER_USE_CURSOR_SPEED (calm 2, normal 4, fast 8, instant)
 ///       "screenshots_by_default": false,   -> OPEN_COMPUTER_USE_DEFAULT_SCREENSHOT
 ///       "decision_hints": false,           -> OPEN_COMPUTER_USE_REFEREE_URL = helper_url

@@ -43,6 +43,50 @@ GODSPEED agent (the app, started by macOS so grants stick to it)
 | `query` | Finds elements by text or role. |
 | `list_apps` | Recently used apps. |
 
+## Planning and checking work
+
+A batch can inspect another batch without running it. Send only `inspect_plan` and the complete plan inside it. The nested form keeps executable steps out of the top level, so a client can also use it to detect an older server safely.
+
+```json
+{
+  "inspect_plan": {
+    "app": "org.example.Studio",
+    "pin_window": true,
+    "strict_background": true,
+    "steps": [
+      {"tool": "set_value", "label": "Level", "value": "37.5"},
+      {"tool": "click", "label": "Prepare"},
+      {"tool": "wait_for", "label": "Confirm", "condition": "enabled", "timeout": 3},
+      {"tool": "click", "label": "Confirm"}
+    ],
+    "done_when": [{"appeared": "Submitted 1"}]
+  }
+}
+```
+
+The native response carries `_meta["godspeed/plan"]` with `executed: false`, the expanded count, potential write positions and the number of final checks. It contains no field values. Inspection validates structure. It cannot predict whether a later dialog will exist or provide permission to use an app. Run the inner object as a normal batch to execute it. A native continuation is inspected separately with `inspect_resume`.
+
+### Choosing evidence
+
+- Use `wait_for` for dependencies between steps. It can wait for `appears`, `disappears`, `enabled`, `disabled`, `checked`, `unchecked`, `selected`, `unselected`, `value_changed` or `value_equals`. The latter requires a literal `equals` string. A value change can take an explicit `from_value`. A missing state property cannot establish its inverse.
+- Use `{"control":"Week","state":"checked"}` or `{"control":"Week","state":"selected"}` in a native `done_when`. These checks use accessibility state from an unambiguous control in the same window. Reading a label that already existed provides weak evidence. A transition requires a different, known prior state. Unknown keys and malformed predicates reject the entire check before the first action.
+- A native `set_value` preserves literal text including leading zeroes. A numeric slider takes a range-checked number. For a toggle, use `"on"` or `"off"`. Godspeed reads the live state, presses at most once if needed and checks again. An unchanged control requires no input. A secure text field cannot provide normal readback.
+- For a scroll area use `{"tool":"scroll","label":"Records","direction":"down","unit":"pages","until_visible":"Row 20","max_steps":5}`. A page operation can use a native page action or the associated scrollbar’s unique page button. With a readable scrollbar the next step waits for movement in the expected direction. Uncertain delivery never triggers a second route. Strict background mode excludes synthetic wheel events.
+- When switching between previously read windows, a named lookup can recheck one of the last eight AX roots for up to two minutes on that client. Process identity, root, window ID and title must still match. No prior screen image, index or reference is reused for this lookup. Read a changed window again.
+
+### Interrupted jobs
+
+One monotonic deadline includes native admission, socket exchange and nested operations. The transport correlates complete replies by request ID. A busy peer or failed handshake cannot cause an automatic restart. Independent job groups release their temporary state on exit. Each job supplies its own completion check. An incomplete job makes the group incomplete even if its sibling succeeded.
+
+The operation journal omits raw goals. Restart notices identify interrupted operations after checking the original writer. Only notices actually returned are marked as reported. An interrupted or uncertain write must be reconciled with the application. Neither connecting again nor inspecting a token sends another action.
+
+A valid continuation is preflighted before the checkpoint is claimed. Original step numbers survive a second interruption. A consumed token can still be inspected to retrieve a saved delivery result. If the worker stopped after claiming the token and before saving the result, inspect the target first. The same token cannot execute a second time. This protects against duplicate delivery without claiming exactly-once semantics for arbitrary apps.
+
+### Browser adapters
+
+The built-in Chrome bridge and the optional [Ardia workflow adapter](../integrations/ardia/README.md) are separate routes. When the Ardia proxy is selected it owns a background session and provides `browser_batch`. A mixed batch validates all stages, checks explicitly named tab ownership and runs them in order. A failure stops subsequent stages. It does not roll back earlier writes.
+
+
 ## Batch features
 
 - **Steps**: each step is a tool name plus arguments. Spelling is forgiving (`type` → `type_text`, `key` → `press_key`, and so on). A missing `app` is filled from the last app used.
@@ -120,8 +164,8 @@ The menu writes the existing settings file only on save, preserves unrelated key
 | Key | Sets | Default if absent |
 |---|---|---|
 | `cursor_visible` | `OPEN_COMPUTER_USE_VISUAL_CURSOR` | `true` |
-| `cursor_lens` | `OPEN_COMPUTER_USE_CURSOR_LENS` | `false`. Optional local capture under the cursor window. |
-| `cursor_color` | `OPEN_COMPUTER_USE_CURSOR_COLOR` (`#RRGGBB`, `auto`, or `default` for Graphite) | automatic per-client tint |
+| `cursor_lens` | `OPEN_COMPUTER_USE_CURSOR_LENS` | `false`. Optional local capture for legacy styles only. |
+| `cursor_color` | `OPEN_COMPUTER_USE_CURSOR_COLOR` (`#RRGGBB`, `auto`, or `default` for Graphite) | neutral PURE label, per-client tint for legacy styles |
 | `cursor_speed` | `OPEN_COMPUTER_USE_CURSOR_SPEED`: `calm` (2), `normal` (4), `fast` (8), `instant`, or a number | `normal` (4) |
 | `cursor_motion` | `OPEN_COMPUTER_USE_CURSOR_MOTION`: `system` or `reduced` | `system`, respects macOS Reduce Motion |
 | `cursor_feedback` | `OPEN_COMPUTER_USE_CURSOR_FEEDBACK` | `true`, click and action indicators |
@@ -129,6 +173,7 @@ The menu writes the existing settings file only on save, preserves unrelated key
 | `cursor_name` | `OPEN_COMPUTER_USE_CURSOR_NAME` | automatic client name |
 | `cursor_idle_hide_seconds` | `OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS` | 6; menu accepts 0.2–60 seconds |
 | `cursor_float` | `OPEN_COMPUTER_USE_CURSOR_FLOAT` | `false` |
+| `appGlow` | `OPEN_COMPUTER_USE_APP_GLOW` | `true`, one rim per active window |
 | `model_helpers` | `OPEN_COMPUTER_USE_MODEL_HELPERS` | `true`; master permission for optional helpers, not a request to run them |
 | `handoff_helper` | `OPEN_COMPUTER_USE_HANDOFF_HELPER` | `true`; permits the local chooser after deterministic routes |
 | `screenshots_by_default` | `OPEN_COMPUTER_USE_DEFAULT_SCREENSHOT` | `false` |
@@ -185,14 +230,15 @@ The MCP proxy uses known client names from initialization. Overlapping cursors w
 | Variable | Default | Meaning |
 |---|---|---|
 | `OPEN_COMPUTER_USE_VISUAL_CURSOR` | on | Show the cursor (settings key `cursor_visible`). |
-| `OPEN_COMPUTER_USE_CURSOR_COLOR` | auto | Stable per-client tint; `default` selects Graphite, `#RRGGBB` selects a fixed accent. |
+| `OPEN_COMPUTER_USE_CURSOR_COLOR` | auto | Auto keeps the PURE label neutral. A fixed `#RRGGBB` tints the label. Legacy styles support per-client colors. |
+| `OPEN_COMPUTER_USE_APP_GLOW` | on | Show one window edge, independently of the visible pointer. |
 | `OPEN_COMPUTER_USE_CURSOR_SPEED` | 4 | 2 calm, 4 normal, 8 fast, `instant` (settings key `cursor_speed`). |
-| `OPEN_COMPUTER_USE_CURSOR_MOTION` | system | Smooth motion respecting macOS Reduce Motion; `reduced` disables travel and lean. |
+| `OPEN_COMPUTER_USE_CURSOR_MOTION` | system | Honors macOS Reduce Motion. Set `reduced` for static feedback. |
 | `OPEN_COMPUTER_USE_CURSOR_FEEDBACK` | on | Draw click pulses and action indicators without changing input delivery. |
 | `OPEN_COMPUTER_USE_CURSOR_LABEL` | on | Show the agent's name beside its cursor. |
 | `OPEN_COMPUTER_USE_CURSOR_FLOAT` | off | Draw above every window. |
 | `OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS` | 6 | Seconds before the idle cursor fades. |
-| `OPEN_COMPUTER_USE_CURSOR_STYLE` | pure | PURE's menu-bar pointer art, every state on the arrow, no label. `system` draws the macOS arrow, `glass` the leaning glass dart, `classic` the original grey artwork. Env only. |
+| `OPEN_COMPUTER_USE_CURSOR_STYLE` | pure | Glass pointer with one optional combined name and action label. `system` draws the macOS arrow, `glass` the leaning glass dart, `classic` the original grey artwork. Env only. |
 | `OPEN_COMPUTER_USE_CURSOR_ASYNC` | on | Cursor work is queued and played by a display-synced frame clock; actions never wait for it. Env only. |
 
 Helpers (referee and vision):
@@ -349,42 +395,53 @@ A batch stops on uncertain delivery. A completion check can still report what ch
 
 MCP cancellation stops queued work and interrupts waits in a running batch or handoff. A disconnect also stops work for that connection. A cancellation reply lists the steps already attempted and the steps skipped. A step interrupted during delivery may have taken effect. Inspect it before trying again. A macOS call already in progress must return before Godspeed can finish cleanup.
 
-Godspeed records a write step's intent before dispatch and its outcome afterward in `~/.godspeed/journal/operations.jsonl`. Records contain the tool name, timestamps and generated IDs. They omit arguments, replies and screenshots. After a restart, an intent without an outcome is `outcome_unknown`. Starting Godspeed never replays it.
+Godspeed records a write step’s intent before dispatch and its outcome afterward in `~/.godspeed/journal/operations.jsonl`. Records contain operation and writer identity, tool name, target app when applicable, step number and timestamps. They omit free-form goals, field values, replies and screenshots. After a restart, an intent without an outcome is `outcome_unknown`. Starting Godspeed never replays it.
 
 ## Cursor feedback
 
-The visible cursor is feedback. Godspeed resolves and checks the target independently, keeps each agent's window anchor separate, and plays cursor motion on the display clock. If a path crosses a gap with no screen, it reappears beside the next target. The app never needs to move your physical pointer with the default background settings.
+On macOS, the default `pure` cursor is a 16.15 pt glass arrow at standard pointer size. It uses PURE’s outline, a translucent face and a narrow refracted edge. Godspeed draws the arrow and its caption locally. This style never captures the desktop for its material.
 
-How the cursor moves:
+One passive outline follows the window receiving input. Multiple clients can share it. The outline stays behind any covering window and follows the original window through moves and resizes. A confirmed hide, minimize or close removes it. Only an edge flush with a display boundary needs to move slightly inward.
 
-- A move starts and lands with no jolt. It speeds up quickly, peaks a little before the middle and settles gently onto the target, like a hand aiming a mouse. The speed follows the path's real length, so curves don't speed up or slow down.
-- Moves take about 0.15 s for a short hop and up to about 0.45 s across a screen. `cursor_speed` scales this.
-- Hops under 48 pt travel straight. Longer moves bend into a shallow arc that grows with distance, so there is no sudden change of style. The arc stays on the display, also next to its edges and the menu bar.
-- The arrow leans up to about 11° into a move, the same way for short and long moves. It is upright again when it lands. At rest it only breathes by about 2°.
-- When a target window moves mid-flight, the cursor bends toward the new spot without a corner. Across offset displays it banks through the shared edges, over any number of displays. A display behind a real gap makes it reappear there instead.
-- The name tag sits beside the arrow, just right of its tip. Next to a display's right or bottom edge it moves to the other side.
+### Reading an action
 
-What the cursor shows (PURE's menu-bar pointer: its MenuCursor art rebuilt as a vector, about 21 pt, crisp at any scale, a soft shadow only; no outline or label):
-
-| State | Shown as |
+| Cue | Meaning |
 |---|---|
-| Moving | The arrow glides, upright. |
-| Hovering | PURE's pink glow until the next move. |
-| Clicking | The arrow presses to 0.88 and back within 160 ms; a 1.25 pt ring in the pointer's pink grows from the tip and fades from 55% over 350 ms. |
-| Typing | A pink 1.5 x 11 pt caret just right of the arrow's lower right, blinking at 1 Hz. |
-| Scrolling, dragging | A thin pale chevron in the scroll direction; a thin dashed circle while dragging. |
-| Waiting | The glow breathes like PURE's menu bar live state (1.6 s) while a call reads, waits or checks with nothing to move (after 0.3 s). |
-| Done | The pink glow at full for 250 ms, then fading over 400 ms, after a successful action once its click has played. |
-| Failed | The menu bar's 4 pt red dot at the top right for about 1.5 s. Reads that find nothing do not count. |
-| Several agents | A tiny mono numeral on 60% black, only while two or more agents' cursors are on screen. |
+| Name | Known MCP client or configured nickname. When two visible clients share a name, the additional one gets a number. |
+| Ring held at the tip | Hover. |
+| Two spreading rings | Click. A secondary click has a segmented outline. The contact stays at its original point when the arrow leaves. |
+| I-beam | Typing. Text being entered never appears in the caption. |
+| Paired chevrons or six dots | Scroll direction or active drag. A drag follows posted events. |
+| Key symbols or menu command | A keyboard shortcut or menu action on the matching target. |
+| Three dots | Waiting for the target. |
+| Dot inside a circle | Delivery was acknowledged. The effect may still need checking. |
+| Check | The result carries verified delivery evidence. Read-only steps do not get checks. |
+| Question mark | The outcome is unknown. Inspect the target before retrying. |
+| Cross | The operation failed. |
 
-The page cursor in the Chrome workspace extension uses the same art and states.
+The MCP receipt remains authoritative. The pointer communicates activity without moving the physical mouse. Native feedback stays on the client and window that produced it. Browser-only calls use the browser integration and do not place a native cursor over an unrelated Mac window.
 
-The overlay never takes focus or clicks. It is one still, click-through panel per display; only the arrow's layer moves, at the display's refresh rate.
+### Motion and visibility
 
-When many moves are queued before the next frame, Godspeed keeps the latest pending move for each agent. It preserves clicks and gestures in order. Each cursor can finish and fade on its own while other agents keep working.
+The display clock samples the path by arc length. A normal hop takes about 0.15 to 0.45 seconds. Long batches shorten queued travel and press time. Consecutive movement updates may coalesce between gesture boundaries. Input never waits for the animation.
 
-Vercel's agent-desktop scopes references to the observed window and keeps cursor travel out of the window interaction lock. [Snapshot guide](https://github.com/vercel-labs/agent-desktop/blob/e8934a5e95e1d212c74ead95cd3e4701c04eca31/apps/docs/content/docs/snapshots-and-refs.mdx) · [Cursor delivery](https://github.com/vercel-labs/agent-desktop/blob/e8934a5e95e1d212c74ead95cd3e4701c04eca31/crates/core/src/cursor_overlay/submit.rs)
+The caption grows from one end, chooses a side with room for the entire command, and uses the control bounds and nearby client positions to avoid overlap where possible. After idle, the caption fades first and the pointer dims. The default hide timeout is six seconds. Reduce Motion removes travel, shimmer, shake and pulses. Increase Contrast and Reduce Transparency use solid surfaces.
+
+Use the Cursor & appearance page in `godspeed settings` to change the pointer, window edge, feedback, motion or label independently. An explicit environment variable overrides the saved preference.
+
+### Checking the renderer locally
+
+These commands exercise native drawing on synthetic, non-personal content. The first writes light and dark scenes at 1× and 2×. The second writes 438 frames at 60 fps for a motion preview.
+
+```sh
+out="$(mktemp -d)"
+GODSPEED_SCENES="$out/states" swift test --filter CursorSceneTests/testNativeComposition
+GODSPEED_SCENE_MOVIE="$out/frames" swift test --filter CursorSceneTests/testNativeMotionPreview
+ffmpeg -framerate 60 -i "$out/frames/%04d.png" -c:v libx264 -pix_fmt yuv420p -crf 14 "$out/preview.mp4"
+```
+
+For regression coverage, run `swift test --filter Cursor`. The timing, contact order, visibility, window tracking, per-client labels, display geometry, accessibility and drawing tests exercise separate parts of the presentation. A rendered preview cannot establish live application behavior.
+
 
 ## Teach by example
 

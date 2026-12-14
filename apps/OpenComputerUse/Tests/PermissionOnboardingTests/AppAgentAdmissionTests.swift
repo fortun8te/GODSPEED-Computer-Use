@@ -5,6 +5,108 @@ import XCTest
 @testable import OpenComputerUse
 
 final class AppAgentAdmissionTests: XCTestCase {
+    func testAdmissionSharesTheCallerDeadlineWithoutExtendingIt() throws {
+        let clock = Clock()
+        let gate = AppAgentAdmission(environment: [:], now: { clock.read() })
+        let finished = DispatchSemaphore(value: 0)
+        try gate.withAdmission(.exclusive) {
+            DispatchQueue.global().async {
+                defer { finished.signal() }
+                do {
+                    try RequestDeadline.withDeadline(101) {
+                        try RequestDeadline.withDeadline(140) {
+                            XCTAssertEqual(RequestDeadline.current, 101)
+                            try gate.withAdmission(.nativeRead(client: "waiting"), timeout: 15) {
+                                XCTFail("Dispatch exceeded the outer deadline")
+                            }
+                        }
+                    }
+                } catch { XCTAssertTrue(error is AppAgentAdmission.Timeout) }
+                XCTAssertNil(RequestDeadline.current)
+            }
+            XCTAssertTrue(waitForQueue(gate, count: 1))
+            clock.advance(2)
+        }
+        XCTAssertEqual(finished.wait(timeout: .now() + 2), .success)
+        try RequestDeadline.withDeadline(101) {
+            XCTAssertThrowsError(try gate.withAdmission(.exclusive, timeout: 0) {})
+        }
+        try gate.withAdmission(.exclusive, timeout: 0) {}
+    }
+
+    func testParallelWorkersReinstallTheDeadlineAndCancellationForThisJobOnly() throws {
+        let deadline = ProcessInfo.processInfo.systemUptime + 60
+        let token = RequestCancellation()
+        DispatchQueue.concurrentPerform(iterations: 3) { _ in
+            let previous = ClientScope.current
+            do {
+                try AppAgentNativeGroup.withWorker(deadline: deadline, cancellation: token) {
+                    XCTAssertEqual(RequestDeadline.current, deadline)
+                    XCTAssertTrue(RequestCancellation.current === token)
+                    XCTAssertNotEqual(previous, ClientScope.current)
+                }
+            } catch { XCTFail("Worker ran out of budget") }
+            XCTAssertEqual(previous, ClientScope.current)
+            XCTAssertNil(RequestDeadline.current)
+        }
+        XCTAssertThrowsError(try AppAgentNativeGroup.withWorker(deadline: 0, cancellation: token) {
+            XCTFail("Expired worker was dispatched")
+        })
+        token.cancel()
+        XCTAssertThrowsError(try AppAgentNativeGroup.withWorker(deadline: deadline, cancellation: token) {
+            XCTFail("Cancelled worker was dispatched")
+        })
+    }
+
+    func testQueuedGroupEventuallyReservesTheSlotsItNeeds() throws {
+        let gate = AppAgentAdmission(environment: ["OPEN_COMPUTER_USE_PARALLEL_READS": "3"])
+        let group = DispatchSemaphore(value: 0)
+        try gate.withAdmission(.nativeBatch(client: "first", pid: 10)) {
+            DispatchQueue.global().async {
+                do {
+                    try gate.withAdmission(.nativeGroup(client: "all", pids: [20, 30, 40]), timeout: 5) { _ = group.signal() }
+                } catch { XCTFail("Waiting group lost admission: \(error)") }
+            }
+            XCTAssertTrue(waitForQueue(gate, count: 1))
+            for _ in 0..<2 {
+                try gate.withAdmission(.nativeBatch(client: "small", pid: 50), timeout: 0) {}
+            }
+            XCTAssertThrowsError(try gate.withAdmission(.nativeBatch(client: "small", pid: 50), timeout: 0) {})
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 2), .success)
+    }
+
+    func testParallelCompletionRequiresEvidenceFromEveryJobEvenAfterAcknowledgedWrites() throws {
+        func worker(_ check: String?, _ delivery: DeliveryState) throws -> AppAgentNativeGroup.Result {
+            var batch: [String: Any] = ["not_run": 0, "total_steps": 1, "step_summary": ["completed": 1]]
+            batch["completion"] = check
+            let metadata: [String: Any] = ["godspeed/batch": batch, "godspeed/delivery_state": delivery.rawValue]
+            let result: [String: Any] = ["_meta": metadata, "isError": false,
+                                        "content": [["type": "text", "text": "Action returned"]]]
+            let data = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "result": result])
+            return AppAgentNativeGroup.Result(app: "dev.fixture", line: String(decoding: data, as: UTF8.self),
+                                              started: 0, finished: 1)
+        }
+        let good = try worker("verified", .verified)
+        XCTAssertFalse(good.failed)
+        for status: String? in [nil, "skipped", "weak_evidence", "unmet", "not_requested"] {
+            let weak = try worker(status, .acknowledged)
+            let line = try AppAgentNativeGroup.reply(id: "group", results: [good, weak])
+            let rpc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            let result = try XCTUnwrap(rpc["result"] as? [String: Any])
+            let metadata = try XCTUnwrap(result["_meta"] as? [String: Any])
+            let structured = try XCTUnwrap(result["structuredContent"] as? [String: Any])
+            let jobs = try XCTUnwrap(structured["jobs"] as? [[String: Any]])
+            XCTAssertEqual(result["isError"] as? Bool, true, "\(String(describing: status))")
+            XCTAssertEqual(jobs.compactMap { $0["is_error"] as? Bool }, [false, true])
+            XCTAssertEqual(jobs.compactMap { $0["delivery_state"] as? String }, ["verified", "acknowledged"])
+            XCTAssertEqual(metadata["godspeed/safe_retry"] as? String, "do_not_retry")
+        }
+        let unknown = try worker("verified", .outcomeUnknown)
+        XCTAssertTrue(unknown.failed)
+        XCTAssertEqual(unknown.delivery, .outcomeUnknown)
+    }
+
     func testNativeGroupReservesEveryProcessAndWorkerSlot() throws {
         let gate = AppAgentAdmission(environment: ["OPEN_COMPUTER_USE_PARALLEL_READS": "3"])
         try gate.withAdmission(.nativeGroup(client: "group", pids: [100, 200])) {
@@ -32,6 +134,29 @@ final class AppAgentAdmissionTests: XCTestCase {
         malformed = second
         malformed["foreground"] = true
         XCTAssertThrowsError(try AppAgentNativeGroup.prepare(["jobs": [first, malformed]]))
+    }
+
+    func testGroupAllowsBoundControlWaitAndAccessiblePageOnlyAndChecksEveryLane() throws {
+        let first: [String: Any] = [
+            "app": "dev.fixture.studio", "done_when": ["control":"Week","state":"checked"],
+            "steps": [["tool":"wait_for", "label":"Week", "condition":"enabled"], ["tool":"click","label":"Week"]]
+        ]
+        let second: [String: Any] = [
+            "app":"dev.fixture.dispatch", "done_when":["appeared":"Filed"],
+            "steps":[["tool":"scroll", "label":"Records", "direction":"down", "unit":"pages"]]
+        ]
+        XCTAssertEqual(try AppAgentNativeGroup.prepare(["jobs":[first,second]]).count, 2)
+        for step in [
+            ["tool":"wait_for","label":"Confirm","condition":"maybe"],
+            ["tool":"wait_for","label":"Confirm","condition":"value_equals"],
+            ["tool":"scroll","label":"Records","direction":"wrong"],
+            ["tool":"scroll","label":"Records","direction":"down","unit":"points"],
+            ["tool":"scroll","label":"Records","direction":"down","unit":"pages","app":"other"]
+        ] {
+            var broken = second
+            broken["steps"] = [step]
+            XCTAssertThrowsError(try AppAgentNativeGroup.prepare(["jobs":[first,broken]]))
+        }
     }
 
     func testNativeBatchAdmissionIsExclusiveWithinOneProcess() throws {

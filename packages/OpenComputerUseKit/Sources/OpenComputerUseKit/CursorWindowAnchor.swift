@@ -34,6 +34,8 @@ struct CursorRestingAnchor: Equatable, Sendable {
     /// runs, so a batch that alternates windows follows each one instead of whichever window
     /// was registered last when the actions were queued.
     var frameSource: CursorFrameSource? = nil
+    /// Optional dimensions only. The caption can avoid the control without reading its contents.
+    var controlSize: CGSize? = nil
 
     /// The anchored point re-expressed against a live window frame.
     ///
@@ -72,6 +74,7 @@ enum CursorWindowFrameTracker {
         var frame: CGRect?
         var nextRefresh: TimeInterval = 0
         var waiting = false
+        var notificationGeneration: UInt64 = 0
 
         init(element: AXUIElement?, owners: Set<String>) {
             self.element = element
@@ -146,6 +149,7 @@ enum CursorWindowFrameTracker {
         state.lock.lock()
         defer { state.lock.unlock() }
         guard let source = state.sources[windowID] else { return }
+        source.notificationGeneration &+= 1
         source.frame = frame
         source.nextRefresh = ProcessInfo.processInfo.systemUptime + refreshInterval
     }
@@ -202,6 +206,7 @@ enum CursorWindowFrameTracker {
             let windowID = state.pending.removeFirst()
             let source = state.sources[windowID]
             let reader = state.reader
+            let generation = source?.notificationGeneration
             if let source { source.waiting = true }
             state.lock.unlock()
             guard let source else { continue }
@@ -214,7 +219,9 @@ enum CursorWindowFrameTracker {
             else { observed = windowListFrame(for: windowID) }
 
             state.lock.lock()
-            if state.sources[windowID] === source, let observed, CursorRestingAnchor.isUsable(observed) {
+            // The read may have started before a newer move or resize notification.
+            if state.sources[windowID] === source, generation == source.notificationGeneration,
+               let observed, CursorRestingAnchor.isUsable(observed) {
                 source.frame = observed
             }
             source.waiting = false
@@ -257,7 +264,7 @@ enum CursorWindowFrameTracker {
             [.optionIncludingWindow, .excludeDesktopElements],
             windowID
         ) as? [[String: Any]],
-            let entry = info.first,
+            let entry = info.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == windowID }),
             let boundsDictionary = entry[kCGWindowBounds as String] as? [String: Any],
             let frame = CGRect(dictionaryRepresentation: boundsDictionary as CFDictionary),
             frame.width > 0,

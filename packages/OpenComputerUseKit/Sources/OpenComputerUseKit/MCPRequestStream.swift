@@ -5,11 +5,15 @@ public final class MCPRequestStream: @unchecked Sendable {
     public struct Request: Sendable {
         public let line: String
         public let cancellation: RequestCancellation
+        /// Includes time spent waiting behind other requests on this connection.
+        public let enqueuedAt: TimeInterval
         fileprivate let id: String?
     }
 
     private let condition = NSCondition()
     private var pending: [Request] = []
+    private var pendingBytes = 0
+    private let byteLimit: Int
     private var active: Request?
     private var closed = false
 
@@ -18,13 +22,15 @@ public final class MCPRequestStream: @unchecked Sendable {
 
     public static let busyCode = -32001
 
-    public init() {}
+    public convenience init() { self.init(byteLimit: 32 * 1024 * 1024) }
+
+    init(byteLimit: Int) { self.byteLimit = max(0, byteLimit) }
 
     /// The reply for a refused line, in the same envelope the worker writes. Nil for a JSON-RPC notification.
     public static func busyEnvelope(for line: String) -> [String: Any]? {
         let envelope = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
         guard envelope?["kind"] as? String == "mcp" else {
-            return ["error": "The app agent is busy. Retry later."]
+            return ["error": "The app agent is busy. Retry later.", "notSent": true]
         }
         guard let rpcLine = envelope?["line"] as? String,
               let response = busyReply(forRPCLine: rpcLine) else { return nil }
@@ -36,7 +42,8 @@ public final class MCPRequestStream: @unchecked Sendable {
         guard let rpc = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
               let id = rpc["id"] else { return nil }
         let reply: [String: Any] = ["jsonrpc": "2.0", "id": id,
-                                    "error": ["code": busyCode, "message": "Busy. Retry later."]]
+                                    "error": ["code": busyCode, "message": "Busy. Retry later.",
+                                              "data": DeliveryState.notSent.metadata]]
         guard let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]),
               let text = String(data: data, encoding: .utf8) else { return nil }
         return text
@@ -65,6 +72,7 @@ public final class MCPRequestStream: @unchecked Sendable {
     }
 
     public func intake(_ line: String, rpcLine: String?) -> Intake {
+        let enqueuedAt = ProcessInfo.processInfo.systemUptime
         let rpc = rpcLine.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
         if rpc?["method"] as? String == "notifications/cancelled" {
             let params = rpc?["params"] as? [String: Any]
@@ -78,8 +86,11 @@ public final class MCPRequestStream: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         guard !closed else { return .closed }
-        guard pending.count < 16 else { return .busy }
-        pending.append(Request(line: line, cancellation: RequestCancellation(), id: Self.requestID(rpc?["id"])))
+        let bytes = line.utf8.count
+        guard pending.count < 16, bytes <= byteLimit - pendingBytes else { return .busy }
+        pendingBytes += bytes
+        pending.append(Request(line: line, cancellation: RequestCancellation(), enqueuedAt: enqueuedAt,
+                               id: Self.requestID(rpc?["id"])))
         condition.signal()
         return .accepted
     }
@@ -91,6 +102,7 @@ public final class MCPRequestStream: @unchecked Sendable {
         while pending.isEmpty && !closed { condition.wait() }
         guard !closed else { return nil }
         let request = pending.removeFirst()
+        pendingBytes -= request.line.utf8.count
         active = request
         return request
     }
@@ -99,6 +111,7 @@ public final class MCPRequestStream: @unchecked Sendable {
         condition.lock()
         closed = true
         pending.removeAll()
+        pendingBytes = 0
         let cancellation = active?.cancellation
         condition.broadcast()
         condition.unlock()
