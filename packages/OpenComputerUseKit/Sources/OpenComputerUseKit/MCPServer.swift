@@ -16,6 +16,27 @@ public final class StdioMCPServer {
         "click", "set_value", "type_text", "press_key", "press_menu", "scroll"
     ]
 
+    /// Full observations still drive checks, numbering, and recovery. Only the
+    /// presented text may be shortened, against this client's preceding read.
+    static func readDelta(_ result: ToolCallResult, arguments: [String: Any], previous: String?) -> ToolCallResult {
+        let auto = arguments["window_id"] != nil && arguments["compact"] as? Bool == true
+        guard (arguments["diff"] as? Bool ?? auto), !result.isError,
+              arguments["include_refs"] as? Bool != true, arguments["include_menu_bar"] as? Bool != true,
+              arguments["include_ax"] as? Bool != false, arguments["visual_queries"] == nil,
+              ElementNumbering.isEnabled,
+              result.content.allSatisfy({ $0.dictionary["type"] as? String == "text" }),
+              let state = LeanOutput.stateText(of: result), let previous,
+              HandoffTool.observedWindowID(in: state) != nil,
+              state.utf8.count <= 100_000, previous.utf8.count <= 100_000 else { return result }
+        for screen in [state, previous] {
+            guard DoneCheck.supportsAbsenceCheck(screen), !screen.contains("more lines cut") else { return result }
+        }
+        let compact = LeanOutput.diffed(result, previous: previous)
+        // The general diff ignores indentation. A reparented control is a change.
+        if state != previous && compact.textContent.contains(AXStateDiff.noChangesMessage) { return result }
+        return compact
+    }
+
     private let service: ComputerUseService
     private let dispatcher: ComputerUseToolDispatcher
     private let backgroundStateReset: () -> Void
@@ -141,7 +162,9 @@ public final class StdioMCPServer {
                 if name != BatchTool.name, !result.isError,
                    let app = arguments["app"] as? String, let state = LeanOutput.stateText(of: result) {
                     let memory = BatchObservationMemory.shared
-                    if LeanOutput.usesCompactReads, Self.diffableNativeActions.contains(name),
+                    if name == "get_app_state" {
+                        reply = Self.readDelta(result, arguments: arguments, previous: memory.shownText(app: app))
+                    } else if LeanOutput.usesCompactReads, Self.diffableNativeActions.contains(name),
                        !result.content.contains(where: { $0.dictionary["type"] as? String == "image" }) {
                         reply = LeanOutput.diffed(result, previous: memory.shownText(app: app))
                     }

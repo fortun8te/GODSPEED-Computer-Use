@@ -6,6 +6,21 @@ import XCTest
 /// backlog, one persistent cursor across calls.
 @MainActor
 final class CursorTimingTests: XCTestCase {
+    func testTravelKeepsTheHotspotFixedAndSettlesAtRest() {
+        let tip = CGPoint(x: 60.35, y: 70.3)
+        for velocity in [CGVector(dx: 1200, dy: -800), CGVector(dx: -10000, dy: 10000)] {
+            let pose = CursorTravelPose(velocity: velocity, angle: -0.5)
+            let transform = pose.transform(around: tip)
+            XCTAssertGreaterThan(pose.stretch, 0)
+            XCTAssertLessThanOrEqual(pose.stretch, 0.12)
+            XCTAssertEqual(tip.applying(transform).x, tip.x, accuracy: 1e-8)
+            XCTAssertEqual(tip.applying(transform).y, tip.y, accuracy: 1e-8)
+            XCTAssertEqual(transform.a * transform.d - transform.b * transform.c, 1, accuracy: 1e-8)
+        }
+        XCTAssertEqual(CursorTravelPose(velocity: .zero, angle: 1).transform(around: tip), .identity)
+        XCTAssertEqual(CursorTravelPose(velocity: CGVector(dx: CGFloat.nan, dy: 8)), CursorTravelPose())
+    }
+
     func testCursorLensRequiresAnExplicitOptIn() {
         let key = "OPEN_COMPUTER_USE_CURSOR_LENS"
         XCTAssertFalse(VisualCursorSettings(environment: [:]).lensEnabled)
@@ -138,12 +153,13 @@ final class CursorTimingTests: XCTestCase {
 
     // MARK: - One persistent cursor
 
-    private func withTrace(speed: String? = nil, _ body: (URL, CGPoint) throws -> Void) throws {
+    private func withTrace(speed: String? = nil, idle: String? = nil, _ body: (URL, CGPoint) throws -> Void) throws {
         guard let screen = NSScreen.main else { throw XCTSkip("A display is required for overlay rendering") }
         _ = NSApplication.shared
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("ocu-cursor-trace-\(UUID().uuidString).log")
-        let keys: [String: String?] = ["OPEN_COMPUTER_USE_VISUAL_CURSOR": "1", "OPEN_COMPUTER_USE_CURSOR_TRACE_FILE": file.path,
+        var keys: [String: String?] = ["OPEN_COMPUTER_USE_VISUAL_CURSOR": "1", "OPEN_COMPUTER_USE_CURSOR_TRACE_FILE": file.path,
                                        "OPEN_COMPUTER_USE_CURSOR_SPEED": speed]
+        if let idle { keys["OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS"] = idle }
         let previous = keys.keys.map { ($0, getenv($0).map { String(cString: $0) }) }
         for (key, value) in keys { if let value { setenv(key, value, 1) } else { unsetenv(key) } }
         SoftwareCursorOverlay.reset()
@@ -161,7 +177,7 @@ final class CursorTimingTests: XCTestCase {
 
     /// 30 Nov 2026 ("it fades if not moving"): parked, the cursor rests at a low opacity; any motion brings it back.
     func testParkedCursorRestsDimAndWakesOnTheNextMove() throws {
-        try withTrace { _, center in
+        try withTrace(idle: "6") { _, center in
             SoftwareCursorOverlay.moveCursor(to: center, in: nil)
             SoftwareCursorOverlay.waitUntilIdleForTesting()
             XCTAssertEqual(SoftwareCursorOverlay.overlayAlphaForTesting, 1, accuracy: 0.01)

@@ -53,6 +53,7 @@ proxy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proxy)
 proxy.FocusGuard = lambda: types.SimpleNamespace(start=lambda *a: None,finish=lambda *a: None)
 proxy.record_godspeed_failure = lambda *args: None
+proxy.warm_godspeed_helper = lambda: (root / "helper-started").touch()
 proxy.ensure_gsd1_ready = lambda: (root / "helper-started").touch()
 original_glow = proxy.Glow
 def legacy_glow():
@@ -129,7 +130,8 @@ class InstalledProxyWorkflows(unittest.TestCase):
         self.process = subprocess.Popen(
             [sys.executable, "-c", LOADER, str(PROXY), str(self.root)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
-            env={**env, "GODSPEED_OBSERVATIONS":"0", "OPEN_COMPUTER_USE_MODEL_HELPERS":"0"},
+            env={**env, "GODSPEED_OBSERVATIONS":"0", "OPEN_COMPUTER_USE_MODEL_HELPERS":
+                 "1" if self._testMethodName == "test_demand_driven_helper" else "0"},
         )
         self.addCleanup(self.stop)
         self.reader = selectors.DefaultSelector()
@@ -223,6 +225,18 @@ class InstalledProxyWorkflows(unittest.TestCase):
         self.assertTrue(self.reply()["result"]["isError"])
         self.assertFalse((self.root / "native-started").exists())
 
+
+    def test_demand_driven_helper(self):
+        (self.root/"release").touch()
+        self.send(1, "handoff", {"app":"Fixture", "goal":"Switch to Display tab",
+                                 "done_when":{"text":"Panel ready"}})
+        self.assertEqual(self.reply()["id"], 1)
+        self.send(2, "batch", {"app":"Fixture","steps":[{"tool":"query","text":"Display"}],"goal":"Inspect"})
+        self.assertEqual(self.reply()["id"], 2)
+        self.assertFalse((self.root/"helper-started").exists())
+        self.send(3, "local_decision", {"goal":"Choose an action on a fixture"})
+        self.assertEqual(self.reply()["id"], 3)
+        self.assertTrue((self.root/"helper-started").exists())
 
     def test_model_free_request_does_not_start_the_decision_model(self):
         (self.root / "release").touch()

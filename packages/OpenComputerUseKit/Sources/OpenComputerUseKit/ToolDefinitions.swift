@@ -162,7 +162,7 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: HandoffTool.name,
-            description: "Use for a bounded Mac subtask. Exact field checks can run without a model. For ambiguous actions, handoff uses the local checker and stops on risk or uncertainty.",
+            description: "Use for a bounded Mac subtask. Exact fields and “Switch to the NAME tab” run locally. For ambiguous actions, handoff uses the local checker and stops on risk or uncertainty.",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [
@@ -275,6 +275,7 @@ public enum ToolDefinitions {
             inputSchema: objectSchema(
                 properties: [
                     "window_id": positiveIntegerProperty(description: "Read this exact window in the running app without changing focus or placement."),
+                    "diff": ["type": "boolean", "description": "Only changes since your last matching read. Automatic on pinned compact reads. False forces a full refresh."],
                     "compact": ["type": "boolean", "default": false,
                                 "description": "Keep actionable controls and focus, omit extra layout text"],
                     "app": stringProperty(description: "App name or bundle identifier"),

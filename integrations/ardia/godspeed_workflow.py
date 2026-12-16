@@ -318,6 +318,24 @@ def _browser_failure_matches(args, result):
     return "passed_checks" in record
 
 
+def _browser_output_options(args):
+    """Shorten checked forms by default. Never modify a submitted step or infer a check."""
+    steps = args.get("steps")
+    if "compact" in args or not isinstance(steps, list) or not 1 <= len(steps) <= 120:
+        return args
+    actions = []
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("action"), str):
+            return args
+        actions.append(step["action"].strip().lower())
+    while actions and actions[-1] == "close_tab":
+        actions.pop()
+    if actions and actions[-1] == "wait_for" and any(
+            action in {"click", "type", "fill_field", "check", "uncheck", "select"} for action in actions):
+        return dict(args, compact=True)
+    return args
+
+
 def _bound_browser_reply(args, result):
     """Match standalone replies to the exact submitted logical steps."""
     if isinstance(result, dict) and result.get("isError") is True:
@@ -1265,7 +1283,12 @@ class Workflow:
                 stage.checks = len(checks)
                 if stage.count + stage.checks > MAX_BROWSER_STEPS:
                     raise ValueError("At most 20 consecutive Ardia operations including final checks.")
-                stage.arguments = {"steps":stage.steps + checks, "compact":plan.get("compact", False)}
+                stage.arguments = {"steps":stage.steps + checks}
+                if "compact" in plan:
+                    stage.arguments["compact"] = plan["compact"]
+                else:
+                    stage.arguments = _browser_output_options(stage.arguments)
+                    stage.arguments.setdefault("compact", False)
                 with self.adapter.request_scope(job.cancel, job.deadline):
                     # A prior open has no tab ID until execution. Its close
                     # must not depend on the tab selected during inspection.
@@ -1901,7 +1924,7 @@ class Session:
                 if isinstance(steps, list) and steps:
                     count = len(steps)
                     self.progress(job.ident, f"Ardia steps 1-{count} of {count}" if count > 1 else "Ardia step 1 of 1")
-                result = self.adapter.handle_batch(job.args, cancelled=job.cancel, deadline=job.deadline)
+                result = self.adapter.handle_batch(_browser_output_options(job.args), cancelled=job.cancel, deadline=job.deadline)
                 return _bound_browser_reply(job.args, result)
             return self.adapter.handle(job.args, cancelled=job.cancel, deadline=job.deadline)
         if self.channel.closed:

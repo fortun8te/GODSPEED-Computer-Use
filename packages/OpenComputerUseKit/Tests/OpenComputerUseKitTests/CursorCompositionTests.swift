@@ -88,6 +88,7 @@ final class CursorCompositionTests: XCTestCase {
         SoftwareCursorOverlay.reset()
         defer { SoftwareCursorOverlay.reset() }
         RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_NAME": "Studio",
+                                              "OPEN_COMPUTER_USE_CURSOR_LABEL": "1",
                                               "OPEN_COMPUTER_USE_CURSOR_SPEED": "instant"]) {
             let one = SoftwareCursorOverlay.stage(for: UUID().uuidString)
             let two = SoftwareCursorOverlay.stage(for: UUID().uuidString)
@@ -116,6 +117,7 @@ final class CursorCompositionTests: XCTestCase {
 
     func testAReadFinishesWaitingAndLetsTheCursorHide() {
         RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS": "0.53",
+                                              "OPEN_COMPUTER_USE_CURSOR_FEEDBACK": "1",
                                               "OPEN_COMPUTER_USE_CURSOR_MOTION": "reduced"]) {
             let stage = CursorStage(client: UUID().uuidString)
             defer { stage.shutdown() }
@@ -132,6 +134,7 @@ final class CursorCompositionTests: XCTestCase {
 
     func testEarlyFeedbackCompletionCannotEraseAReceipt() {
         RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS": "0.2",
+                                              "OPEN_COMPUTER_USE_CURSOR_FEEDBACK": "1",
                                               "OPEN_COMPUTER_USE_CURSOR_MOTION": "reduced"]) {
             let stage = CursorStage(client: UUID().uuidString)
             defer { stage.shutdown() }
@@ -258,6 +261,7 @@ final class CursorCompositionTests: XCTestCase {
         let screen = try XCTUnwrap(NSScreen.main).frame
         let point = CGPoint(x: screen.midX, y: screen.midY)
         try RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_NAME": "Studio",
+                                              "OPEN_COMPUTER_USE_CURSOR_LABEL": "1",
                                                  "OPEN_COMPUTER_USE_CURSOR_SPEED": "instant"]) {
             let first = SoftwareCursorOverlay.stage(for: UUID().uuidString)
             let second = SoftwareCursorOverlay.stage(for: UUID().uuidString)

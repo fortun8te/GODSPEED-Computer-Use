@@ -18,6 +18,21 @@ runtime = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runtime
 spec.loader.exec_module(runtime)
 
+class LocalOutputPolicy(unittest.TestCase):
+    def test_only_checked_forms_default_to_compact(self):
+        plan = {"steps":[{"action":"fill_field","label":"Name","text":"Example"},
+                         {"action":"click","label":"Apply"},{"action":"wait_for","text":"Saved"},
+                         {"action":"close_tab"}]}
+        compact = runtime._browser_output_options(plan)
+        self.assertIs(compact["steps"],plan["steps"])
+        self.assertTrue(compact["compact"])
+        self.assertNotIn("compact",plan)
+        for original in [dict(plan,compact=False), dict(plan,compact="invalid"),
+                         {"steps":plan["steps"][:2]}, {"steps":[{"action":"read"}]},
+                         {"steps":[None]}, {"steps":[{"action":"wait_for","text":"Ready"}]}]:
+            self.assertIs(runtime._browser_output_options(original),original)
+
+
 DRIVER = r'''
 import sys, json, time, threading
 from pathlib import Path

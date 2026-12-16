@@ -14,7 +14,7 @@ final class CursorRequestEnvironmentTests: XCTestCase {
     }
 
     func testQueuedCursorsRetainTheirOwnNames() {
-        let keys = ["OPEN_COMPUTER_USE_VISUAL_CURSOR", "OPEN_COMPUTER_USE_CURSOR_NAME", "OPEN_COMPUTER_USE_CURSOR_SPEED"]
+        let keys = ["OPEN_COMPUTER_USE_VISUAL_CURSOR", "OPEN_COMPUTER_USE_CURSOR_NAME", "OPEN_COMPUTER_USE_CURSOR_SPEED", "OPEN_COMPUTER_USE_CURSOR_LABEL"]
         let saved = Dictionary(uniqueKeysWithValues: keys.map { key in
             (key, getenv(key).map { String(cString: $0) })
         })
@@ -27,6 +27,7 @@ final class CursorRequestEnvironmentTests: XCTestCase {
         SoftwareCursorOverlay.reset()
         setenv(keys[0], "1", 1)
         setenv(keys[2], "instant", 1)
+        setenv(keys[3], "1", 1)
         let first = UUID().uuidString
         let second = UUID().uuidString
         for (client, name, point) in [(first, "Scout", CGPoint(x: 260, y: 360)), (second, "Reviewer", CGPoint(x: 520, y: 360))] {

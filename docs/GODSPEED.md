@@ -4,6 +4,34 @@ Godspeed is a macOS computer-use server for local agents. It handles Mac apps th
 
 The desktop implementation lives in `packages/OpenComputerUseKit`. See the [verification plan](exec-plans/active/20261118-godspeed-workflow-reliability.md) for current coverage.
 
+## Local routing and repeat reads
+
+Use `query` for one known control. On a first scan, `get_app_state` returns the available tree. For another read of the same window use `compact: true` and the observed `window_id`. With stable indexes and batch diffs enabled, Godspeed sends a smaller change summary when possible. Set `diff: true` to request this on an unpinned read or `diff: false` for a fresh listing. A different process, title or window, an incomplete snapshot, unstable indexes, an image or an explicit ref request keeps the full reply. Change summaries affect only the outgoing text. All checks still run against the full observation.
+
+For one known native tab with a visible result, use a single handoff.
+
+```json
+{"app":"Example","goal":"Switch to the Display tab","done_when":{"text":"Display panel ready"}}
+```
+
+The same request can say `Ga naar tabblad Display`. The built-in parser recognizes explicit tab instructions and checks an exact, enabled, unselected tab in the current window. It rejects ambiguous targets and checks the live accessibility element again before acting. The normal permission checks, window pin, cancellation and result checks still apply. Use an end condition that distinguishes the new panel from its always-visible tab label. Already visible text alone does not establish a successful switch.
+
+When a control is already visible, use its exact label. For example, `Click Advanced` can press a uniquely named disclosure triangle. `Expand Advanced` additionally requires knowing whether the section is already expanded. With no recipe or model, the local route declines that request. For a known toggle, use an explicit state assignment and a control check instead of a blind click.
+
+For an Ardia form ending in a wait, the local proxy defaults to compact output. Use `compact: false` for the detailed receipt. It keeps the original steps, checks and cleanup metadata. Partial, failed and ambiguous attempts still require inspection.
+
+## Background tabs and visual feedback
+
+The Ardia adapter opens a neutral placeholder in a new owned tab, sets its offscreen viewport, then navigates. A brief Research placeholder can appear. Single calls check tab ownership and selection between commands. Batches stop at the first error. Existing tabs keep their placement. A failed open can leave an owned placeholder, so inspect the session before retrying and close it when finished.
+
+To suppress both native overlays, set `cursor_visible` and `appGlow` to false in `~/.godspeed/settings.json`. These settings are independent of input routing. Keep `background_only` enabled.
+
+With the pointer enabled, the default arrow briefly tilts and stretches along its path. The hotspot stays fixed. Reduced Motion and delivered drags skip the deformation. The idle timeout is the delay before fading, not the total time on screen.
+
+With feedback on and the name off, a small mark beside the cursor distinguishes a pending action, delivery, verified completion, uncertainty and failure. Weak checks and clicks with no observed effect remain uncertain unless a strong final check resolves them. Hover shows a local ring. Reads and hidden browser batches do not request the Mac window rim. A normal rim uses 62% layer opacity, stays for 420 ms after release and fades over 230 ms. High contrast and Reduce Transparency preserve full strength.
+
+For form actions use `compact: true` and finish with a `wait_for` that identifies the new state. The adapter classifies operations locally and removes redundant acknowledgements only on completed batches. Explicit reads and checks remain available. A passing wait establishes the condition it observed, not causation. Inspect unchecked writes and failures before deciding whether to retry.
+
 ## How a call flows
 
 ```

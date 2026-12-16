@@ -178,6 +178,8 @@ final class CursorWindowFollowTests: XCTestCase {
         // These tests move a window while the cursor travels, so the travel has to last about a
         // second as it did upstream (OCU Fast's default is 80 to 180 ms).
         setenv("OPEN_COMPUTER_USE_CURSOR_SPEED", "0.4", 1)
+        // Observe resting motion beyond the user-configurable fade deadline.
+        setenv("OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS", "6", 1)
         SoftwareCursorOverlay.moveCursor(to: defaultVisualCursorInitialTipPosition(), in: nil)
         SoftwareCursorOverlay.waitUntilIdleForTesting()
         SoftwareCursorOverlay.reset()
@@ -185,7 +187,7 @@ final class CursorWindowFollowTests: XCTestCase {
             SoftwareCursorOverlay.reset()
             CursorWindowFrameTracker.installFrameOverrideForTesting(nil)
             CursorWindowFrameTracker.forgetAll()
-            for key in ["OPEN_COMPUTER_USE_VISUAL_CURSOR", "OPEN_COMPUTER_USE_VISUAL_CURSOR_OBSERVATION_FILE", "OPEN_COMPUTER_USE_ACTION_READ_BACK", "OPEN_COMPUTER_USE_CURSOR_SPEED"] {
+            for key in ["OPEN_COMPUTER_USE_VISUAL_CURSOR", "OPEN_COMPUTER_USE_VISUAL_CURSOR_OBSERVATION_FILE", "OPEN_COMPUTER_USE_ACTION_READ_BACK", "OPEN_COMPUTER_USE_CURSOR_SPEED", "OPEN_COMPUTER_USE_CURSOR_IDLE_HIDE_SECONDS"] {
                 if let value = previous[key] { setenv(key, value, 1) } else { unsetenv(key) }
             }
             SoftwareCursorOverlay.flushObservationsForTesting()

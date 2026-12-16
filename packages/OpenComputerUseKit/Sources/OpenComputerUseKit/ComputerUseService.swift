@@ -2875,6 +2875,32 @@ public final class ComputerUseService {
         return documentURL.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
+    /// Never authorize navigation from text that only looks like a numbered tab.
+    /// Require the actual AX role, window, current title and selection state.
+    func handoffTabControls(app: String, windowID: UInt32, name: String) -> [HandoffTool.Control] {
+        guard let snapshot = snapshotsByApp[app.lowercased()], snapshot.observedWindowID == windowID,
+              let window = snapshot.windowElement, !name.isEmpty,
+              DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n")) else { return [] }
+        var tabs: [HandoffTool.Control] = []
+        for record in snapshot.elements.values where record.role == "AXTab" || record.role == "AXRadioButton" {
+            guard let element = record.element,
+                  let role = stringValue(of: element, attribute: kAXRoleAttribute), role == record.role,
+                  role == "AXTab" || stringValue(of: element, attribute: kAXSubroleAttribute) == "AXTabButton",
+                  let label = stringValue(of: element, attribute: kAXTitleAttribute)
+                    ?? stringValue(of: element, attribute: kAXDescriptionAttribute),
+                  HandoffTool.sameLabel(label, name) else { continue }
+            guard SnapshotBuilder.belongsToWindow(element, window: window) else { return [] }
+            let state = NativeControlState.read(label: label, role: role, identifier: record.identifier) { key in
+                var raw: CFTypeRef?
+                return AXUIElementCopyAttributeValue(element, key as CFString, &raw) == .success ? raw : nil
+            }
+            tabs.append(.init(index: record.index, role: "tab", label: label,
+                              value: state.selected.map { $0 ? "on" : "off" }, disabled: state.enabled != true))
+            if tabs.count > 1 { return [] }
+        }
+        return tabs
+    }
+
     /// The display text can run a text area's name and contents together. Read
     /// exact AX values only for explicitly guarded fields in the observed window.
     func handoffTextControls(app: String, windowID: UInt32, labels: [String],

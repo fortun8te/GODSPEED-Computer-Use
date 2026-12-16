@@ -87,6 +87,26 @@ final class CursorWindowActivityTests: XCTestCase {
         XCTAssertEqual(first.center, second.center)
     }
 
+    func testOnlyWorkGetsARimAndPulsesPreserveItsStrength() throws {
+        for passive in ["get_app_state", "query", "wait_for", "hover", "browser", "browser_batch"] {
+            XCTAssertFalse(AgentWindowGlow.glowTools.contains(passive))
+        }
+        XCTAssertTrue(AgentWindowGlow.glowTools.contains("click"))
+        let view = AgentGlowView(frame: .zero)
+        let size = CGSize(width: 350, height: 240)
+        view.configure(windowSize: size, radius: 12, scale: 2)
+        view.fade(to: 1, duration: 0, completion: nil)
+        let rim = try XCTUnwrap(view.glowLayerForTesting.sublayers?.first)
+        XCTAssertLessThan(rim.opacity, 0.75)
+        view.pulse()
+        let pulse = try XCTUnwrap(rim.animation(forKey: "actionPulse") as? CAKeyframeAnimation)
+        XCTAssertEqual((pulse.values?.last as? NSNumber)?.floatValue, rim.opacity)
+        view.configure(windowSize: size, radius: 12, scale: 2,
+                       appearance: .init(reducedMotion: true, highContrast: true))
+        XCTAssertNil(rim.animation(forKey: "actionPulse"))
+        XCTAssertEqual(rim.opacity, 1)
+    }
+
     func testGlowPulseAnimatesOnlyWhenLit() throws {
         let view = AgentGlowView(frame: .zero)
         view.configure(windowSize: CGSize(width: 320, height: 200), radius: 12, scale: 2)
@@ -192,7 +212,7 @@ final class CursorWindowActivityTests: XCTestCase {
         }
         RequestConfiguration.withEnvironment([
             "OPEN_COMPUTER_USE_VISUAL_CURSOR": "1", "OPEN_COMPUTER_USE_CURSOR_FEEDBACK": "1",
-            "OPEN_COMPUTER_USE_CURSOR_MOTION": "reduced"
+            "OPEN_COMPUTER_USE_CURSOR_MOTION": "reduced", "OPEN_COMPUTER_USE_APP_GLOW": "1"
         ]) {
             stage.presentDeliveredDrag(delivery(1))
             XCTAssertTrue(stage.activityPanelForTesting?.isVisible == true)
@@ -282,7 +302,8 @@ final class CursorWindowActivityTests: XCTestCase {
         let scope = CursorTargetWindow(windowID: id, layer: fixture.level.rawValue)
         let bound = SoftwareCursorOverlay.stage(for: UUID().uuidString)
         let other = SoftwareCursorOverlay.stage(for: UUID().uuidString)
-        RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_SPEED": "instant"]) {
+        RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_SPEED": "instant",
+                                              "OPEN_COMPUTER_USE_VISUAL_CURSOR": "1"]) {
             bound.moveCursor(to: CGPoint(x: box.midX, y: box.midY), in: scope)
             other.moveCursor(to: CGPoint(x: box.minX, y: box.minY), in: nil)
         }

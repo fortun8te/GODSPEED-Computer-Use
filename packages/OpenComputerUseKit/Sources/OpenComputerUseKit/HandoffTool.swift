@@ -416,11 +416,50 @@ enum HandoffTool {
         return nil
     }
 
+    /// Closed navigation grammar. Interpret the request only, never screen text.
+    /// A recognized intent with an unusable target must stop before recipe/model fallback.
+    static func tabIntent(_ goal: String) -> String? {
+        let input = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = input.lowercased()
+        let templates = [("switch to the ", " tab"), ("switch to ", " tab"),
+                         ("go to the ", " tab"), ("go to ", " tab"),
+                         ("open the ", " tab"), ("open ", " tab"),
+                         ("switch to tab ", ""), ("ga naar tabblad ", ""),
+                         ("open het tabblad ", ""), ("open tabblad ", "")]
+        for (prefix, suffix) in templates where lower.hasPrefix(prefix) && lower.hasSuffix(suffix)
+            && input.count >= prefix.count + suffix.count {
+            let name = input.dropFirst(prefix.count).dropLast(suffix.count)
+                .trimmingCharacters(in: .whitespaces)
+            if name.count > 2, name.first == "\"", name.last == name.first {
+                return String(name.dropFirst().dropLast())
+            }
+            return name
+        }
+        return nil
+    }
+
+    private static func tabAction(_ name: String, request: Request, controls: [Control],
+                                  tried: Set<String>) -> Candidate? {
+        guard !name.isEmpty, name.count <= 120, !name.contains(where: { $0.isNewline }),
+              request.values.isEmpty, request.expectedValues.isEmpty, !request.doneWhen.isEmpty,
+              !RecipeLocator.looksSecret(name), !isRisky(label: name),
+              Set(words(name)).isDisjoint(with: ["then", "and", "except", "unless", "not",
+                "verwijder", "verstuur", "betaal", "koop", "verzend", "wis", "daarna"]) else { return nil }
+        let matches = controls.filter { $0.role == "tab" && sameLabel($0.label, name) }
+        guard matches.count == 1, let tab = matches.first, !tab.disabled,
+              ["off", "false", "0"].contains(tab.value?.lowercased() ?? "") else { return nil }
+        let candidate = click(tab, unique: true)
+        return tried.contains(candidate.key) ? nil : candidate
+    }
+
     static func isTypedForm(_ request: Request) -> Bool {
         !request.values.isEmpty && explicitClickLabel(request.goal) != nil
     }
 
     static func exactAction(request: Request, controls: [Control], tried: Set<String>) -> Candidate? {
+        if let tab = tabIntent(request.goal) {
+            return tabAction(tab, request: request, controls: controls, tried: tried)
+        }
         if !isTypedForm(request), let fill = exactFieldFill(request: request, controls: controls, tried: tried) { return fill }
         // A whole "click <label>" instruction plus explicit values is a typed form workflow.
         // Preflight every field on the same observation, fill only uniquely named empty/guarded
@@ -762,7 +801,8 @@ enum HandoffTool {
         let deadline = deadline ?? deps.now() + request.timeBudget
         func hasTime() -> Bool { deps.now() < deadline }
         let typedForm = isTypedForm(request)
-        let explicitClick = explicitClickLabel(request.goal) != nil
+        let tab = tabIntent(request.goal)
+        let explicitClick = tab != nil || explicitClickLabel(request.goal) != nil
         var targetWindow = request.windowID
         var targetProcess: String?
         func readState() -> String? {
@@ -872,6 +912,10 @@ enum HandoffTool {
         }
         if RequestCancellation.requested { return cancelled() }
         initialHadMissing = true
+        if tab != nil && (targetWindow == nil || targetProcess == nil || !DoneCheck.supportsAbsenceCheck(state)) {
+            return finish(.escalate, "Tab navigation needs a complete numbered window. Inspect the tab first.",
+                          initial: initial, latest: state)
+        }
         var initialControls = deps.controls(state)
         for (label, expected) in request.expectedValues {
             let desired = request.values.filter { sameLabel($0.key, label) }
@@ -1125,6 +1169,10 @@ extension ComputerUseToolDispatcher {
         }
 
         func controlsFor(_ state: String) -> [HandoffTool.Control] {
+            if readFixtureState == nil, let tab = HandoffTool.tabIntent(request.goal) {
+                guard let id = HandoffTool.observedWindowID(in: state) else { return [] }
+                return service.handoffTabControls(app: app, windowID: id, name: tab)
+            }
             let parsed = HandoffTool.parseControls(state)
             guard readFixtureState == nil, !request.values.isEmpty,
                   let windowID = HandoffTool.observedWindowID(in: state) else { return parsed }
@@ -1170,6 +1218,14 @@ extension ComputerUseToolDispatcher {
                 guard matchesDocument(window) else {
                     return HandoffTool.ActResult(ok: false, message: "the observed window does not show the requested document path",
                                                 delivery: .notSent, refused: true)
+                }
+                if readFixtureState == nil, let tab = HandoffTool.tabIntent(request.goal) {
+                    let fresh = service.handoffTabControls(app: app, windowID: window, name: tab)
+                    guard fresh.count == 1, let target = fresh.first, !target.disabled, target.value == "off",
+                          candidate.arguments["element_index"] as? String == String(target.index) else {
+                        return HandoffTool.ActResult(ok: false, message: "Tab changed before dispatch.",
+                                                     delivery: .notSent, refused: true)
+                    }
                 }
                 var args = candidate.arguments
                 args["app"] = app

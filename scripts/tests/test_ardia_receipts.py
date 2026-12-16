@@ -233,7 +233,7 @@ def run(argv, timeout=36):
     rows = [{"success": True, "result": {"tabId": "t1"} if index == 0 else {"command": command[0]}}
             for index, command in enumerate(commands)]
     if mode == "failed":
-        rows = rows[:5]
+        rows = rows[:next(i for i, command in enumerate(commands) if command[0] == "wait") + 1]
         rows[-1] = {"success": False, "error": "Confirmation timed out"}
     return int(mode == "failed"), json.dumps(rows)
 adapter._run = run
@@ -311,6 +311,36 @@ assert not result["isError"]
 '''
         budget = float(subprocess.check_output([sys.executable, "-c", harness, str(ADAPTER)]))
         self.assertGreater(budget, 46)
+
+
+
+class CompactEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("adapter", ADAPTER)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+
+    def test_only_checked_actions_are_elided(self):
+        for boundary in ["go","navigate","reload","back","forward","open","new_tab","open_tab","close_tab"]:
+            steps = [{"action":"type"},{"action":boundary},{"action":"wait_for"}]
+            progress = {"completed_steps":3}
+            self.assertEqual(self.api._write_evidence(steps,progress),set(),boundary)
+            self.assertEqual(progress["unchecked_write_steps"],[1])
+
+    def test_other_tab_cannot_cover_a_write(self):
+        steps = [{"action":"check","tab_id":7},{"action":"wait_for","tab_id":9}]
+        self.assertEqual(self.api._write_evidence(steps,{"completed_steps":2}),set())
+
+    def test_keep_unknowns_and_diagnostics(self):
+        rows = [dict(step=i,action=act,success=True,result={},error=None)
+                for i,act in enumerate(["read","type","select","check","uncheck","wait_for","future"],1)]
+        rows[1]["result"] = {"warnings":["stale"]}
+        rows[2]["code"] = "warning"
+        rows[3]["success"] = False
+        retained = self.api._compact_browser_rows(rows,set(range(1,8)))
+        self.assertEqual([r["step"] for r in retained],[1,2,3,4,6,7])
+        self.assertEqual(retained[1:4],rows[1:4])
 
 
 if __name__ == "__main__":

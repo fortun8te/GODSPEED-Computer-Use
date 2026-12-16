@@ -120,7 +120,7 @@ final class CursorSceneTests: XCTestCase {
                 let rest = pause.frame(at: t)
                 let tip = SoftwareCursorPanelMetrics.tipAnchor
                 let snapshot = try XCTUnwrap(SoftwareCursorOverlay.snapshotForTesting(
-                    name: "Codex", status: status, ripple: ring, indicator: editing ? .init(feedback: .typing) : nil,
+                    name: ProcessInfo.processInfo.environment["GODSPEED_SCENE_NAME"], status: status, ripple: ring, indicator: editing ? .init(feedback: .typing) : nil,
                     press: press, scale: scale, keyLabel: "⌘S", typingBlend: typing.value,
                     light: state.rotation * 4, captionOpacity: rest.caption, accessoryWidth: caption.width))
                 let frame = CGRect(origin: CGPoint(x: ((position.x - tip.x) * scale).rounded() / scale,
@@ -169,7 +169,7 @@ final class CursorSceneTests: XCTestCase {
         default: break
         }
         let snapshot = try XCTUnwrap(SoftwareCursorOverlay.snapshotForTesting(
-            name: "Codex", status: status, ripple: ring, indicator: indicator, press: press, scale: scale, keyLabel: "⇧⌘S"))
+            name: ProcessInfo.processInfo.environment["GODSPEED_SCENE_NAME"], status: status, ripple: ring, indicator: indicator, press: press, scale: scale, keyLabel: "⇧⌘S"))
         let hot = SoftwareCursorPanelMetrics.tipAnchor
         let box = CGRect(origin: CGPoint(x: ((tip.x - hot.x) * scale).rounded() / scale,
                                          y: ((tip.y - hot.y) * scale).rounded() / scale), size: SoftwareCursorPanelMetrics.size)

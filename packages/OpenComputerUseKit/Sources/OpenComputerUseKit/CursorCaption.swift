@@ -8,6 +8,7 @@ struct CursorPresentation {
     var appearance = CursorAppearance()
     var pointerScale: CGFloat?
     var light: CGFloat = 0
+    var travel = CursorTravelPose()
     var awaitingDrop = false
     var tint: CursorColor?
     var captionOpacity: CGFloat = 1
@@ -309,5 +310,30 @@ enum CursorCaption {
             line([(-3.4, -3.4), (0, -0.5), (3.4, -3.4)])
         case .key: break
         }
+    }
+}
+
+/// Local deformation about the hotspot. Travel never changes the event position.
+struct CursorTravelPose: Equatable {
+    var axis: CGFloat = 0
+    var stretch: CGFloat = 0
+    var tilt: CGFloat = 0
+
+    init(velocity: CGVector = .zero, angle: CGFloat = 0) {
+        let speed = hypot(velocity.dx, velocity.dy)
+        guard speed.isFinite, angle.isFinite, speed > 40 else { return }
+        let amount = min(1, (speed - 40) / 1500)
+        axis = atan2(velocity.dy, velocity.dx)
+        stretch = amount * 0.12
+        tilt = max(-0.18, min(0.18, -angle)) * amount
+    }
+
+    func transform(around tip: CGPoint) -> CGAffineTransform {
+        guard stretch > 0 else { return .identity }
+        return CGAffineTransform(translationX: tip.x, y: tip.y)
+            .rotated(by: axis)
+            .scaledBy(x: 1 + stretch, y: 1 / (1 + stretch))
+            .rotated(by: tilt - axis)
+            .translatedBy(x: -tip.x, y: -tip.y)
     }
 }

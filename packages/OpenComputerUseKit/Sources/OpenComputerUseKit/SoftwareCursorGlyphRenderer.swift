@@ -374,9 +374,12 @@ enum SoftwareCursorGlyphRenderer {
                 scale *= lift ? PureCursorLook.dragLift.scale : (1 + (PureCursorLook.hoverScale - 1) * hover)
             }
             let art = PureCursorArt.rect(tip: tip, unit: size, scale: scale)
+            c.saveGState()
+            if !reduced { c.concatenate(p.travel.transform(around: tip)) }
             PureCursorArt.drawArrow(in: art, context: c, pixelsPerPoint: art.width / PureCursorArt.side,
                                     opacity: morph.arrowAlpha, glowAlpha: max(hover * 0.75, press * 0.56),
                                     lift: lift ? 1 : 0, appearance: p.appearance, light: reduced ? 0 : p.light)
+            c.restoreGState()
         }
 
         if morph.beamAlpha > 0.001 {

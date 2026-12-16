@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Resolve explicit English and Dutch tab switches locally, recheck native accessibility targets before acting, and return smaller repeat observations for pinned compact reads.
+- Keep new Ardia tabs offscreen during navigation and shorten checked form receipts while retaining observations and incomplete work.
+- Add cursor motion anchored at the tip, soften the active window edge, and distinguish delivery, verification and uncertainty.
+- Test exact controls beyond tabs and forms, including ambiguous labels, disabled controls and unsupported natural requests with the model disabled.
+
 ## 2.2.1
 
 - Port upstream Open Computer Use reliability fixes: synthesize descendant labels for unnamed pressable accessibility controls and guard against stale labels before `AXPress`; redeliver lost Locked Use Guardian release commands on recovery reconnect; and explain locked sessions cleanly when the Locked Use broker socket is absent.

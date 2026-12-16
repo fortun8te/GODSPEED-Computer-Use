@@ -1469,8 +1469,13 @@ final class CursorStage {
     }
 
     private func startThinkingIfIdle() {
-        // Waiting never replaces a state already shown (a hover, a done or failed mark).
-        guard callsInFlight > 0, activeSettings.feedbackEnabled, isVisible, retirement == nil, status == nil else { return }
+        guard callsInFlight > 0, activeSettings.feedbackEnabled, isVisible, retirement == nil else { return }
+        // A previous receipt can still be fading when another call starts.
+        // Recheck after it settles instead of losing the new waiting state.
+        if let status {
+            if status.kind.lifetime != nil { armThinking() }
+            return
+        }
         // Still moving or marking: look again shortly.
         guard !isBusy, interactionIndicator == nil else { armThinking(); return }
         guard waitingTarget?.matches(window: activeTargetWindow?.windowID, process: targetOwnerPID) != false else { return }
@@ -2208,7 +2213,9 @@ final class CursorStage {
         let immediate = reducesMotion || !activeSettings.feedbackEnabled || visibleIndicator?.feedback == .drag
         typingTransition.update(typing: visibleIndicator?.feedback == .typing, at: now, duration: immediate ? 0 : span)
         let awaitingDrop = deliveredDragPhase == .moved || deliveredDragPhase == .released
-        let changed = cursorView.rotation != state.rotation
+        let travel = SoftwareCursorGlyphRenderer.style == .pure && !reducesMotion && deliveredDragPhase == nil
+            ? CursorTravelPose(velocity: pose.smoothedVelocity, angle: pose.angle) : CursorTravelPose()
+        let changed = cursorView.rotation != state.rotation || cursorView.travel != travel
             || cursorView.typingBlend != typingTransition.value
             || abs(cursorView.highlightDirection - highlight) > 0.01
             || cursorView.awaitingDrop != awaitingDrop
@@ -2240,6 +2247,7 @@ final class CursorStage {
         }
         let labelMoved = cursorView.labelViewport != labelViewport || statusChanged || cursorView.targetBounds != targetBounds
             || cursorView.indicator != visibleIndicator || cursorView.awaitingDrop != awaitingDrop
+        cursorView.travel = travel
         cursorView.highlightDirection = highlight
         cursorView.awaitingDrop = awaitingDrop
         cursorView.targetBounds = targetBounds
@@ -3195,6 +3203,7 @@ private final class SoftwareCursorView: NSView {
     var reserved: [CGRect] = [] {
         didSet { if oldValue != reserved { needsDisplay = true } }
     }
+    var travel = CursorTravelPose()
     var highlightDirection: CGFloat = 0
     var awaitingDrop = false
     var appearanceOverride: CursorAppearance?
@@ -3279,7 +3288,7 @@ private final class SoftwareCursorView: NSView {
             pillLabel: pillLabel,
             presentation: CursorPresentation(name: agentName, viewport: labelViewport ?? bounds.insetBy(dx: 4, dy: 2),
                                                target: targetBounds, appearance: appearanceOverride ?? .current(reducedMotion: prefersReducedMotion),
-                                               light: highlightDirection, awaitingDrop: awaitingDrop, tint: tint,
+                                               light: highlightDirection, travel: travel, awaitingDrop: awaitingDrop, tint: tint,
                                                captionOpacity: captionOpacity, accessoryWidth: accessoryWidth, reserved: reserved)
         )
         if SoftwareCursorGlyphRenderer.style != .pure { drawAgentLabel(context: context) }

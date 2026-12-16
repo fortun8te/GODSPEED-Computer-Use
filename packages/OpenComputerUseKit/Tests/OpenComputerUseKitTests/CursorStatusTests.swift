@@ -134,6 +134,37 @@ final class CursorStatusTests: XCTestCase {
         XCTAssertEqual(SoftwareCursorOverlay.statusForTesting, .hovering)
     }
 
+    func testReceiptClassificationFollowsEvidence() {
+        typealias Batch = TrajectoryLog.BatchReceipt
+        func outcome(_ check: Batch.DoneCheck, _ step: Batch.Step, count: Int = 1) -> CursorStatus? {
+            let receipt = Batch(totalSteps: count, steps: [step], doneCheck: check)
+            return CursorCallSignal.outcome(tool: "batch", result: ToolCallResult(
+                content: [], isError: false, batchReceipt: receipt, deliveryState: receipt.deliveryState))
+        }
+        XCTAssertEqual(outcome(.notRequested, .init()), .delivered)
+        XCTAssertEqual(outcome(.verified, .init()), .done)
+        XCTAssertEqual(outcome(.unmet, .init()), .failed)
+        XCTAssertEqual(outcome(.weakEvidence, .init()), .uncertain)
+        XCTAssertEqual(outcome(.skipped, .init()), .uncertain)
+        XCTAssertEqual(outcome(.notRequested, .init(verification: .noEffectSeen)), .uncertain)
+        XCTAssertEqual(outcome(.verified, .init(verification: .noEffectSeen)), .done)
+        XCTAssertEqual(outcome(.verified, .init(), count: 2), .uncertain)
+        XCTAssertNil(outcome(.verified, .init(deliveryState: .notSent)))
+    }
+
+    func testWaitingReturnsWhenAnEarlierReceiptFades() {
+        showCursor()
+        SoftwareCursorOverlay.callStarted()
+        SoftwareCursorOverlay.callEnded(outcome: .delivered)
+        SoftwareCursorOverlay.callStarted()
+        spin(0.35)
+        XCTAssertEqual(SoftwareCursorOverlay.statusForTesting, .delivered)
+        spin(0.65)
+        XCTAssertEqual(SoftwareCursorOverlay.statusForTesting, .thinking)
+        SoftwareCursorOverlay.callEnded(outcome: nil)
+        XCTAssertNil(SoftwareCursorOverlay.statusForTesting)
+    }
+
     func testCallOutcomes() {
         func mark(_ tool: String, _ state: DeliveryState, failure: Bool = false) -> CursorStatus? {
             CursorCallSignal.outcome(tool: tool, result: .text("", isError: failure, deliveryState: state))

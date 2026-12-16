@@ -55,14 +55,30 @@ class BrowserRuntime(unittest.TestCase):
                 self.assertTrue(self.api._opened["any"])
                 self.assertEqual(len(calls),1)
 
+    def test_hidden_tab_switch_stops_before_destination(self):
+        for action in ("open", "new_tab", "open_tab"):
+            calls = []
+            def run(argv):
+                calls.append(argv)
+                return 0, '{"success":true,"data":{"tabId":"t2"}}'
+            self.api._run = run
+            active = iter([2, 9])
+            self.api._selected_tab_id = lambda: next(active)
+            reply = self.api.handle({"action":action,"url":"https://example.test"})
+            self.assertTrue(reply["isError"])
+            self.assertEqual([cmd[0] for cmd in calls], ["tab","set"])
+            self.assertNotIn("example.test", str(calls))
+            self.assertTrue(self.api._opened["any"])
+
     def test_confirmed_open_continues_to_requested_wait(self):
+        self.api._selected_tab_id = lambda: 2
         def run(argv):
             self.executions.append(argv)
             return 0, '{"success":true,"data":{"tabId":"t2"}}'
         self.api._run = run
         reply = self.api.handle({"action":"open","url":"https://example.test","state":"load"})
         self.assertFalse(reply["isError"])
-        self.assertEqual([cmd[0] for cmd in self.executions],["tab","wait"])
+        self.assertEqual([cmd[0] for cmd in self.executions],["tab","set","open","wait"])
 
     def test_contradictory_batch_tab_results_keep_only_confirmed_prefix(self):
         for step, bad in [
@@ -92,7 +108,7 @@ class BrowserRuntime(unittest.TestCase):
                 self.executions.clear()
 
     def test_open_load_wait_is_not_a_second_tab_open(self):
-        rows = [{"success":True,"result":{"tabId":"t3"}},{"success":True,"result":{"state":"load"}}]
+        rows = [{"success":True,"result":{"tabId":"t3"}},{"success":True},{"success":True},{"success":True,"result":{"state":"load"}}]
         self.api._run = lambda *a, **k: (0,json.dumps(rows))
         reply = self.api.handle_batch({"steps":[{"action":"open","url":"https://example.test","state":"load"}]})
         self.assertEqual(reply["structuredContent"]["status"],"completed")
@@ -760,10 +776,11 @@ class BrowserRuntime(unittest.TestCase):
     def test_open_identity_is_bound_before_first_inventory(self):
         for batch, tab in [(False,"t12"),(True,"t13")]:
             with self.subTest(batch=batch):
+                self.api._selected_tab_id = lambda: int(tab[1:])
                 opened = {"tabId":tab,"targetId":"original"}
                 def run(argv,**kwargs):
                     if argv[0] == "batch":
-                        return 0,json.dumps([{"success":True,"result":opened}])
+                        return 0,json.dumps([{"success":True,"result":opened},{"success":True},{"success":True}])
                     return 0,json.dumps({"success":True,"data":opened})
                 self.api._run = run
                 step = {"action":"open","url":"https://example.test"}
@@ -1108,10 +1125,12 @@ class BrowserRuntime(unittest.TestCase):
             self.assertEqual(reply["_meta"]["godspeed/safe_retry"],"reconcile_first")
 
     def test_load_wait_launch_failure_does_not_erase_completed_open(self):
+        self.api._selected_tab_id = lambda: 4
         from unittest.mock import patch
         def run(argv,**kwargs):
             if argv[0] == "tab":
                 return 0,'{"success":true,"data":{"tabId":"t4"}}'
+            if argv[0] in ("set","open"): return 0,"OK"
             return self.original_run(argv,**kwargs)
         self.api._run = run
         with patch.object(self.api.subprocess,"Popen",side_effect=FileNotFoundError()):
@@ -1483,9 +1502,9 @@ class BrowserRuntime(unittest.TestCase):
     def test_timeout_on_load_wait_does_not_count_navigation_as_completed(self):
         def run(argv,**kwargs):
             commands = [json.loads(command) for command in argv[3:]]
-            self.assertEqual([cmd[0] for cmd in commands],["tab","wait","find"])
+            self.assertEqual([cmd[0] for cmd in commands],["tab","set","open","wait","find"])
             return 1,json.dumps([{"success":True,"result":{"tabId":"t4"}},
-                                 {"success":False,"error":"timeout"}])
+                                 {"success":True},{"success":True},{"success":False,"error":"timeout"}])
         self.api._run = run
         reply = self.api.handle_batch({"steps":[{"action":"open","url":"https://example.test","timeout":2},
                                                {"action":"click","label":"Submit"}]})

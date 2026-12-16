@@ -36,7 +36,7 @@ final class CursorCallSignal: @unchecked Sendable {
     private let client = ClientScope.current
 
     static let quietTools: Set<String> = ["list_apps", "clipboard", "browser", "browser_batch", "teach", "parallel_batches"]
-    static let actionTools: Set<String> = AgentWindowGlow.glowTools.union(["batch", "handoff", "save_as"])
+    static let actionTools: Set<String> = AgentWindowGlow.glowTools.union(["batch", "handoff", "save_as", "hover"])
 
     /// A step that fails before resolving its app cannot borrow the previous step's cursor.
     static func beginStep(_ name: String) {
@@ -88,7 +88,19 @@ final class CursorCallSignal: @unchecked Sendable {
         if tool == "hover" { return nil }
         if let batch = result.batchReceipt {
             guard batch.steps.contains(where: { $0.deliveryState != .notSent }) else { return nil }
-            if batch.doneCheck == .unmet || batch.stop != nil { return .failed }
+            if batch.doneCheck == .unmet || batch.stop != nil || batch.steps.contains(where: { $0.failureCode != nil }) {
+                return .failed
+            }
+            // Classify only the receipt, never user text. A strong final check can
+            // reconcile an earlier ambiguous click. A weak match cannot.
+            guard batch.steps.count == batch.totalSteps else { return .uncertain }
+            if batch.doneCheck == .verified && result.deliveryState == .verified { return .done }
+            if batch.doneCheck == .weakEvidence || batch.doneCheck == .skipped ||
+                batch.steps.contains(where: {
+                    $0.deliveryState == .outcomeUnknown || $0.observation == .outcomeUnknown ||
+                    $0.observation == .noEffectSeen || $0.verification == .noEffectSeen
+                }) { return .uncertain }
+            return .delivered
         }
         switch result.deliveryState {
         case .notSent: return nil

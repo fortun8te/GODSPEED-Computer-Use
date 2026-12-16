@@ -10,7 +10,7 @@ enum AgentWindowGlow {
     /// True while a glow-worthy tool call is running on this task.
     @TaskLocal static var acting = false
 
-    static let glowTools: Set<String> = SmartSteps.actionTools.union(["hover", "gesture", "scroll_into_view"])
+    static let glowTools: Set<String> = SmartSteps.actionTools.union(["gesture", "scroll_into_view"])
 
     static func isEnabled() -> Bool {
         if VisualCursorSupport.shortLivedProcess { return false }
@@ -175,9 +175,9 @@ struct AgentGlowVisibility {
 final class AgentWindowGlowStage {
     nonisolated static let margin: CGFloat = 28
     nonisolated static let rimOffset: CGFloat = 1.45
-    static let linger: TimeInterval = 1.0
-    static let fadeIn: CFTimeInterval = 0.16
-    static let fadeOut: CFTimeInterval = 0.45
+    static let linger: TimeInterval = 0.42
+    static let fadeIn: CFTimeInterval = 0.12
+    static let fadeOut: CFTimeInterval = 0.23
     /// A held glow with no new action for this long is let go (a stuck tool call must not glow forever).
     static let maxHoldWithoutAction: TimeInterval = 45
 
@@ -693,6 +693,12 @@ final class AgentGlowView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         applyMotion(appearance.reducedMotion)
+        // Keep the OS accessibility treatment opaque, even while a pulse is running.
+        let strength: Float = appearance.solid ? 1 : 0.62
+        if rim.opacity != strength {
+            rim.removeAnimation(forKey: "actionPulse")
+            rim.opacity = strength
+        }
         let m = AgentWindowGlowStage.margin
         let bounds = CGRect(x: 0, y: 0, width: windowSize.width + 2 * m, height: windowSize.height + 2 * m)
         container.frame = bounds
@@ -730,9 +736,10 @@ final class AgentGlowView: NSView {
     func pulse() {
         guard !reducedMotion, container.opacity > 0.5 else { return }
         let anim = CAKeyframeAnimation(keyPath: "opacity")
-        anim.values = [1.0, 0.90, 1.0]
+        let base = rim.opacity
+        anim.values = [base, base * 0.92, base]
         anim.keyTimes = [0, 0.35, 1.0]
-        anim.duration = 0.28
+        anim.duration = 0.20
         anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         rim.add(anim, forKey: "actionPulse")
     }
