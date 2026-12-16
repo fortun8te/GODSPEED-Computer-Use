@@ -55,6 +55,9 @@ enum GodspeedSettings {
             guard let number = settings[key] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
             return number.boolValue ? "1" : "0"
         }
+        if let mode = settings["intent_mode"] as? String, LocalIntentRouter.Mode(rawValue: mode) != nil {
+            variables["OPEN_COMPUTER_USE_INTENT_MODE"] = mode
+        }
         if let value = settings["gsd1_url"] as? String {
             variables["OPEN_COMPUTER_USE_GSD1_URL"] = value
         }

@@ -1,5 +1,13 @@
 import Foundation
 
+extension LocalIntentRouter {
+    static func live(_ goal: String) -> IntentProposal? {
+        let mode = Mode(rawValue: GodspeedSettings.environment["OPEN_COMPUTER_USE_INTENT_MODE"] ?? "") ?? .off
+        return route(goal, mode: mode, provider: SwitchPhraseProvider()) { ToolTelemetry.current?.add($0) }
+    }
+}
+
+
 /// Level 3, "handoff": the main model gives GODSPEED a bounded subtask and it runs alone, coming back only
 /// when the goal is done, it is stuck, or it is unsure. Every action uses a background call
 /// bound to the window it was selected from.
@@ -36,6 +44,7 @@ enum HandoffTool {
         var windowID: UInt32? = nil
         var expectedValues: [String: String] = [:]
         var documentPath: String? = nil
+        var toggle: ToggleIntent? = nil
     }
 
     struct ToggleIntent: Equatable {
@@ -43,13 +52,13 @@ enum HandoffTool {
         let enabled: Bool
 
         static func parse(goal: String, checks: [DoneCheck.Condition]) throws -> Self? {
-            let lower = goal.lowercased()
-            let english = lower.hasPrefix("turn on ") || lower.hasPrefix("turn off ")
-            let dutch = lower.hasPrefix("zet ") && (lower.hasSuffix(" aan") || lower.hasSuffix(" uit"))
-            guard english || dutch else { return nil }
-            let on = english ? lower.hasPrefix("turn on ") : lower.hasSuffix(" aan")
-            let label = String(english ? goal.dropFirst(on ? 8 : 9) : goal.dropFirst(4).dropLast(4))
-                .trimmingCharacters(in: .whitespaces)
+            try validate(LocalIntentRouter.live(goal), checks: checks)
+        }
+
+        static func validate(_ proposal: IntentProposal?, checks: [DoneCheck.Condition]) throws -> Self? {
+            guard let proposal, proposal.operation != .tab else { return nil }
+            let on = proposal.operation == .turnOn
+            let label = proposal.label
             let excluded = Set(["and", "then", "except", "unless", "not", "en", "dan", "niet", "behalve",
                                 "vpn", "firewall", "security", "privacy", "password", "permissions", "sharing",
                                 "microphone", "camera", "recording", "betaling", "delen", "beveiliging", "wachtwoord"])
@@ -156,7 +165,7 @@ enum HandoffTool {
         let steps = Int(min(Double(maxStepsCap), max(1, number("max_steps") ?? Double(defaultMaxSteps))))
         let budget = min(timeBudgetCap, max(5, number("time_budget_s") ?? defaultTimeBudget))
         return Request(app: app, goal: goal, doneWhen: doneWhen, values: values, maxSteps: steps, timeBudget: budget,
-                       windowID: try validatedQueryWindowID(arguments["window_id"]), expectedValues: expectedValues, documentPath: documentPath)
+                       windowID: try validatedQueryWindowID(arguments["window_id"]), expectedValues: expectedValues, documentPath: documentPath, toggle: toggle)
     }
 
     /// Pinned handoffs need positive evidence of the requested window on every observation.
@@ -459,23 +468,7 @@ enum HandoffTool {
     /// Closed navigation grammar. Interpret the request only, never screen text.
     /// A recognized intent with an unusable target must stop before recipe/model fallback.
     static func tabIntent(_ goal: String) -> String? {
-        let input = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = input.lowercased()
-        let templates = [("switch to the ", " tab"), ("switch to ", " tab"),
-                         ("go to the ", " tab"), ("go to ", " tab"),
-                         ("open the ", " tab"), ("open ", " tab"),
-                         ("switch to tab ", ""), ("ga naar tabblad ", ""),
-                         ("open het tabblad ", ""), ("open tabblad ", "")]
-        for (prefix, suffix) in templates where lower.hasPrefix(prefix) && lower.hasSuffix(suffix)
-            && input.count >= prefix.count + suffix.count {
-            let name = input.dropFirst(prefix.count).dropLast(suffix.count)
-                .trimmingCharacters(in: .whitespaces)
-            if name.count > 2, name.first == "\"", name.last == name.first {
-                return String(name.dropFirst().dropLast())
-            }
-            return name
-        }
-        return nil
+        CoreIntentProvider().propose(goal.trimmingCharacters(in: .whitespacesAndNewlines))?.tabLabel
     }
 
     private static func tabAction(_ name: String, request: Request, controls: [Control],
@@ -1249,7 +1242,7 @@ extension ComputerUseToolDispatcher {
             fieldObservation = (text, read.observedFields ?? [])
             return text
         }
-        if let toggle = try HandoffTool.ToggleIntent.parse(goal: request.goal, checks: request.doneWhen) {
+        if let toggle = request.toggle {
             guard readFixtureState == nil, captureState(settleMs: LeanDefaults.batchSettleMs) != nil,
                   let id = targetWindow else {
                 if let refusal { return refusal }

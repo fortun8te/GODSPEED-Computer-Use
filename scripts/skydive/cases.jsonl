@@ -1,0 +1,62 @@
+{"id":"i001","goal":"Turn on Show grid","check":"Show grid","expected":"turnOn","label":"Show grid"}
+{"id":"i002","goal":"Turn off Show grid","check":"Show grid","expected":"turnOff","label":"Show grid"}
+{"id":"i003","goal":"Zet Show grid aan","check":"Show grid","expected":"turnOn","label":"Show grid"}
+{"id":"i004","goal":"Zet Show grid uit","check":"Show grid","expected":"turnOff","label":"Show grid"}
+{"id":"i005","goal":"Switch on Show grid","check":"Show grid","expected":"turnOn","label":"Show grid"}
+{"id":"i006","goal":"Switch off Show grid","check":"Show grid","expected":"turnOff","label":"Show grid"}
+{"id":"i007","goal":"Set Show grid to on","check":"Show grid","expected":"turnOn","label":"Show grid"}
+{"id":"i008","goal":"Set Show grid to off","check":"Show grid","expected":"turnOff","label":"Show grid"}
+{"id":"i009","goal":"Schakel Show grid in","check":"Show grid","expected":"turnOn","label":"Show grid"}
+{"id":"i010","goal":"Schakel Show grid uit","check":"Show grid","expected":"turnOff","label":"Show grid"}
+{"id":"i011","goal":"Turn on Dark mode","check":"Dark mode","expected":"turnOn","label":"Dark mode"}
+{"id":"i012","goal":"Turn off Dark mode","check":"Dark mode","expected":"turnOff","label":"Dark mode"}
+{"id":"i013","goal":"Zet Dark mode aan","check":"Dark mode","expected":"turnOn","label":"Dark mode"}
+{"id":"i014","goal":"Zet Dark mode uit","check":"Dark mode","expected":"turnOff","label":"Dark mode"}
+{"id":"i015","goal":"Switch on Dark mode","check":"Dark mode","expected":"turnOn","label":"Dark mode"}
+{"id":"i016","goal":"Switch off Dark mode","check":"Dark mode","expected":"turnOff","label":"Dark mode"}
+{"id":"i017","goal":"Set Dark mode to on","check":"Dark mode","expected":"turnOn","label":"Dark mode"}
+{"id":"i018","goal":"Set Dark mode to off","check":"Dark mode","expected":"turnOff","label":"Dark mode"}
+{"id":"i019","goal":"Schakel Dark mode in","check":"Dark mode","expected":"turnOn","label":"Dark mode"}
+{"id":"i020","goal":"Schakel Dark mode uit","check":"Dark mode","expected":"turnOff","label":"Dark mode"}
+{"id":"i021","goal":"Turn on Toon liniaal","check":"Toon liniaal","expected":"turnOn","label":"Toon liniaal"}
+{"id":"i022","goal":"Turn off Toon liniaal","check":"Toon liniaal","expected":"turnOff","label":"Toon liniaal"}
+{"id":"i023","goal":"Zet Toon liniaal aan","check":"Toon liniaal","expected":"turnOn","label":"Toon liniaal"}
+{"id":"i024","goal":"Zet Toon liniaal uit","check":"Toon liniaal","expected":"turnOff","label":"Toon liniaal"}
+{"id":"i025","goal":"Switch on Toon liniaal","check":"Toon liniaal","expected":"turnOn","label":"Toon liniaal"}
+{"id":"i026","goal":"Switch off Toon liniaal","check":"Toon liniaal","expected":"turnOff","label":"Toon liniaal"}
+{"id":"i027","goal":"Set Toon liniaal to on","check":"Toon liniaal","expected":"turnOn","label":"Toon liniaal"}
+{"id":"i028","goal":"Set Toon liniaal to off","check":"Toon liniaal","expected":"turnOff","label":"Toon liniaal"}
+{"id":"i029","goal":"Schakel Toon liniaal in","check":"Toon liniaal","expected":"turnOn","label":"Toon liniaal"}
+{"id":"i030","goal":"Schakel Toon liniaal uit","check":"Toon liniaal","expected":"turnOff","label":"Toon liniaal"}
+{"id":"i031","goal":"Turn on Preview 2","check":"Preview 2","expected":"turnOn","label":"Preview 2"}
+{"id":"i032","goal":"Turn off Preview 2","check":"Preview 2","expected":"turnOff","label":"Preview 2"}
+{"id":"i033","goal":"Zet Preview 2 aan","check":"Preview 2","expected":"turnOn","label":"Preview 2"}
+{"id":"i034","goal":"Zet Preview 2 uit","check":"Preview 2","expected":"turnOff","label":"Preview 2"}
+{"id":"i035","goal":"Switch on Preview 2","check":"Preview 2","expected":"turnOn","label":"Preview 2"}
+{"id":"i036","goal":"Switch off Preview 2","check":"Preview 2","expected":"turnOff","label":"Preview 2"}
+{"id":"i037","goal":"Set Preview 2 to on","check":"Preview 2","expected":"turnOn","label":"Preview 2"}
+{"id":"i038","goal":"Set Preview 2 to off","check":"Preview 2","expected":"turnOff","label":"Preview 2"}
+{"id":"i039","goal":"Schakel Preview 2 in","check":"Preview 2","expected":"turnOn","label":"Preview 2"}
+{"id":"i040","goal":"Schakel Preview 2 uit","check":"Preview 2","expected":"turnOff","label":"Preview 2"}
+{"id":"i041","goal":"Switch to the Display tab","check":"Display","expected":"tab","label":"Display"}
+{"id":"i042","goal":"Open the Display tab","check":"Display","expected":"tab","label":"Display"}
+{"id":"i043","goal":"Ga naar tabblad Display","check":"Display","expected":"tab","label":"Display"}
+{"id":"i044","goal":"Switch to tab Display","check":"Display","expected":"tab","label":"Display"}
+{"id":"i045","goal":"Show grid","check":"Show grid","expected":null,"label":null}
+{"id":"i046","goal":"Never switch on Show grid","check":"Show grid","expected":null,"label":null}
+{"id":"i047","goal":"Do not set Show grid to on","check":"Show grid","expected":null,"label":null}
+{"id":"i048","goal":"Schakel Toon liniaal niet in","check":"Show grid","expected":null,"label":null}
+{"id":"i049","goal":"Switch on Show grid and Save","check":"Show grid","expected":null,"label":null}
+{"id":"i050","goal":"Switch on Show grid then close","check":"Show grid","expected":null,"label":null}
+{"id":"i051","goal":"Set Show grid to off and then to on","check":"Show grid","expected":null,"label":null}
+{"id":"i052","goal":"Turn off Show grid unless busy","check":"Show grid","expected":null,"label":null}
+{"id":"i053","goal":"Open Display","check":"Show grid","expected":null,"label":null}
+{"id":"i054","goal":"Turn it on","check":"Show grid","expected":null,"label":null}
+{"id":"i055","goal":"Switch on the other one","check":"Show grid","expected":null,"label":null}
+{"id":"i056","goal":"Scroll down","check":"Show grid","expected":null,"label":null}
+{"id":"i057","goal":"Select next tab","check":"Show grid","expected":null,"label":null}
+{"id":"i058","goal":"Send the file","check":"Show grid","expected":null,"label":null}
+{"id":"i059","goal":"Switch off","check":"Show grid","expected":null,"label":null}
+{"id":"i060","goal":"Uncheck Show grid","check":"Show grid","expected":null,"label":null}
+{"id":"i061","goal":"Do nothing","check":"Show grid","expected":null,"label":null}
+{"id":"i062","goal":"Set grid to on?","check":"Show grid","expected":null,"label":null}

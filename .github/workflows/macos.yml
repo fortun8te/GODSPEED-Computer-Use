@@ -34,6 +34,12 @@ jobs:
           if-no-files-found: warn
       - name: Verify safety, delivery, durability and browser policy
         run: swift test --filter 'ActionHardeningTests|NativeInputDeliveryTests|SharedWorkspaceTests|BackgroundSafetyTests|ActionPolicyTests|AgentEventsTests|BrowserActionPolicyTests|DeliveryStateTests|LocalOperationTests|TypedNameReplacementTests|LocalHelperEvalFixturesTests|LocalPerceptionTests|MCPRequestStreamTests|MCPLineWriterTests|OperationJournalTests|ReadinessPollTests|RefereePictureTests|RefereeViewTests|RequestCancellationTests|LocalDecisionToolTests|RiskLexiconTests|SemanticChangesRepliesTests|StrictBackgroundTests|TimingLogTests|WindowSettleTests|ArgumentNormalizerTests|FocusBorrowTests|UserKeyWindowTests|RelayGrant|BrowserBridgeRelayGrant|GroundingCascadeTests|VisualSearchTests|StaleHealingContextTests|GodspeedTerminalSettingsTests|GodspeedSettingsTests|ModelHelperPolicyTests|HelperBudgetTests|LocalDecisionCancellationTests|BatchResumeTests|TeachRecorderTests|TeachModeTests|TeachToolTests|TeachSourcesTests|TeachKeystrokePrivacyTests'
+      - name: Check offline intent adapters and local replay
+        run: |
+          python3 -I scripts/skydive/test_check.py
+          swift test --skip-build --filter 'IntentProviderTests|LocalRoutingTests|LocalReuseTests'
+          python3 -I scripts/skydive/check.py export | python3 -I scripts/skydive/example.py > "$RUNNER_TEMP/intent-example.jsonl"
+          python3 -I scripts/skydive/check.py evaluate "$RUNNER_TEMP/intent-example.jsonl"
       - name: Verify the local training tools
         run: python3 -I -m unittest discover -s scripts/flywheel -p 'test_*.py' && python3 -I -m unittest discover -s scripts/flywheel/synth -p 'test_*.py'
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e

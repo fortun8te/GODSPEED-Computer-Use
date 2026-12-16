@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add reviewed local intent providers, per-client shadow and rollback modes, a versioned offline test format, and a read-only upstream comparison command.
+
 - Handle English and Dutch on/off requests for named native switches with a matching checked or unchecked condition. Read back the live control and skip input when it is already correct.
 - Allow explicitly remembered, verified pinned navigation sequences to replay using fresh control lookups in their original window.
 

@@ -6,6 +6,9 @@ The desktop implementation lives in `packages/OpenComputerUseKit`. See the [veri
 
 ## Local routing and repeat reads
 
+[Evaluate a new intent provider](../scripts/skydive/README.md) using the offline comparison and release checklist. The optional switch phrase adapter adds “Switch on Grid”, “Set Grid to off” and “Schakel Raster in” to handoff. It requires the same typed checked or unchecked condition as the core route. The default installation uses core only.
+
+
 Use `query` for one known control. On a first scan, `get_app_state` returns the available tree. For another read of the same window use `compact: true` and the observed `window_id`. With stable indexes and batch diffs enabled, Godspeed sends a smaller change summary when possible. Set `diff: true` to request this on an unpinned read or `diff: false` for a fresh listing. A different process, title or window, an incomplete snapshot, unstable indexes, an image or an explicit ref request keeps the full reply. Change summaries affect only the outgoing text. All checks still run against the full observation.
 
 For one known native tab with a visible result, use a single handoff.

@@ -171,6 +171,13 @@ final class AppAgentProxyTests: XCTestCase {
         XCTAssertTrue(client.needsReconnect)
     }
 
+    func testIntentModeNeverLeaksFromLaunchingClient() {
+        let key = "OPEN_COMPUTER_USE_INTENT_MODE"
+        let host = [key:"enabled"]
+        XCTAssertNil(AppAgentEnvironment.effectiveEnvironment([:],launchEnvironment:host)[key])
+        XCTAssertEqual(AppAgentEnvironment.effectiveEnvironment([key:"shadow"],launchEnvironment:host)[key],"shadow")
+    }
+
     func testRequestOptionsNeverChangeTheProcessEnvironment() throws {
         let key = "OPEN_COMPUTER_USE_IMAGE_MAX_DIMENSION"
         let host = ProcessInfo.processInfo.environment[key]
