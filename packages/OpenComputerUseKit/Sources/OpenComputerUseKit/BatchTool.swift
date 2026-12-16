@@ -1041,9 +1041,9 @@ extension ComputerUseToolDispatcher {
         var recipeReadRefusal: ToolCallResult?
         let recipeRun = BatchRecipes.Run(goal: goal, values: arguments["values"], app: defaultApp) { [self] app in
             guard clock.systemUptime < actionDeadline else { return nil }
-            let result = callToolAsResult(name: "get_app_state", arguments: [
-                "app": app, "include_screenshot": NSNumber(value: false),
-            ])
+            var readArgs: [String: Any] = ["app": app, "include_screenshot": false]
+            if automaticPin { readArgs["window_id"] = pinnedWindow }
+            let result = callToolAsResult(name: "get_app_state", arguments: readArgs)
             if result.failureCode?.isActionRefusal == true { recipeReadRefusal = result }
             return result.isError ? nil : LeanOutput.stateText(of: result)
         }
@@ -1157,7 +1157,12 @@ extension ComputerUseToolDispatcher {
             && steps.contains { !$0.isReadOnly }
         if mayUseReferee { Referee.warmInBackground() }
         let remember = arguments["remember"] as? Bool
-        recipeRun.canSave = !hasPinnedSteps && !BatchTool.usesPositionalTargets(steps)
+        let savePinned = automaticPin && recipeRun.active && remember == true && resumed == nil
+            && arguments["values"] == nil && arguments["templates"] == nil
+            && BatchRecipes.canRememberPinned(app: defaultApp ?? "", goal: goal, steps: parsedSteps,
+                                              checks: doneConditions)
+        recipeRun.recordedPin = savePinned ? pinnedWindow : nil
+        recipeRun.canSave = (!hasPinnedSteps || savePinned) && !BatchTool.usesPositionalTargets(steps)
             && (remember == true || (remember != false && !doneConditions.isEmpty))
             && steps.contains { !BatchTool.readOnlyTools.contains($0.tool) && $0.tool != BatchTool.waitName }
         let resumeApps = steps.compactMap { step in
@@ -2277,7 +2282,11 @@ extension ComputerUseToolDispatcher {
 
         // Record the replay or save a completed explicit run.
         let replayWindowChanged = replayed != nil && receipt.stop == .windowChanged
-        lines += recipeRun.finish(app: defaultApp ?? lastApp ?? "browser", steps: steps, lines: lines,
+        let unsafePin = savePinned && (receipt.steps.count != steps.count || receipt.stop != nil ||
+            receipt.steps.contains { $0.failureCode != nil || $0.deliveryState == .outcomeUnknown ||
+                $0.observation == .outcomeUnknown || $0.observation == .noEffectSeen || $0.verification == .noEffectSeen })
+        lines += recipeRun.finish(app: defaultApp ?? lastApp ?? "browser",
+                                  steps: savePinned && !unsafePin ? parsedSteps : steps, lines: lines,
                                   failed: failed || replayWindowChanged, stopped: (stoppedForTime && !replayWindowChanged) || receipt.failureCode?.isActionRefusal == true,
                                   remember: remember, verifiedDone: verifiedDone,
                                   finalState: observation.flatMap { $0.isError ? nil : LeanOutput.stateText(of: $0) })

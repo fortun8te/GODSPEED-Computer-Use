@@ -236,10 +236,22 @@ def _rpc_delivery(error):
 
 
 def _handoff_verified(metadata):
-    """HandoffTool emits an integer 1 only for a done, independently verified outcome."""
+    """Accept verified actions or a separately attested, already-satisfied switch."""
     if not isinstance(metadata, dict):
         return False
     metrics = metadata.get("godspeed/handoff")
+    # A direct AX read can prove a requested switch state without dispatch.
+    # Preserve not_sent for retry/receipt consumers. No other abstention qualifies.
+    if isinstance(metrics, dict) and "already_satisfied" in metrics:
+        satisfied = metrics["already_satisfied"]
+        if type(satisfied) is not int or satisfied not in (0, 1):
+            return False
+        if satisfied == 1:
+            return (metadata.get("godspeed/delivery_state") == "not_sent"
+                    and _consistent_delivery(metadata, "godspeed/")
+                    and not metadata.get("godspeed/error_code")
+                    and all(type(metrics.get(k)) is int and metrics[k] == 0
+                            for k in ("verified", "rules", "model", "recipe", "chooser")))
     value = metrics.get("verified") if isinstance(metrics, dict) else None
     return (type(value) is int and value == 1
             and metadata.get("godspeed/delivery_state") == "verified"

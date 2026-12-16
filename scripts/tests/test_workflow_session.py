@@ -2306,6 +2306,18 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(runtime.describe_failure("batch",reply),
                                  {"reason":"invalid_receipt","delivery_state":"outcome_unknown"})
 
+    def test_switch_already_satisfied_is_not_a_failed_or_delivered_action(self):
+        metrics = dict(verified=0, rules=0, model=0, recipe=0, chooser=0, already_satisfied=1)
+        def result(fields, delivery="not_sent"):
+            return {"isError":False,"_meta":{"godspeed/handoff":fields,"godspeed/delivery_state":delivery,
+                    "godspeed/safe_retry":"after_correction"}}
+        self.assertTrue(runtime.succeeded("handoff",result(metrics)))
+        self.assertIsNone(runtime.describe_failure("handoff",{"result":result(metrics)}))
+        for bad in [dict(metrics,rules=1),dict(metrics,verified=1),dict(metrics,already_satisfied=True),
+                    dict(metrics,already_satisfied=0),{"already_satisfied":1}]:
+            self.assertFalse(runtime.succeeded("handoff",result(bad)))
+        self.assertFalse(runtime.succeeded("handoff",result(metrics,"acknowledged")))
+
     def test_handoff_success_requires_exact_native_verification_and_delivery(self):
         for verified, state in [(True,"verified"),(2,"verified"),(1.0,"verified"),("1","verified"),
                                 (None,"verified"),(1,"acknowledged"),(1,"outcome_unknown"),(1,"not_sent")]:

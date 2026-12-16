@@ -91,6 +91,24 @@ final class BatchRecipes: @unchecked Sendable {
         first.caseInsensitiveCompare(second) == .orderedSame
     }
 
+    /// Store the caller's labels, never a transient binding added by pin_window.
+    /// The original window still has to match on every replay.
+    static func canRememberPinned(app: String, goal: String, steps: [BatchTool.Step],
+                                  checks: [DoneCheck.Condition]) -> Bool {
+        guard !goal.isEmpty, !RecipeLocator.looksSecret(goal), !steps.isEmpty,
+              !checks.isEmpty, checks.allSatisfy({ check in
+                  guard case .text(let name) = check else { return false }
+                  return !name.isEmpty && !RecipeLocator.looksSecret(name)
+              }) else { return false }
+        return steps.allSatisfy { step in
+            guard step.tool == "click", Set(step.arguments.keys).isSubset(of: ["app", "label", "click_method"]),
+                  let label = step.arguments["label"] as? String, !label.isEmpty,
+                  !label.contains(where: { $0.isNewline }),
+                  !MenuItemLookup.isDestructive(label) else { return false }
+            return HandoffTool.isSafeRecipeStep(step, app: app)
+        }
+    }
+
     /// A new version only becomes champion if there is no verified champion. Keep one challenger.
     @discardableResult
     func save(app: String, goal: String, steps: [Any], params: [String: String] = [:],
@@ -431,6 +449,7 @@ extension BatchRecipes {
         /// The batch's `done_when`, set by the caller. Used to tell whether it was already true before the steps ran.
         var doneWhen: [DoneCheck.Condition] = []
         var canSave = true
+        var recordedPin: UInt32?
         /// Step numbers that type into a secret field (password, code ...): such a batch is never saved.
         private var secretSteps: Set<Int> = []
         private var initialDone: Bool?
@@ -487,6 +506,10 @@ extension BatchRecipes {
             let screenBeforeFirstStep = state(of: stepApp, observed: before)
             if initialDone == nil { initialDone = wasAlreadyDone() }
             let screen = before ?? (number == 1 ? screenBeforeFirstStep : nil) ?? (stepApp ?? app).flatMap(read)
+            if let pin = recordedPin {
+                guard let screen, Window(state: screen)?.id == pin,
+                      DoneCheck.supportsAbsenceCheck(screen), !RecipeLocator.hasSecureField(screen) else { return step }
+            }
             noteSecret(step, number: number, screen: screen)
             if let label = step.arguments["label"] as? String, !label.isEmpty, let screen,
                Window(state: screen) == Window(state: startingState),
@@ -575,6 +598,15 @@ extension BatchRecipes {
                 return ["Recipe was not saved. Mutating steps need a deterministic done_when."]
             }
             let window = Window(state: startingState)
+            if let pin = recordedPin {
+                guard window?.id == pin, Window(state: finalState) == window, verifiedDone,
+                      initialDone == false, recorded.count == steps.count, remember == true,
+                      let startingState, let finalState,
+                      DoneCheck.supportsAbsenceCheck(startingState), DoneCheck.supportsAbsenceCheck(finalState),
+                      !RecipeLocator.hasSecureField(startingState), !RecipeLocator.hasSecureField(finalState) else {
+                    return ["Not saved. The pinned workflow needs a fresh result and an exact target for every step."]
+                }
+            }
             let verified: Bool
             if canSave, verifiedDone, initialDone == false, let window, Window(state: finalState) == window {
                 verified = true

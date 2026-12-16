@@ -2922,12 +2922,31 @@ public final class ComputerUseService {
         }
     }
 
+    func handoffToggle(app: String, windowID: UInt32, intent: HandoffTool.ToggleIntent) throws
+        -> (index: Int, control: NativeControlState) {
+        guard let snapshot = snapshotsByApp[app.lowercased()], snapshot.observedWindowID == windowID,
+              snapshot.windowElement != nil, DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n")) else {
+            throw ComputerUseError.notSent("A complete switch observation is required.")
+        }
+        return try intent.resolve(snapshot.elements.values.compactMap { record in
+            record.completionControl.map { (record.index, $0) }
+        })
+    }
+
+    @TaskLocal static var expectedToggle: NativeControlState?
     @TaskLocal static var expectedSetValue: String?
 
     public func setValue(app query: String, elementIndex: String, value: String) throws -> ToolCallResult {
         let snapshot = try snapshotForAction(app: query, elementIndex: elementIndex, requireStableBounds: false)
         let record = try lookupElement(snapshot: snapshot, index: elementIndex)
 
+        if let expected = Self.expectedToggle {
+            guard let actual = record.completionControl, actual.identity != nil, expected.identity != nil,
+                  actual.representsSameControl(as: expected), actual.label == expected.label,
+                  record.role == expected.role, snapshot.mode != .fixture else {
+                throw ComputerUseError.notSent("The switch changed before delivery.")
+            }
+        }
         if snapshot.mode == .fixture {
             guard let identifier = record.identifier else {
                 throw ComputerUseError.invalidArguments("fixture set_value requires a known element identifier")
@@ -2961,6 +2980,11 @@ public final class ComputerUseService {
                 guard let live = try? SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: id, matchingRoot: window),
                       CFEqual(live.windowElement, window), SnapshotBuilder.belongsToWindow(element, window: window),
                       stringValue(of: element, attribute: kAXRoleAttribute) == record.role else { return nil }
+                if let expected = Self.expectedToggle {
+                    guard [stringValue(of: element, attribute: kAXTitleAttribute),
+                           stringValue(of: element, attribute: kAXDescriptionAttribute)]
+                        .compactMap({ $0 }).contains(expected.label) else { return nil }
+                }
                 let state = NativeControlState.read(label: "", role: record.role ?? "", identifier: record.identifier) { attribute in
                     var raw: CFTypeRef?
                     return AXUIElementCopyAttributeValue(element, attribute as CFString, &raw) == .success ? raw : nil

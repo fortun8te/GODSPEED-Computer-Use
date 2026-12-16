@@ -18,6 +18,14 @@ The same request can say `Ga naar tabblad Display`. The built-in parser recogniz
 
 When a control is already visible, use its exact label. For example, `Click Advanced` can press a uniquely named disclosure triangle. `Expand Advanced` additionally requires knowing whether the section is already expanded. With no recipe or model, the local route declines that request. For a known toggle, use an explicit state assignment and a control check instead of a blind click.
 
+When the intent is a specific setting, use a matching typed check. For example, send this to `handoff`.
+
+```json
+{"app":"Example","goal":"Turn on Show grid","done_when":{"control":"Show grid","state":"checked"}}
+```
+
+`Turn off Show grid` and `Zet Show grid uit` require `unchecked`. The English and Dutch switch routes only work with a unique, enabled native checkbox or switch and a readable current state. The original element and label are checked before input. A repeated request that already matches sends no input. Ambiguous or sensitive requests stop without a model guess. A failed readback is not a reason to press again.
+
 For an Ardia form ending in a wait, the local proxy defaults to compact output. Use `compact: false` for the detailed receipt. It keeps the original steps, checks and cleanup metadata. Partial, failed and ambiguous attempts still require inspection.
 
 ## Background tabs and visual feedback
@@ -403,6 +411,15 @@ A check that was already true in the baseline reports `weak_evidence`. A text, f
 Action readback looks for 120 ms of stable frames and checks for a busy Accessibility root. An explicit `settle_ms` read looks for 120 ms without an AX busy sign. It returns the current state with a status note if the budget runs out. A batch settle step requires repeated complete reads of the same state and stops on timeout.
 
 ### Saved recipes
+
+For repeated same-window navigation, set `remember: true` explicitly on a named, pinned click sequence. Use a short non-sensitive goal and a text check that becomes true only at the destination.
+
+```json
+{"app":"Example","goal":"View export options","pin_window":true,"remember":true,"steps":[{"tool":"click","label":"Details"},{"tool":"click","label":"Export options"}],"done_when":{"text":"Choose output resolution"}}
+```
+
+After verified completion, the same app and goal are enough to request the saved sequence. Godspeed keeps the original window identity, labels and nearby control context locally. It discards the temporary step IDs. The pinned path excludes typed values, coordinates, refs, templates, secure fields, risky controls and ambiguous results. After a relaunch, provide fresh steps. Never treat a previous successful run as permission to act.
+
 
 Mutating recipes require verified `done_when` evidence. To replay, send the original `app` and exact `goal` without steps. Supply every recorded slot in `values`. Changed inputs, checks, or windows require fresh steps. Each write checks its label, role, and nearby controls again. Legacy recipes need a fresh verified run. Keep secrets out of completion conditions and use labels for steps you want to save.
 

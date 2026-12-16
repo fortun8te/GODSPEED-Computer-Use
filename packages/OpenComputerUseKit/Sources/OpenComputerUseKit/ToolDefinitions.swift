@@ -162,14 +162,14 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: HandoffTool.name,
-            description: "Use for a bounded Mac subtask. Exact fields and “Switch to the NAME tab” run locally. For ambiguous actions, handoff uses the local checker and stops on risk or uncertainty.",
+            description: "Use for a bounded Mac subtask. Exact fields, “Switch to the NAME tab” and “Turn on NAME” with a matching checked control run locally. For ambiguous actions, handoff uses the local checker and stops on risk or uncertainty.",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [
                     "app": stringProperty(description: "App name"),
                     "window_id": observedWindowIDProperty(),
                     "goal": stringProperty(description: "One bounded subtask, one sentence"),
-                    "done_when": ["type": ["object", "array"], "items": ["type": "object"], "description": "Required. Check text, exact field and value, a missing label, or a file. Supply one check or a list."],
+                    "done_when": ["type": ["object", "array"], "items": ["type": "object"], "description": "Check text, field, absence or file. Turn on/off needs one matching control and state checked/unchecked."],
                     "values": ["type": "object", "description": "Text to type, field name to text: {\"Name\": \"Ann\"}", "additionalProperties": ["type": "string"]],
                     "line_ending": stringProperty(description: "Optional lf or crlf. Include this ending in guarded values and exact checks when omitted."),
                     "document_path": stringProperty(description: "Optional absolute document path that the guarded window must show."),

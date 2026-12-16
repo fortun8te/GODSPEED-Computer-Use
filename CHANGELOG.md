@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Handle English and Dutch on/off requests for named native switches with a matching checked or unchecked condition. Read back the live control and skip input when it is already correct.
+- Allow explicitly remembered, verified pinned navigation sequences to replay using fresh control lookups in their original window.
+
 - Resolve explicit English and Dutch tab switches locally, recheck native accessibility targets before acting, and return smaller repeat observations for pinned compact reads.
 - Keep new Ardia tabs offscreen during navigation and shorten checked form receipts while retaining observations and incomplete work.
 - Add cursor motion anchored at the tip, soften the active window edge, and distinguish delivery, verification and uncertainty.

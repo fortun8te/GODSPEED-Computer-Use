@@ -38,6 +38,42 @@ enum HandoffTool {
         var documentPath: String? = nil
     }
 
+    struct ToggleIntent: Equatable {
+        let label: String
+        let enabled: Bool
+
+        static func parse(goal: String, checks: [DoneCheck.Condition]) throws -> Self? {
+            let lower = goal.lowercased()
+            let english = lower.hasPrefix("turn on ") || lower.hasPrefix("turn off ")
+            let dutch = lower.hasPrefix("zet ") && (lower.hasSuffix(" aan") || lower.hasSuffix(" uit"))
+            guard english || dutch else { return nil }
+            let on = english ? lower.hasPrefix("turn on ") : lower.hasSuffix(" aan")
+            let label = String(english ? goal.dropFirst(on ? 8 : 9) : goal.dropFirst(4).dropLast(4))
+                .trimmingCharacters(in: .whitespaces)
+            let excluded = Set(["and", "then", "except", "unless", "not", "en", "dan", "niet", "behalve",
+                                "vpn", "firewall", "security", "privacy", "password", "permissions", "sharing",
+                                "microphone", "camera", "recording", "betaling", "delen", "beveiliging", "wachtwoord"])
+            guard !label.isEmpty, label.count <= 100, !label.contains(where: { $0.isNewline }),
+                  !HandoffTool.isRisky(label: label), !RecipeLocator.looksSecret(label),
+                  excluded.isDisjoint(with: HandoffTool.words(label)),
+                  checks.count == 1, case .control(let target, let state) = checks[0],
+                  HandoffTool.sameLabel(target, label), state == (on ? .checked : .unchecked) else {
+                throw ComputerUseError.notSent("Use one unambiguous checkbox or switch and a matching checked or unchecked control check.")
+            }
+            return Self(label: label, enabled: on)
+        }
+
+        func resolve(_ controls: [(Int, NativeControlState)]) throws -> (index: Int, control: NativeControlState) {
+            let matches = controls.filter { HandoffTool.sameLabel($0.1.label, label) }
+            guard matches.count == 1, let match = matches.first,
+                  ["AXCheckBox", "AXSwitch", "AXToggle"].contains(match.1.role),
+                  match.1.enabled == true, match.1.checked != nil else {
+                throw ComputerUseError.notSent("No unique enabled switch with a readable state. Inspect the control.")
+            }
+            return match
+        }
+    }
+
     static func parse(_ arguments: [String: Any]) throws -> Request {
         guard let app = (arguments["app"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty else {
             throw ComputerUseError.invalidArguments("handoff needs \"app\"")
@@ -46,8 +82,12 @@ enum HandoffTool {
             throw ComputerUseError.invalidArguments("handoff needs \"goal\" (one bounded subtask)")
         }
         var doneWhen = try DoneCheck.parse(arguments["done_when"])
+        let toggle = try ToggleIntent.parse(goal: goal, checks: doneWhen)
+        if toggle != nil && ["values", "expected_values", "document_path", "line_ending"].contains(where: { arguments[$0] != nil }) {
+            throw ComputerUseError.notSent("A switch request cannot include text edits.")
+        }
         guard !doneWhen.contains(where: { condition in
-            if case .control = condition { return true }
+            if case .control = condition { return toggle == nil }
             return condition.requiresBaseline
         }) else {
             throw ComputerUseError.invalidArguments("Use batch for a change-aware done_when check.")
@@ -1208,6 +1248,32 @@ extension ComputerUseToolDispatcher {
             let text = BatchTool.stateText(ofText: state)
             fieldObservation = (text, read.observedFields ?? [])
             return text
+        }
+        if let toggle = try HandoffTool.ToggleIntent.parse(goal: request.goal, checks: request.doneWhen) {
+            guard readFixtureState == nil, captureState(settleMs: LeanDefaults.batchSettleMs) != nil,
+                  let id = targetWindow else {
+                if let refusal { return refusal }
+                throw ComputerUseError.notSent("Cannot bind this switch to a live window.")
+            }
+            let binding = try service.handoffToggle(app: app, windowID: id, intent: toggle)
+            guard clock.systemUptime < deadline else { throw ComputerUseError.notSent("Switch request timed out.") }
+            try RequestCancellation.check(delivery: .notSent)
+            let result = StrictBackground.$requested.withValue(true) {
+                ComputerUseService.$expectedToggle.withValue(binding.control) {
+                    BrowserCallBudget.withDeadline(deadline) {
+                        callStepAsResult(name: "set_value", arguments: [
+                            "app": app, "window_id": id, "element_index": String(binding.index),
+                            "value": toggle.enabled ? "on" : "off"
+                        ], log: SmartLog(), notesInResult: false)
+                    }
+                }
+            }
+            guard !result.isError, result.deliveryState == .verified || result.deliveryState == .notSent else { return result }
+            let changed = result.deliveryState == .verified
+            return ToolCallResult(content: [.text(changed ? "Verified switch state after one local action." :
+                "Already in the requested state. No input sent.")], isError: false, deliveryState: result.deliveryState,
+                handoffMetrics: ["rules": changed ? 1 : 0, "model": 0, "chooser": 0, "recipe": 0,
+                                 "verified": changed ? 1 : 0, "already_satisfied": changed ? 0 : 1])
         }
         let deps = HandoffTool.Dependencies(
             readState: { captureState(settleMs: LeanDefaults.batchSettleMs) },
