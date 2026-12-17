@@ -27,6 +27,14 @@ final class DocsDriftTests: XCTestCase {
         try XCTSkipIf(ProcessInfo.processInfo.environment[variable] != nil, "\(variable) is set in the test environment")
     }
 
+    func testUnbundledVersionMatchesRelease() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let release = try String(contentsOf: root.appendingPathComponent("VERSION"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(openComputerUseVersion, release)
+    }
+
     func testBatchStepLimitMatchesDocs() throws {
         let text = try guideText()
         XCTAssertTrue(text.contains("Up to \(BatchTool.maxSteps) steps in one call"),

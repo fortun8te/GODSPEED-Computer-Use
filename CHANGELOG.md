@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 2.2.2
+
+- Profile cold, warm and repeated local decisions separately. Add a read-only latency report and an offline Dexter drag and scroll experiment.
+- Match the unbundled MCP version to the app release and enforce that agreement in tests.
 - Recheck ranked observations before input, reject expired predictions, and support per-session cancellation of superseded turns.
 - Select local action models from replay results, serve a standalone scorer on loopback and release unused model weights.
 - Default observation capture to metadata, count model and rule actions separately, and surface repeated verified workflows for local review.
