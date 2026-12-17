@@ -3,9 +3,33 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-struct SkyKeyboardTarget {
+struct SkyKeyboardTarget: Equatable {
     let windowID: CGWindowID
     let pid: pid_t
+}
+
+/// Whether a synthetic key-focus session may be reused for the next key call.
+/// Rapid sequences (batch press_key steps, keypad groups) otherwise redo the
+/// whole capture/begin/key/settle/release/give-back cycle per key. Reuse is
+/// only for the same window inside the idle window; anything else tears the
+/// old session down and starts fresh, so a stale or retargeted focus can
+/// never receive keys meant for another window.
+enum SkyKeyFocusReuse {
+    enum Decision: Equatable {
+        case reuse
+        case replace(cached: SkyKeyboardTarget?)
+        case fresh
+    }
+
+    static func decision(cached: SkyKeyboardTarget?, lastUsed: TimeInterval?,
+                         now: TimeInterval, target: SkyKeyboardTarget,
+                         idleWindow: TimeInterval) -> Decision {
+        guard let cached, let lastUsed else { return .fresh }
+        guard cached == target, now - lastUsed <= idleWindow else {
+            return .replace(cached: cached)
+        }
+        return .reuse
+    }
 }
 
 /// A `cmd`-chord expressed the way AppKit menus advertise their key
@@ -244,6 +268,25 @@ func shouldRouteKeysThroughSkyLight(_ context: KeyRouteContext) -> Bool {
 
 enum SkyKeyboardDispatcher {
     private static let dispatchLock = NSLock()
+
+    /// How long a synthetic key-focus session stays alive between calls to
+    /// the same window. Long enough to span inter-step batch processing,
+    /// short enough that the user's key window is handed back promptly.
+    static let focusSessionIdleWindow: TimeInterval = 0.75
+
+    private struct FocusSession {
+        let target: SkyKeyboardTarget
+        let context: SkyLightSyntheticFocusContext
+        let userKeyWindow: UserKeyWindow?
+        let spi: SkyLightSPI
+        var lastUsed: TimeInterval
+        var generation: UInt64
+    }
+
+    // Guarded by dispatchLock, which every deliver/teardown path holds.
+    private nonisolated(unsafe) static var focusSession: FocusSession?
+    private nonisolated(unsafe) static var focusSessionGeneration: UInt64 = 0
+    private nonisolated(unsafe) static var idleTeardownWork: DispatchWorkItem?
     static let keyWindowFallbackSettleDefaultMilliseconds = 10.0
     static let releaseSettleDefaultMilliseconds = 10.0
     /// The records and key events are ordered, but target applications can
@@ -407,13 +450,44 @@ enum SkyKeyboardDispatcher {
             throw ComputerUseError.notSent("Cannot determine the current foreground application.")
         }
         if foreground == target.pid {
+            teardownFocusSessionLocked()
             try body()
             return
         }
 
+        let start = TimingLog.now()
+        let now = TimingLog.now()
+        switch SkyKeyFocusReuse.decision(
+            cached: focusSession?.target, lastUsed: focusSession?.lastUsed,
+            now: now, target: target, idleWindow: focusSessionIdleWindow
+        ) {
+        case .reuse:
+            // Same window, still inside the idle window: the synthetic key
+            // focus from the previous call is still in effect, so delivery
+            // needs no capture/activate/settle/release cycle.
+            idleTeardownWork?.cancel()
+            idleTeardownWork = nil
+            do {
+                try delivery.check()
+                let deliverStart = TimingLog.now()
+                try body()
+                TimingLog.log("sky_key.deliver_reused", since: deliverStart)
+            } catch {
+                teardownFocusSessionLocked()
+                throw error
+            }
+            focusSession?.lastUsed = TimingLog.now()
+            scheduleIdleTeardownLocked()
+            TimingLog.log("sky_key.total_reused", since: start)
+            return
+        case .replace:
+            teardownFocusSessionLocked()
+        case .fresh:
+            break
+        }
+
         // The user's own key window, read before any synthetic focus so it can be handed back.
         let userKeyWindow = UserKeyWindow.capture(excludingPID: target.pid, spi: spi)
-        let start = TimingLog.now()
         try delivery.check()
         let focusContext = try spi.beginSyntheticTargetFocus(
             targetPID: target.pid,
@@ -430,17 +504,55 @@ enum SkyKeyboardDispatcher {
             try delivery.check()
             try body()
             TimingLog.log("sky_key.deliver", since: deliverStart)
-            if releaseSettle > 0 {
-                Thread.sleep(forTimeInterval: releaseSettle)
-            }
         } catch {
             try? spi.endSyntheticTargetFocus(focusContext)
             userKeyWindow?.giveBack(spi: spi)
             throw error
         }
-        try SyntheticFocusTeardown.endAfterDelivery { try spi.endSyntheticTargetFocus(focusContext) }
-        userKeyWindow?.giveBack(spi: spi)
+        focusSessionGeneration &+= 1
+        focusSession = FocusSession(
+            target: target, context: focusContext, userKeyWindow: userKeyWindow,
+            spi: spi, lastUsed: TimingLog.now(), generation: focusSessionGeneration
+        )
+        scheduleIdleTeardownLocked()
         TimingLog.log("sky_key.total", since: start)
+    }
+
+    /// Schedules the session teardown for the idle window after the last
+    /// key. A newer key call cancels and reschedules it; the generation
+    /// check stops a stale firing from ending a newer session.
+    private static func scheduleIdleTeardownLocked() {
+        idleTeardownWork?.cancel()
+        guard let generation = focusSession?.generation else { return }
+        let work = DispatchWorkItem {
+            dispatchLock.lock()
+            defer { dispatchLock.unlock() }
+            guard focusSession?.generation == generation else { return }
+            teardownFocusSessionLocked()
+        }
+        idleTeardownWork = work
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + focusSessionIdleWindow, execute: work
+        )
+    }
+
+    /// Ends the cached session (if any) and hands the user's key window
+    /// back. Caller must hold dispatchLock. Best-effort: a failed end is
+    /// retried once inside `endAfterDelivery`; a still-failing end is
+    /// swallowed here only on the idle/replace paths, where the input it
+    /// guarded was already delivered and reported by its own call.
+    private static func teardownFocusSessionLocked() {
+        idleTeardownWork?.cancel()
+        idleTeardownWork = nil
+        guard let session = focusSession else { return }
+        focusSession = nil
+        if releaseSettle > 0 {
+            Thread.sleep(forTimeInterval: releaseSettle)
+        }
+        try? SyntheticFocusTeardown.endAfterDelivery {
+            try session.spi.endSyntheticTargetFocus(session.context)
+        }
+        session.userKeyWindow?.giveBack(spi: session.spi)
     }
 
     private static func waitForKeyWindow(_ target: SkyKeyboardTarget, spi: SkyLightSPI) {

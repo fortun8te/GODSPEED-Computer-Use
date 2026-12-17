@@ -20,6 +20,20 @@ final class LabelSpellingsTests: XCTestCase {
         XCTAssertEqual(sent, ["37*2", "4="])
     }
 
+    func testKeyFocusSessionReusedOnlyForSameWindowInsideIdleWindow() {
+        let calc = SkyKeyboardTarget(windowID: 42, pid: 7)
+        let otherWindow = SkyKeyboardTarget(windowID: 43, pid: 7)
+        let otherApp = SkyKeyboardTarget(windowID: 42, pid: 8)
+        typealias R = SkyKeyFocusReuse
+        XCTAssertEqual(R.decision(cached: nil, lastUsed: nil, now: 10, target: calc, idleWindow: 0.75), .fresh)
+        XCTAssertEqual(R.decision(cached: calc, lastUsed: nil, now: 10, target: calc, idleWindow: 0.75), .fresh)
+        XCTAssertEqual(R.decision(cached: calc, lastUsed: 10, now: 10.5, target: calc, idleWindow: 0.75), .reuse)
+        XCTAssertEqual(R.decision(cached: calc, lastUsed: 10, now: 10.75, target: calc, idleWindow: 0.75), .reuse)
+        XCTAssertEqual(R.decision(cached: calc, lastUsed: 10, now: 11, target: calc, idleWindow: 0.75), .replace(cached: calc))
+        XCTAssertEqual(R.decision(cached: calc, lastUsed: 10, now: 10.1, target: otherWindow, idleWindow: 0.75), .replace(cached: calc))
+        XCTAssertEqual(R.decision(cached: calc, lastUsed: 10, now: 10.1, target: otherApp, idleWindow: 0.75), .replace(cached: calc))
+    }
+
     func testWordFindsDigitAndDigitFindsWord() {
         XCTAssertTrue(LabelSpellings.alternatives("seven").contains("7"))
         XCTAssertTrue(LabelSpellings.alternatives("7").contains("seven"))
