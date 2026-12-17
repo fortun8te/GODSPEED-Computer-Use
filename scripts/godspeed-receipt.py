@@ -34,8 +34,19 @@ def parse(result):
     summary=r["summary"]
     if not isinstance(summary,str) or not 0<len(summary)<=200 or not summary.isprintable():return None
     if r["terminal"] and (r["status"] not in DELIVERY or r["next"]!="none"
-        or result.get("isError",False) is not False
+        or r["check"] != "verified" or steps["completed"] != steps["total"]
+        or r["delivered"] != (r["status"] == "verified")
+        or (r["tool"] != "handoff" and steps["total"] == 0)
+        or (r["status"] == "already_satisfied" and (r["tool"] != "handoff" or steps["total"] != 0))
+        or result.get("isError") is not False or "error" in result or "godspeed/error_code" in meta
         or meta.get("godspeed/delivery_state")!=DELIVERY[r["status"]]):return None
+    if r["terminal"] and "godspeed/batch" in meta:
+        batch=meta["godspeed/batch"]
+        if (r["tool"]!="batch" or not isinstance(batch,dict) or batch.get("completion")!="verified"
+            or batch.get("stop") is not None or batch.get("recovery") is not None
+            or type(batch.get("not_run")) is not int or batch["not_run"]!=0
+            or type(batch.get("total_steps")) is not int or batch["total_steps"]!=steps["total"]):
+            return None
     return r
 
 
@@ -67,10 +78,12 @@ def decide(raw):
         if os.environ.get("GODSPEED_END_TURN_ON_VERIFIED")!="1" or len(raw)>LIMIT:return {}
         event=json.loads(raw)
         name=event.get("tool_name")
-        if not isinstance(name,str) or not name.endswith(TOOLS):return {}
+        if not isinstance(name,str):return {}
+        tool=name.removeprefix("mcp__godspeed__")
+        if tool not in TOOLS:return {}
         key="tool_response" if "tool_response" in event else "tool_result"
         r=parse(unwrap(event.get(key)))
-        if r is None or not r["terminal"]:return {}
+        if r is None or r["tool"] != tool or not r["terminal"]:return {}
         return {"continue":False,"stopReason":r["summary"]}
     except Exception:
         return {}

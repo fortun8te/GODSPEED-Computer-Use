@@ -34,14 +34,14 @@ STOP={"continue":False,"stopReason":"Batch verified."}
 class Receipts(unittest.TestCase):
     def test_valid(self):
         self.assertTrue(receipts.terminal(result()))
-        self.assertTrue(receipts.terminal(result(status="already_satisfied",delivery="not_sent",delivered=False)))
+        self.assertTrue(receipts.terminal(result(tool="handoff",status="already_satisfied",delivery="not_sent",delivered=False,steps=dict(total=0,completed=0,verified=0))))
         for tool in ("handoff","browser_batch"):
             self.assertTrue(receipts.terminal(result(tool=tool)))
         stopped=result(status="stopped",terminal=False,next="resume",check="unmet",error=True,delivery="outcome_unknown")
         self.assertIsNotNone(receipts.parse(stopped))
         self.assertFalse(receipts.terminal(stopped))
         self.assertIsNotNone(receipts.parse(result(terminal=False,next="inspect")))
-        self.assertIsNotNone(receipts.parse(result(steps=dict(total=120,completed=0,verified=0))))
+        self.assertIsNone(receipts.parse(result(steps=dict(total=120,completed=0,verified=0))))
         self.assertIsNotNone(receipts.parse(result(summary="x"*200)))
 
     def test_invalid(self):
@@ -64,6 +64,28 @@ class Receipts(unittest.TestCase):
         for value in [missing,None,[],"text",{},{"_meta":[]},{"_meta":{}},{"_meta":{"godspeed/receipt":[]}}]:
             self.assertIsNone(receipts.parse(value))
 
+    def test_contradictions_and_unrelated_hooks(self):
+        for changes in (dict(check="weak_evidence"),dict(check="unmet"),dict(check="not_requested"),
+                        dict(delivered=False),dict(steps=dict(total=2,completed=1,verified=1)),
+                        dict(status="already_satisfied",delivery="not_sent",delivered=False)):
+            self.assertFalse(receipts.terminal(result(**changes)))
+        with mock.patch.dict(os.environ,{OPT:"1"}):
+            for name in ("other_batch","mcp__other__batch","mcp__godspeed__handoff","browser_batch"):
+                self.assertEqual(receipts.decide(event(result(),name)),{})
+        value=result()
+        del value["isError"]
+        self.assertFalse(receipts.terminal(value))
+
+    def test_full_metadata_must_agree_with_summary(self):
+        value=result()
+        batch=dict(total_steps=2,not_run=0,completion="verified")
+        value["_meta"]["godspeed/batch"]=batch
+        self.assertTrue(receipts.terminal(value))
+        for change in (dict(stop="cancelled"),dict(not_run=1),dict(total_steps=3),
+                       dict(completion="weak_evidence"),dict(recovery={"action":"inspect_result"})):
+            value["_meta"]["godspeed/batch"]=dict(batch,**change)
+            self.assertFalse(receipts.terminal(value))
+
     def test_hook_opt_in(self):
         for value in (None,"","0","true"):
             env={} if value is None else {OPT:value}
@@ -77,7 +99,7 @@ class Receipts(unittest.TestCase):
         block=[{"type":"text","text":text}]
         with mock.patch.dict(os.environ,{OPT:"1"}):
             for name in ("batch","handoff","mcp__godspeed__browser_batch"):
-                self.assertEqual(receipts.decide(event(result(),name)),STOP)
+                self.assertEqual(receipts.decide(event(result(tool=name.removeprefix("mcp__godspeed__")),name)),STOP)
             for name in ("mcp__godspeed__click","mcp__godspeed__parallel_batches","",None,3):
                 self.assertEqual(receipts.decide(event(result(),name)),{})
             for response in (text,block,json.dumps(block),[{"type":"text","text":json.dumps(block)}]):

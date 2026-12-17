@@ -148,9 +148,26 @@ struct BatchCompletion {
             }
         }
         guard let before, let after, before.target == after.target else { return false }
+        // A missing display is unknown in either direction. Never use a keypad label
+        // or expression history as evidence that the result appeared or disappeared.
+        func calculatorTransition(_ previous: String, _ current: String, _ text: String)
+            -> (appeared: Bool, disappeared: Bool)? {
+            guard case .native = before.target, DoneCheck.isPlainNumber(text),
+                  previous.hasPrefix("App=com.apple.calculator (") || current.hasPrefix("App=com.apple.calculator (")
+            else { return nil }
+            guard BatchTool.calculatorDisplay(previous) != nil, BatchTool.calculatorDisplay(current) != nil else {
+                return (false, false)
+            }
+            let old = DoneCheck.textMatches(previous, text)
+            let new = DoneCheck.textMatches(current, text)
+            return (!old && new, old && !new)
+        }
         switch condition {
         case .appeared(let text):
             guard let previous = before.screen, let current = after.screen else { return false }
+            if let transition = calculatorTransition(previous, current, text) {
+                return transition.appeared
+            }
             let displayPrefix = "Edit field "
             if case .native = before.target, text.hasPrefix(displayPrefix),
                DoneCheck.isPlainNumber(String(text.dropFirst(displayPrefix.count))),
@@ -180,6 +197,9 @@ struct BatchCompletion {
             return previous != current && current == url
         case .disappeared(let text):
             guard after.canProveAbsence, let previous = before.screen, let current = after.screen else { return false }
+            if let transition = calculatorTransition(previous, current, text) {
+                return transition.disappeared
+            }
             return DoneCheck.textMatches(previous, text) && !DoneCheck.textMatches(current, text)
         default:
             return false

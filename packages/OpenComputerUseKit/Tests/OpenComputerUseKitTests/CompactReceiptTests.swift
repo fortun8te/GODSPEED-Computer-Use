@@ -13,6 +13,24 @@ final class CompactReceiptTests: XCTestCase {
         ToolCallResult(content: [.text("MARKER-9Q typed value")], isError: isError, deliveryState: delivery, handoffMetrics: metrics)
     }
 
+    func testIncompleteBatchAndContradictoryHandoffCannotEndATurn() throws {
+        var batch = TrajectoryLog.BatchReceipt(totalSteps: 2)
+        batch.doneCheck = .verified
+        batch.steps = [.init(failureCode: nil, observation: nil, deliveryState: .acknowledged)]
+        func terminal() throws -> Bool {
+            let result = ToolCallResult(content: [], isError: false, batchReceipt: batch, deliveryState: .verified)
+            return try XCTUnwrap(receipt(result)?["terminal"] as? Bool)
+        }
+        XCTAssertFalse(try terminal())
+        batch.steps.append(.init(failureCode: nil, observation: nil, deliveryState: .acknowledged))
+        XCTAssertTrue(try terminal())
+        let contradictory = ["already_satisfied": 1, "verified": 1, "rules": 1]
+        for delivery in [DeliveryState.notSent, .verified] {
+            let result = handoff(contradictory, delivery: delivery)
+            XCTAssertEqual(receipt(result)?["terminal"] as? Bool, false)
+        }
+    }
+
     func testVerifiedHandoffIsTerminal() throws {
         let value = try XCTUnwrap(receipt(handoff(["rules": 2, "model": 1, "chooser": 1, "recipe": 0, "verified": 1], delivery: .verified)))
         XCTAssertEqual(Set(value.keys), ["v", "tool", "status", "terminal", "delivered", "steps", "check", "next", "summary"])

@@ -112,7 +112,9 @@ def run(name,plan,values):
     except (subprocess.TimeoutExpired,ValueError,RecursionError):
         pass
     receipt=parser.parse(result)
-    return dict(name=name,executed=True,terminal=code==0 and parser.terminal(result),receipt=receipt,exit=code)
+    if receipt is not None and (receipt["tool"] != "batch" or receipt["steps"]["total"] != len(arguments["steps"])):
+        receipt = None
+    return dict(name=name,executed=True,terminal=code==0 and receipt is not None and receipt["terminal"],receipt=receipt,exit=code)
 
 
 def lookup(root,app,goal):

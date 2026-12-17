@@ -123,6 +123,22 @@ enum BatchTool {
         !finalStepReturnedImage || hasFinalCheck || explicitState || stopped
     }
 
+    /// Only a plain, checked arithmetic expression can skip optional per-key observations.
+    /// Keep explicit routes, shortcuts, recipes and continuations on their original path.
+    static func calculatorKeySequence(_ steps: [Step], app: String?, checks: [DoneCheck.Condition]) -> Bool {
+        guard let app, ["calculator", "com.apple.calculator"].contains(app.lowercased()),
+              checks.count == 1, case .text(let expected) = checks[0], DoneCheck.isPlainNumber(expected),
+              (4...maxSteps).contains(steps.count) else { return false }
+        var expression = ""
+        for step in steps {
+            guard step.tool == "press_key", step.arguments["app"] as? String == app,
+                  step.arguments.keys.allSatisfy({ $0 == "app" || $0 == "key" }),
+                  let key = step.arguments["key"] as? String, key.utf8.count == 1 else { return false }
+            expression += key
+        }
+        return expression.range(of: #"^[0-9]+(?:[+*/-][0-9]+)+=$"#, options: .regularExpression) != nil
+    }
+
     static func calculatorDisplay(_ state: String) -> (input: String, expression: String?)? {
         guard state.hasPrefix("App=com.apple.calculator (") else { return nil }
         let lines = state.split(separator: "\n")
@@ -1129,14 +1145,30 @@ extension ComputerUseToolDispatcher {
         }
         var pinObservation: BatchCompletion.Observation?
         var checkpointSnapshot: AppSnapshot?
-        if automaticPin, let app = defaultApp {
-            try BatchTool.validateAutomaticPin(parsedSteps, app: app, background: backgroundOnlyMode())
+        let pinArithmetic = backgroundOnlyMode() && !foreground && pinnedWindow == nil
+            && arguments["pin_window"] == nil && arguments["effects"] == nil
+            && (arguments["compact"] as? Bool) == true && goal.isEmpty
+            && resumed == nil && replayed == nil && arguments["remember"] == nil
+            && BatchTool.calculatorKeySequence(parsedSteps, app: defaultApp, checks: doneConditions)
+        if automaticPin || pinArithmetic, let app = defaultApp {
+            if automaticPin {
+                try BatchTool.validateAutomaticPin(parsedSteps, app: app, background: backgroundOnlyMode())
+            }
             try RequestCancellation.check()
             guard clock.systemUptime < actionDeadline else {
                 throw ComputerUseError.notSent("The batch budget expired before observing the window.")
             }
             try authorizeNativeAction(name: "get_app_state", arguments: ["app": app, "include_screenshot": false])
-            let (id, snapshot) = try service.observeWindowForBatch(app: app)
+            let (id, snapshot) = try ToolTelemetry.measure(.verify) {
+                try service.observeWindowForBatch(app: app)
+            }
+            if pinArithmetic {
+                guard snapshot.app.bundleIdentifier == "com.apple.calculator",
+                      BatchTool.calculatorDisplay(snapshot.renderedText) != nil else {
+                    throw ComputerUseError.notSent("Cannot bind a unique Calculator display. Read the window first.")
+                }
+                ToolTelemetry.current?.add("calculator_pinned_keys", Double(parsedSteps.count))
+            }
             pinnedWindow = id
             if (arguments["return_state"] as? Bool) == false, replayed == nil, resumed == nil {
                 checkpointSnapshot = snapshot
@@ -1305,8 +1337,10 @@ extension ComputerUseToolDispatcher {
             // Track the app so a notification after this read marks it dirty for a later quiet-read check.
             let readPid = BatchTool.runningPid(app)
             let readToken = readPid.map { AXChangeMonitor.shared.track($0) }
-            let read = TimingLog.measure(optionalEffect ? "batch.effect_read" : "batch.wait_read") {
-                callToolAsResult(name: "get_app_state", arguments: readArguments)
+            let read = ToolTelemetry.measure(.settle) {
+                TimingLog.measure(optionalEffect ? "batch.effect_read" : "batch.wait_read") {
+                    callToolAsResult(name: "get_app_state", arguments: readArguments)
+                }
             }
             if !optionalEffect, read.failureCode?.isActionRefusal == true { waitReadRefusal = read }
             let text = read.isError ? nil : LeanOutput.stateText(of: read)
@@ -1393,7 +1427,9 @@ extension ComputerUseToolDispatcher {
             let tab = try? Self.validatedBrowserTabID(finalStep?.arguments["tab_id"])
             // The pin read was taken before input, on the same target. Incomplete trees still get a private read.
             let before = pinObservation.flatMap { $0.canProveAbsence ? $0 : nil }
-                ?? completionObservation(step: finalStep, app: finalApp, window: window, tab: tab)
+                ?? ToolTelemetry.measure(.verify) {
+                    completionObservation(step: finalStep, app: finalApp, window: window, tab: tab)
+                }
             completionBaseline = BatchCompletion(conditions: doneConditions, startedAt: startedOnDisk, before: before)
         } else {
             completionBaseline = nil
@@ -2059,8 +2095,10 @@ extension ComputerUseToolDispatcher {
             } else {
                 readArguments["settle_ms"] = LeanDefaults.batchSettleMs
             }
-            observation = TimingLog.measure("batch.final_native_read") {
-                callToolAsResult(name: "get_app_state", arguments: readArguments)
+            observation = ToolTelemetry.measure(.verify) {
+                TimingLog.measure("batch.final_native_read") {
+                    callToolAsResult(name: "get_app_state", arguments: readArguments)
+                }
             }
         }
 
@@ -2173,7 +2211,7 @@ extension ComputerUseToolDispatcher {
                     if !DoneCheck.supportsAbsenceCheck(state) {
                         let rows = state.split(separator: "\n").filter { LeanOutput.leadingIndex(String($0)) != nil }
                         guard !rows.isEmpty else { return nil }
-                        if BatchTool.calculatorDisplay(state) != nil, let header = state.split(separator: "\n").first {
+                        if state.hasPrefix("App=com.apple.calculator ("), let header = state.split(separator: "\n").first {
                             return ([header] + rows).joined(separator: "\n")
                         }
                         return rows.joined(separator: "\n")
@@ -2195,13 +2233,15 @@ extension ComputerUseToolDispatcher {
                         ? (observation?.observedFields ?? []) : [],
                     directlyVerified: browserTextChecks.filter { $0.1 == observation?.browserEvidenceScope }.map(\.0)
                 )
-                let after = temporalEvidence(using: automaticPin ? observation?.nativeCompletion : nil)
+                let after = temporalEvidence(using: (automaticPin || pinArithmetic) ? observation?.nativeCompletion : nil)
                 if replayed != nil {
                     return recipeRun.checkReplay(evidence: evidence, baseline: completionBaseline, after: after)
                 }
                 return DoneCheck.check(doneConditions, evidence: evidence, baseline: completionBaseline, after: after)
             }
-            var doneResult = earlyCompletion ?? TimingLog.measure("batch.final_check", checkConditions)
+            var doneResult = earlyCompletion ?? ToolTelemetry.measure(.verify) {
+                TimingLog.measure("batch.final_check", checkConditions)
+            }
             if (!failed || ambiguousFinalClick), finalClickChecksPage, case .missing(let unmet) = doneResult,
                let pending = doneConditions.first(where: { unmet.contains($0.summary) }),
                let check = waitForBrowserEvidence(pending) {

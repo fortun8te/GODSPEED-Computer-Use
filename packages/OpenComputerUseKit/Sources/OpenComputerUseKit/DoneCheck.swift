@@ -359,7 +359,16 @@ enum DoneCheck {
     }
 
     static func textMatches(_ screen: String, _ text: String, observedFields: [Field]? = nil) -> Bool {
-        if isPlainNumber(text) { return containsNumber(screen, text) }
+        if isPlainNumber(text) {
+            // Keypad buttons and history can contain the requested number before equals.
+            if screen.hasPrefix("App=com.apple.calculator (") {
+                guard let display = BatchTool.calculatorDisplay(screen) else { return false }
+                let wanted = text.trimmingCharacters(in: .whitespaces)
+                return display.input == wanted || !numberReadings(display.input)
+                    .isDisjoint(with: numberReadings(wanted, conventions: 1))
+            }
+            return containsNumber(screen, text)
+        }
         if contains(screen, text) || containsLabeledNumber(screen, text) { return true }
         // The rendered tree escapes newlines. Live fields distinguish a line
         // break from the two literal characters backslash and n.

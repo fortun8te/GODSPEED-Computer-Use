@@ -106,6 +106,15 @@ class RunFlows(unittest.TestCase):
         self.assertIs(sent["compact"],True)
         self.assertEqual(sent["done_when"],[{"text":"Panel visible"}])
 
+    def test_rejects_another_tool_or_plan_length(self):
+        for change in (dict(tool="handoff"),dict(steps=dict(total=2,completed=2,verified=2))):
+            response=canned()
+            response["_meta"]["godspeed/receipt"].update(change)
+            self.answer(response)
+            done=self.flow("run","test/show")
+            self.assertEqual(done.returncode,1)
+            self.assertIsNone(json.loads(done.stdout)["receipt"])
+
     def test_not_terminal_fails(self):
         plain={"content":[{"type":"text","text":"Verified SCREEN TEXT"}],"isError":False}
         for result,code,has_receipt,exit_code in [(canned(False),0,True,0),(plain,0,False,0),("not json",0,False,0),

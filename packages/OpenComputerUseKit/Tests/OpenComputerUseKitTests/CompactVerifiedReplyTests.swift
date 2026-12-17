@@ -101,6 +101,57 @@ final class CompactVerifiedReplyTests: XCTestCase {
         XCTAssertFalse(BatchTool.calculatorEqualsApplied(before: before, after: after.replacingOccurrences(of: "Last Expression 48 ÷ 6", with: "Last Expression 18 ÷ 6")))
     }
 
+    func testArithmeticKeyPlanPinsOnlyPlainCalculatorExpressions() throws {
+        func eligible(_ expr: String, app: String = "Calculator", check: DoneCheck.Condition = .text("579"),
+                      extra: [String: Any] = [:]) throws -> Bool {
+            let raw: [[String: Any]] = expr.map { char in
+                ["tool":"press_key", "arguments": extra.merging(["key": String(char)]) { _, new in new }]
+            }
+            let steps = try BatchTool.parseSteps(raw, defaultApp: app)
+            guard BatchTool.calculatorKeySequence(steps, app: app, checks: [check]) else { return false }
+            let bound = try BatchTool.binding(steps, to: 42, app: app)
+            XCTAssertTrue(bound.allSatisfy { $0.arguments["window_id"] as? UInt32 == 42 })
+            XCTAssertEqual(bound.compactMap { $0.arguments["key"] as? String }.joined(), expr)
+            return true
+        }
+        for expr in ["123+456=", "78*9=", "1000-1=", "45+55=", "7*8*9="] {
+            XCTAssertTrue(try eligible(expr))
+        }
+        XCTAssertFalse(try eligible("1+2=", app: "Other"))
+        XCTAssertFalse(try eligible("1+2=", check: .text("Saved")))
+        XCTAssertFalse(try eligible("1+2=", extra: ["key_method":"auto"]))
+        for expr in ["1+2", "1++2=", "1+2==", "1+2=3", "1+a="] {
+            XCTAssertFalse(try eligible(expr))
+        }
+    }
+
+    func testNumericCalculatorEvidenceRejectsButtonsHistoryAndIncompleteExpressions() {
+        let header = "App=com.apple.calculator (pid 1)\n4 button 8\n5 text Description: Last Expression 8\n"
+        let edit = "6 text Description: Edit field "
+        let target = BatchCompletion.Target.native(pid: 1, launch: Date(), window: 9)
+        func read(_ screen: String) -> BatchCompletion.Observation {
+            .init(target: target, screen: screen, canProveAbsence: true)
+        }
+        let check = DoneCheck.Condition.text("8")
+        let after = read(header + edit + "8")
+        for value in ["18", "8 + 0", "80", "8.5"] {
+            XCTAssertFalse(DoneCheck.textMatches(header + edit + value, "8"))
+        }
+        XCTAssertTrue(DoneCheck.textMatches(header + edit + "1,234", "1234"))
+        XCTAssertFalse(DoneCheck.textMatches(header, "8"))
+        XCTAssertFalse(DoneCheck.textMatches(header + edit + "8\n" + edit + "8", "8"))
+        let before = read(header + edit + "7")
+        XCTAssertTrue(BatchCompletion(conditions: [check], startedAt: Date(), before: before)
+            .confirmsTransition(check, after: after))
+        let removed = BatchCompletion(conditions: [.disappeared("8")], startedAt: Date(), before: after)
+        XCTAssertFalse(removed.meets(.disappeared("8"), after: read(header)))
+        XCTAssertTrue(removed.meets(.disappeared("8"), after: before))
+        for unchanged in [after, read(header)] {
+            XCTAssertFalse(BatchCompletion(conditions: [check], startedAt: Date(), before: unchanged)
+                .confirmsTransition(check, after: after))
+        }
+    }
+
     func testCalculatorDisplayCanVerifyAnExactFieldTransition() {
         let header = "App=com.apple.calculator (pid 1)\nWindow ID: 9\n"
         let target = BatchCompletion.Target.native(pid: 1, launch: Date(), window: 9)

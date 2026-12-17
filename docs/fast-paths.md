@@ -72,7 +72,7 @@ A `batch`, `handoff` or `browser_batch` result can carry `_meta["godspeed/receip
 | `next` | `none`, `inspect`, `resume`, `fix_then_continue` or `decide` |
 | `summary` | A short fixed sentence without your text |
 
-`scripts/godspeed-receipt.py check` reads one result on stdin and reports whether it is terminal. It exits 2 if the receipt is missing or inconsistent. A terminal receipt must also match the result's delivery state and error flag.
+`scripts/godspeed-receipt.py check` reads one result on stdin and reports whether it is terminal. It exits 2 if the receipt is missing or inconsistent. A terminal receipt requires a verified check, consistent delivery and error flags, and a complete step count. The hook accepts the exact tool name or its `mcp__godspeed__` form and checks that the receipt belongs to it. Saved flows also require the submitted plan length to match.
 
 `scripts/godspeed-receipt.py hook` is for hosts that run a hook after each tool call. Set `GODSPEED_END_TURN_ON_VERIFIED=1` to turn it on. It then asks the host to stop, using the summary as the reason, only for a terminal receipt. In every other case it prints `{}`, and it never fails the tool call.
 
@@ -87,3 +87,10 @@ Limits:
 - The host must support ending a turn from a post-tool hook. Without that, the hook changes nothing.
 - Anything unverified, stopped or failed always goes back to the model. A run that times out may still have delivered input, so look before running it again.
 - A saved plan grants no new permission to send, buy or delete.
+
+
+## Checked Calculator expressions
+
+In background-only mode, a compact batch of plain arithmetic keys such as `123+456=` with one numeric `done_when.text` can bind to the observed Calculator window once. Each key is still authorized and checked against the live target. The batch omits optional intermediate effect reads. Explicit effect settings, shortcuts, recipes and continuations keep their existing routes. A numeric Calculator result must match the unique display. A keypad button or previous expression cannot verify it. Check the structured delivery and completion fields separately from `isError`.
+
+When benchmarking, compare the same expressions, launch state and connection. Report verified counts separately from errors and weak evidence. The driver records `calculator_pinned_keys` on this route. Step durations exclude surrounding reads. Stage times cover the measured portions of settlement and verification and do not account for every millisecond of driver time.

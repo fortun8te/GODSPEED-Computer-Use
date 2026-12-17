@@ -153,6 +153,7 @@ public struct ToolCallResult: @unchecked Sendable {
             default: check = "unmet"
             }
             let done = !isError && batch.stop == nil && check == "verified" && deliveryState == .verified
+                && total > 0 && completed == total && total <= BatchTool.maxExtendedSteps
             status = done ? "verified" : (batch.stop != nil ? "stopped" : (isError ? "failed" : "unverified"))
             if done {
                 next = "none"
@@ -168,9 +169,10 @@ public struct ToolCallResult: @unchecked Sendable {
             tool = "handoff"
             completed = min(120, (handoff["rules"] ?? 0) + (handoff["model"] ?? 0))
             total = completed
-            if handoff["verified"] == 1, !isError, deliveryState == .verified {
+            if handoff["verified"] == 1, handoff["already_satisfied", default: 0] == 0, !isError, deliveryState == .verified {
                 status = "verified"; check = "verified"; next = "none"; verified = completed
-            } else if handoff["already_satisfied"] == 1, !isError, deliveryState == .notSent {
+            } else if handoff["already_satisfied"] == 1, !isError, deliveryState == .notSent,
+                      ["verified", "model", "rules", "chooser", "recipe"].allSatisfy({ handoff[$0] == 0 }) {
                 status = "already_satisfied"; check = "verified"; next = "none"
             } else {
                 status = isError ? "failed" : "unverified"
