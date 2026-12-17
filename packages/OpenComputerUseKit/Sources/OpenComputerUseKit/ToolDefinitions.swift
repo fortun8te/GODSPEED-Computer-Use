@@ -356,7 +356,7 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: "type_text",
-            description: "Insert text into the focused field; click it first. Existing text is kept. To replace a field use set_value. Takes no label. replace: true replaces the focused field's text and checks the readback; use it only where set_value fails (search box, chat input).",
+            description: "Use to insert text into the focused field; click it first. Existing text is kept. To replace a field use set_value. Takes no label. replace: true replaces the focused field's text and checks the readback; use it only where set_value fails (search box, chat input).",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [
@@ -386,7 +386,7 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: "set_value",
-            description: "Replace a field's whole value and check the readback; type_text only inserts. Pass label or element_index, and value (\"\" clears).",
+            description: "Use to replace a field's whole value and check the readback; type_text only inserts. Pass label or element_index, and value (\"\" clears).",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [
