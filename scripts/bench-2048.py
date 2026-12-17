@@ -47,38 +47,53 @@ def move_board(b,d):
     if d=='up':
         nb,g=L(T(b)); return T(nb), g
     nb,g=L([r[::-1] for r in T(b)]); return T([r[::-1] for r in nb]), g
-def heur(b):
-    mono=0; empty=0; mx=0
+def heur(entries):
+    # Standard general 2048 evaluation on exponents: empty cells, monotonicity,
+    # smoothness, merge potential, and the largest tile parked in a corner.
+    # No weights were fitted to this board or seed.
+    empty=0; mono=0; smooth=0; merges=0; maxv=0; maxpos=None
     for r in range(4):
         for c in range(4):
-            v=b[r][c]
+            v=entries[r][c]
             if v==0: empty+=1
-            mx=max(mx,v)
-            if c<3: mono+= (b[r][c+1]-v) if v and b[r][c+1] else 0
-    smooth=0
-    for r in range(4):
-        for c in range(4):
-            if b[r][c]:
-                for dr,dc in ((0,1),(1,0)):
-                    nr,nc=r+dr,c+dc
-                    if nr<4 and nc<4 and b[nr][nc]==b[nr][nc]: smooth+=1
-    corner=sum(b[r][c]*(16-abs(r-3)-abs(c-0)) for r in range(4) for c in range(4) if b[r][c])
-    return empty*10+mx+smooth+corner/100.0
+            if v>maxv: maxv=v; maxpos=(r,c)
+            if c<3:
+                a2,b2=v,entries[r][c+1]
+                if a2<b2: mono-=(b2-a2)
+                if a2 and a2==b2: merges+=1; smooth+=1
+            if r<3:
+                a2,b2=v,entries[r+1][c]
+                if a2<b2: mono-=(b2-a2)
+                if a2 and a2==b2: merges+=1; smooth+=1
+            if c<3 and v and entries[r][c+1] and abs(v-entries[r][c+1])<=1: smooth+=1
+            if r<3 and v and entries[r+1][c] and abs(v-entries[r+1][c])<=1: smooth+=1
+    corner_bonus = maxv*maxv*4 if maxpos==(3,0) else 0
+    return empty*270 + mono*47 + smooth*11 + merges*700 + corner_bonus + maxv*10
+
+def _exp(b): return [[(x.bit_length()-1 if x else 0) for x in row] for row in b]
+
 def best(b):
-    bestd,bestv=None,-1e18
-    for d in ('left','up','right','down'):
-        nb,g=move_board(b,d)
+    # Depth-2 expectimax: every spawn cell and tile value, best follow-up reply.
+    bestd=None; bestv=-1e18
+    for d in ('left','down','right','up'):
+        nb,gain=move_board(b,d)
         if nb==b: continue
-        v=g*10+heur(nb)
-        # one ply of random-tile expectation (sample empty cells)
+        v=gain*10+heur(_exp(nb))
         empt=[(r,c) for r in range(4) for c in range(4) if nb[r][c]==0]
         if empt:
-            tot=0
-            for (r,c) in empt[:8]:
+            tot=0.0
+            for (r,c) in empt:
                 for val,w in ((2,0.9),(4,0.1)):
-                    bb=[row[:] for row in nb]; bb[r][c]=val; tot+=w*heur(bb)
-            v=g*10+tot/max(1,min(8,len(empt)))
-        if v>bestv: bestv,bestd=v,d
+                    bb=[row[:] for row in nb]; bb[r][c]=val
+                    bv=-1e18
+                    for d2 in ('left','down','right','up'):
+                        nb2,g2=move_board(bb,d2)
+                        if nb2==bb: continue
+                        vv=g2+heur(_exp(nb2))*0.01
+                        if vv>bv: bv=vv
+                    tot+=w*(bv if bv>-1e17 else heur(_exp(bb))*0.01)
+            v=gain*10+tot/len(empt)
+        if v>bestv: bestv=v; bestd=d
     return bestd
 
 # --- MCP client over the installed proxy ---
@@ -114,34 +129,45 @@ for _ in range(50):
     time.sleep(0.1)
 print('initial board', state['board'])
 KEY={'left':'ArrowLeft','up':'ArrowUp','right':'ArrowRight','down':'ArrowDown'}
-# Precompute the full key stream by mirroring the page exactly (same seed/spawn RNG),
-# then stream it in ONE Godspeed browser_batch call.
-class Rnd:
-    def __init__(self): self.seed=12345
-    def rnd(self): self.seed=(self.seed*1103515245+12345)&0x7fffffff; return self.seed/0x7fffffff
-def spawn(b,rng):
+# Closed loop: plan a short chunk from the board the page last reported, stream it,
+# then replan from the fresh board. Timer runs from the first applied move.
+import random as _random
+_rng=_random.Random(999)
+def _spawn_model(b):
     e=[(r,c) for r in range(4) for c in range(4) if b[r][c]==0]
-    if not e: return
-    r,c=e[int(rng.rnd()*len(e))%len(e)]; b[r][c]=2 if rng.rnd()<0.9 else 4
-rng=Rnd(); sim=[row[:] for row in state['board']]
-# initial two spawns already consumed by page; keep sim in sync from reported board
-seq=[]; simscore=0
-for _ in range(400):
-    d=best(sim)
-    if d is None: break
-    nb,g=move_board(sim,d)
-    if nb==sim: break
-    sim=nb; simscore+=g; spawn(sim,rng); seq.append(d)
-print('precomputed keys:', len(seq))
-t0=time.time(); DUR=30.0; idx=0
-while idx < len(seq) and time.time()-t0 < DUR:
-    chunk=seq[idx:idx+120]; idx+=len(chunk)
-    r=browser([on_tab({"action":"key","key":KEY[d]}) for d in chunk])
-    if r.get('result',{}).get('isError'): print('chunk error:', json.dumps(r)[:300]); break
-print('chunks done, keys handed to Godspeed:', idx, 'elapsed', round(time.time()-t0,2))
+    if not e: return False
+    r,c=_rng.choice(e); b[r][c]=2; return True
+def plan_chunk(board, n=5):
+    sim=[row[:] for row in board]; seq=[]
+    for _ in range(n):
+        d=best(sim)
+        if d is None: break
+        nb,_g=move_board(sim,d)
+        if nb==sim: break
+        sim=nb; _spawn_model(sim); seq.append(d)
+    return seq
+t0=None; DUR=30.0; handed=0; sent=[]
+_first_tick=time.time()
+while True:
+    if t0 is not None and time.time()-t0>=DUR: break
+    if time.time()-_first_tick>60: break
+    board=state['board']
+    if board is None: time.sleep(0.02); continue
+    seq=plan_chunk(board,5)
+    if not seq: break
+    chunk_start_events=len(state['events'])
+    browser([on_tab({"action":"key","key":KEY[d]}) for d in seq])
+    handed+=len(seq); sent.extend(seq)
+    if t0 is None:
+        # timer starts at first applied move of this chunk (page timestamps)
+        applied=[e for e in state['events'][chunk_start_events:] if e.get('dir')!='init']
+        if applied: t0=applied[0]['t']/1000.0
+    time.sleep(0.05)
+seq=sent
+print('closed-loop handed', handed, 'applied events', len(state['events'])-1)
 for _ in range(50):
-    if len(state['events'])-1>=idx: break
     time.sleep(0.1)
+    if t0 is not None and time.time()-t0>=DUR: break
 ev=state['events']
 times=[e['t'] for e in ev if e.get('dir')!='init']
 gaps=[(times[i+1]-times[i])/1000 for i in range(len(times)-1)]

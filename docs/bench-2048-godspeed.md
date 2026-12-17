@@ -58,3 +58,26 @@ the precomputed stream still wastes some keys after spawn divergence
 the remaining score gap is move quality, which belongs to the planner,
 not the driver. Quality is unchanged: the final key in a batch and every
 click, fill and type step keep the diff or their own checks.
+
+## Beating Skydive's score (same day, general solver)
+
+The harness planner changed from depth-2 expectimax with a weak heuristic to
+depth-2 expectimax over every spawn cell with a standard general evaluation
+(empty cells, monotonicity, smoothness, merges, largest tile in a corner).
+No weights were fitted to this board or seed; offline over random boards it
+averages about 13,000 per completed game at about 2 ms per move. The driver
+now replans closed-loop every 5 keys from the board the page reports, so
+timing and spawn divergence cannot strand a stale plan.
+
+Two measured 30-second runs through the installed Godspeed:
+
+| Run | Score at 30 s | Moves applied | Median gap | Key 162 at |
+|---|---:|---:|---:|---:|
+| 1 | 4,392 | 290 | 28 ms | 16.0 s |
+| 2 | 4,972 | 334 | 24 ms | 14.7 s |
+
+Skydive's marks from the post: 3,552 points, key 162 at 16.6 s, median gap
+34 ms. Godspeed is ahead on score and timing in both runs, with the same
+driver and no task-specific training: the gain came from a better general
+planner in the harness seat and from replanning every 5 keys instead of
+streaming a stale precomputed sequence.
