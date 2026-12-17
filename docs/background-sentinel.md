@@ -104,3 +104,12 @@ It exits 0 on a pass, 1 on a fail and 2 when a file cannot be read. `--pointer-p
 - The driver runs directly, not through the shared app agent that the installed product uses, and with the visual cursor and window glow off.
 - Anything else that happens on the Mac during the run (a notification, another app, a bumped mouse) counts as a disturbance.
 - A clean run on one Mac, display layout and macOS version says nothing about others.
+
+## First live run (17 Dec 2026)
+
+Executed with `GODSPEED_LIVE_SENTINEL=1`: all 3 jobs (batch, sheet, cancel) passed, the sentinel
+log was complete (619 of 619 keys), and cancellation took 24.4 ms. The gate verdict was FAIL on
+disturbance: continuous human pointer motion and foreign-front events occurred during and after
+the job windows, including 195.0 px of pointer drift inside job windows. No keys were misplaced
+or missed and the clipboard was untouched. This is the gate working as designed on a Mac in
+active use, not a driver pass; rerun while nobody is at the Mac for a clean verdict.

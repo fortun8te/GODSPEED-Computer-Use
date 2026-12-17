@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import XCTest
 @testable import OpenComputerUseKit
@@ -303,6 +304,44 @@ final class FocusBorrowTests: XCTestCase {
         controller.release(lease)
         XCTAssertEqual(activator.activations, [], "nothing was borrowed, so nothing is restored")
         XCTAssertEqual(controller.openCount, 0)
+    }
+
+    private final class FakeInputSource: PhysicalInputSource {
+        private(set) var starts = 0
+        private(set) var stops = 0
+        private var handler: (@Sendable (TakeoverDetector.Event) -> Void)?
+        func start(_ handler: @escaping @Sendable (TakeoverDetector.Event) -> Void) -> Bool {
+            starts += 1; self.handler = handler; return true
+        }
+        func stop() { stops += 1; handler = nil }
+        func send(_ event: TakeoverDetector.Event) { handler?(event) }
+    }
+
+    /// A borrowed-focus session holds a takeover lease: the person's own key press cancels the
+    /// request, and closing the session ends the lease (and the tap) exactly once.
+    func testSessionTakeoverCancelsTheRequest() async {
+        let activator = FakeActivator(front: user, alive: [user, appA])
+        let controller = FocusBorrowController(activator: activator)
+        let source = FakeInputSource()
+        let lease = PhysicalInputLease(source: source, ownPIDs: [])
+        let cancellation = RequestCancellation()
+        let session = FocusBorrowSession(
+            controller: controller, enabled: true, backgroundOnly: { false },
+            secondsSinceUserInput: { .infinity },
+            takeoverLeaseProvider: {
+                lease.begin(mode: .pointer, enabled: true) { _ in cancellation.cancel() }
+            },
+            takeoverLeaseEnder: { lease.end($0) })
+
+        await RequestCancellation.$current.withValue(cancellation) {
+            XCTAssertTrue(session.ensure(pid: appA))
+            XCTAssertEqual(source.starts, 1)
+            XCTAssertFalse(cancellation.isCancelled)
+            source.send(.keyDown(keyCode: 0, time: ProcessInfo.processInfo.systemUptime, sourcePID: 0, isRepeat: false))
+            XCTAssertTrue(cancellation.isCancelled, "a physical keypress during the borrow cancels the request")
+        }
+        session.close()
+        XCTAssertEqual(source.stops, 1)
     }
 
     func testSessionHandsFocusBackAfterTwoApps() {

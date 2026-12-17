@@ -9,8 +9,8 @@
 - Attach a compact `godspeed/receipt` to batch and handoff results. `scripts/godspeed-receipt.py` validates it and can end a host turn from a post-tool hook when it is terminal and verified. `scripts/godspeed-flow.py run` replays a saved plan with no model call. Both are opt-in.
 - Queue local model requests inside each request's own deadline (`InferenceLease`) so two jobs on different apps no longer collide on the single-inference helper.
 - Add shadow evaluation: a second loopback provider can score the same text-only ranking requests after a handoff has finished. Only agreement and latency are logged. It can never dispatch or reach the primary decision.
-- Add a background disturbance gate: the `GodspeedSentinel` typing app, an analyzer and a live runner (`docs/background-sentinel.md`). The live run has not been executed yet.
-- Add a takeover detector for physical-pointer tasks (`TakeoverWatchdog.swift`, opt-in, tested with a fake event source). It is not connected to an input route yet.
+- Add a background disturbance gate: the `GodspeedSentinel` typing app, an analyzer and a live runner (`docs/background-sentinel.md`). First live run (17 Dec 2026): all 3 jobs passed and cancellation took 24.4 ms, but the gate failed on live human pointer and focus activity during the run, which the gate correctly counts as disturbance. A clean pass still needs a run while nobody is at the Mac.
+- Wire the takeover watchdog (`TakeoverWatchdog.swift`, opt-in via `OPEN_COMPUTER_USE_TAKEOVER_WATCHDOG=1`) into the borrowed-focus routes: `FocusBorrow.withBorrow` and `FocusBorrowSession` hold a lease while focus is borrowed, and a physical keypress or pointer move over 6 pt cancels the request so queued steps never fire.
 - Never pass tab-showing or retargeting environment variables to the Ardia CLI.
 - Add `scripts/run-gates.sh`, `AGENTS.md` and `docs/update-policy.md`.
 

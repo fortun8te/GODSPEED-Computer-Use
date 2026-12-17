@@ -100,7 +100,21 @@ enum FocusBorrow {
         guard isEnabled else { return try work() }
         let lease = shared.acquire(pid: pid)
         defer { shared.release(lease) }
+        // While focus is borrowed, the person's next key or >6 pt pointer move cancels this
+        // request, so no queued step fires after they take over.
+        let takeover = lease.activated ? makeTakeoverLease() : nil
+        defer { if let takeover { PhysicalInputLease.shared.end(takeover) } }
         return try work()
+    }
+
+    /// Opens the physical-takeover lease for a borrowed-focus route, or nil when the watchdog is off.
+    /// Takeover cancels the request that opened the lease; cooperative checks between steps then
+    /// stop the batch and flush its remaining steps.
+    static func makeTakeoverLease(lease: PhysicalInputLease = .shared,
+                                  environment: [String: String] = GodspeedSettings.environment) -> PhysicalInputLease.Token? {
+        guard TakeoverWatchdog.isEnabled(environment: environment) else { return nil }
+        let cancellation = RequestCancellation.current
+        return lease.begin(mode: .pointer, enabled: true) { _ in cancellation?.cancel() }
     }
 
     /// The menu item (title) that a command chord such as "cmd+s" presses, when the frontmost-less app
@@ -119,6 +133,9 @@ final class FocusBorrowSession {
     private let backgroundOnly: () -> Bool
     private let secondsSinceUserInput: () -> TimeInterval
     private let clock: () -> TimeInterval
+    private let takeoverLeaseProvider: () -> PhysicalInputLease.Token?
+    private let takeoverLeaseEnder: (PhysicalInputLease.Token) -> Void
+    private var takeoverToken: PhysicalInputLease.Token?
     private var fellBackToBackground = false
     /// When the first borrow of this session started. The user's own keys go to the borrowed app while it is
     /// in front, so a session gives focus back after `maxAge` and later steps run in the background.
@@ -128,12 +145,16 @@ final class FocusBorrowSession {
     init(controller: FocusBorrowController = FocusBorrow.shared, enabled: Bool = FocusBorrow.isEnabled,
          backgroundOnly: @escaping () -> Bool = { backgroundOnlyMode() },
          secondsSinceUserInput: @escaping () -> TimeInterval = FocusBorrowController.secondsSinceUserInput,
-         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         takeoverLeaseProvider: @escaping () -> PhysicalInputLease.Token? = { FocusBorrow.makeTakeoverLease() },
+         takeoverLeaseEnder: @escaping (PhysicalInputLease.Token) -> Void = { PhysicalInputLease.shared.end($0) }) {
         self.controller = controller
         self.enabled = enabled
         self.backgroundOnly = backgroundOnly
         self.secondsSinceUserInput = secondsSinceUserInput
         self.clock = clock
+        self.takeoverLeaseProvider = takeoverLeaseProvider
+        self.takeoverLeaseEnder = takeoverLeaseEnder
     }
 
     /// Brings `pid` forward and keeps it there until `close()`. Returns false when the app could not be
@@ -163,6 +184,9 @@ final class FocusBorrowSession {
         if startedAt == nil { startedAt = clock() }
         let lease = controller.acquire(pid: pid)
         leases.append(lease)
+        // Holding borrowed focus: watch for the person taking over, and cancel this
+        // request the moment they do, so the batch's remaining steps never fire.
+        if lease.activated, takeoverToken == nil { takeoverToken = takeoverLeaseProvider() }
         return lease.activated
     }
 
@@ -170,6 +194,7 @@ final class FocusBorrowSession {
 
     /// Gives focus back: releases the borrows in reverse order.
     func close() {
+        if let takeoverToken { self.takeoverToken = nil; takeoverLeaseEnder(takeoverToken) }
         while let lease = leases.popLast() {
             controller.release(lease)
         }
