@@ -70,6 +70,7 @@ def build(root):
               group_id TEXT, sequence INTEGER, kind TEXT, tool TEXT, role TEXT, route TEXT, ms INTEGER,
               response TEXT, delivery TEXT, evidence TEXT, PRIMARY KEY(source,file_id,line)) WITHOUT ROWID""")
             db.execute("CREATE TABLE sources(name PRIMARY KEY, files INTEGER, records INTEGER, latest_mtime INTEGER)")
+            db.execute("CREATE TABLE navigation(file_id TEXT,line INTEGER,pattern TEXT,verified INTEGER,ms INTEGER)")
             for source,sub in SOURCES.items():
                 folder=root/sub
                 if folder.is_symlink() or not folder.is_dir():
@@ -83,18 +84,27 @@ def build(root):
                         latest=max(latest,int(os.fstat(stream.fileno()).st_mtime))
                         for n,line in enumerate(stream,1):
                             try:
-                                row=normalize(source,file.stem,n,json.loads(line))
+                                record=json.loads(line)
+                                row=normalize(source,file.stem,n,record)
                             except (ValueError,TypeError,OverflowError,RecursionError):
                                 raise ValueError(f"{source} invalid record {n}, previous index preserved") from None
                             db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",row)
+                            pattern=record.get("navigation_key")
+                            if source=="proxy" and row[6]=="batch" and isinstance(pattern,str) and pattern:
+                                db.execute("INSERT INTO navigation VALUES (?,?,?,?,?)",
+                                           (row[1],n,digest(row[1],pattern),row[-1]=="receipt_verified",row[9]))
                             count+=1
                 stats[source]=dict(files=files,records=count,latest_mtime=latest)
                 db.execute("INSERT INTO sources VALUES (?,?,?,?)",(source,files,count,latest))
             db.execute("CREATE INDEX grouped ON observations(group_id,sequence)")
             db.execute("CREATE VIEW review_queue AS SELECT * FROM observations WHERE evidence!='unreviewed'")
+            db.execute("""CREATE VIEW workflow_candidates AS SELECT file_id,pattern,count(*) AS repeats,
+                          max(line) AS latest_line,sum(ms) AS total_ms FROM navigation
+                          GROUP BY file_id,pattern HAVING count(*)>=2 AND min(verified)=1""")
             db.commit()
             if db.execute("PRAGMA quick_check").fetchone()!=("ok",):
                 raise ValueError("SQLite validation failed")
+            patterns=db.execute("SELECT COUNT(*) FROM workflow_candidates").fetchone()[0]
             total=db.execute("SELECT COUNT(*) FROM review_queue").fetchone()[0]
         finally:
             db.close()
@@ -108,7 +118,7 @@ def build(root):
             finally:
                 old.close()
         os.replace(path,dest)
-    return dict(sources=stats,review_candidates=total)
+    return dict(sources=stats,review_candidates=total,workflow_candidates=patterns)
 
 
 if __name__=="__main__":

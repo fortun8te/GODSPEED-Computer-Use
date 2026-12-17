@@ -8,6 +8,7 @@ from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field
 import json
+import hashlib
 import os
 import secrets
 import select
@@ -1790,6 +1791,41 @@ def _unique_snapshot_fields(pairs):
     return fields
 
 
+class RetryGuard:
+    """Worker-owned, per-connection. Keep only salted fingerprints of failed attempts."""
+    def __init__(self):
+        self.key = secrets.token_bytes(32)
+        self.attempts = {}
+
+    def fingerprint(self, job):
+        raw = json.dumps([job.tool,job.args],sort_keys=True,separators=(",",":")).encode()
+        return hashlib.blake2b(raw,key=self.key,digest_size=16).digest()
+
+    def run(self, job, dispatch, read, clock=time.monotonic):
+        now=clock()
+        self.attempts={k:v for k,v in self.attempts.items() if now-v[1]<30}
+        if read:
+            reply=dispatch(job)
+            if (job.tool in ("query","get_app_state","browser") and isinstance(reply,dict)
+                    and reply.get("isError") is False and "_rpc_error" not in reply):
+                self.attempts.clear()
+            return reply
+        token=self.fingerprint(job)
+        failures=self.attempts.get(token,(0,0))[0]
+        if failures >= 2:
+            return refused("Two identical attempts failed. Read the current target or change the action before retrying.")
+        reply=dispatch(job)
+        if isinstance(reply,dict) and reply.get("isError") is True:
+            meta=reply.get("_meta")
+            if isinstance(meta,dict) and meta.get("godspeed/delivery_state")=="not_sent":
+                if len(self.attempts)>=32 and token not in self.attempts:
+                    self.attempts.pop(next(iter(self.attempts)))
+                self.attempts[token]=(failures+1,clock())
+        else:
+            self.attempts.pop(token,None)
+        return reply
+
+
 class Session:
     """One bounded FIFO for dependent calls. Independent MCP connections remain concurrent."""
     def __init__(self, process, adapter, emit, on_start=None, progress=None, on_end=None, before_native=None):
@@ -1805,6 +1841,7 @@ class Session:
         self._pending = deque()
         self._requests = {}
         self._replying = set()
+        self._retry_guard = RetryGuard()
         self._uncertain_reply_at = None
         self._active = None
         self._closing = False
@@ -2015,7 +2052,7 @@ class Session:
                 continue
             try:
                 self.start(job)
-                result = self._run(job)
+                result = self._retry_guard.run(job, self._run, self._observation_only(job))
                 if not isinstance(result, dict):
                     raise TypeError("Bad route result")
             except Exception:

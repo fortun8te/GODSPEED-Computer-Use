@@ -211,6 +211,14 @@ class ObservationCapture:
                             label = self.safe_label(step.get("label"))
                             if label is not None: summary["target_label"] = label
                         steps.append(summary)
+                    if (args.get("pin_window") is True and app_key and 2 <= len(steps) <= 40
+                            and len(steps)==len(args["steps"]) and args.get("done_when")
+                            and not self.content_suspended and not args.get("remember")
+                            and all(step["tool"]=="click" and step.get("target_label") for step in steps)
+                            and all(set(step)<= {"tool","label"} for step in args["steps"])):
+                        # Session-keyed only. Never persist completion text or infer authority to replay.
+                        row["navigation_key"]=self.digest(json.dumps(
+                            [app_key,args["steps"],args["done_when"]],sort_keys=True))
                     row["requested_steps"] = steps
             if tool in {"click", "set_value", "type_text", "press_key", "press_menu", "scroll", "select_text", "drag", "batch", "handoff", "perform_secondary_action"} and app_key:
                 row["prior_observation"] = self.states.get(app_key, {}).get("sequence")

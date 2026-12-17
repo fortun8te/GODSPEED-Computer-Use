@@ -18,6 +18,36 @@ runtime = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runtime
 spec.loader.exec_module(runtime)
 
+class RetryGuardTests(unittest.TestCase):
+    def test_loop_stop_and_read_reset(self):
+        guard=runtime.RetryGuard()
+        job=runtime.Request(1,{"name":"click","arguments":{"label":"Secret name"}},100)
+        calls=[]
+        def fail(j):
+            calls.append(j.ident)
+            return runtime.refused("failed")
+        for _ in range(5): result=guard.run(job,fail,False)
+        self.assertEqual(len(calls),2)
+        self.assertIn("Two identical",result["content"][0]["text"])
+        self.assertNotIn("Secret name",repr(guard.attempts))
+        read=runtime.Request(2,{"name":"query","arguments":{}},10)
+        guard.run(read,lambda j: {"isError":False},True)
+        guard.run(job,fail,False)
+        self.assertEqual(len(calls),3)
+
+    def test_no_suppression_of_success_or_changed_target(self):
+        guard=runtime.RetryGuard()
+        job=runtime.Request(1,{"name":"click","arguments":{"window_id":2}},100)
+        for _ in range(5):
+            self.assertFalse(guard.run(job,lambda j:{"isError":False},False)["isError"])
+        for _ in range(2):
+            guard.run(job,lambda j:runtime.refused("no"),False,lambda:0)
+        job.args["window_id"]=4
+        self.assertFalse(guard.run(job,lambda j:{"isError":False},False,lambda:1)["isError"])
+        job.args["window_id"]=2
+        self.assertFalse(guard.run(job,lambda j:{"isError":False},False,lambda:31)["isError"])
+
+
 class LocalOutputPolicy(unittest.TestCase):
     def test_only_checked_forms_default_to_compact(self):
         plan = {"steps":[{"action":"fill_field","label":"Name","text":"Example"},

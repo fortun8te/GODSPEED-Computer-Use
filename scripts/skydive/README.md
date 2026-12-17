@@ -4,7 +4,7 @@ The first integration point is native intent recognition. An adapter sees the go
 
 ## Check for changes
 
-Run `python3 -I scripts/skydive/check.py upstream` to compare twelve public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
+Run `python3 -I scripts/skydive/check.py upstream` to compare twenty public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
 
 | Source | What to review |
 | --- | --- |
@@ -12,13 +12,13 @@ Run `python3 -I scripts/skydive/check.py upstream` to compare twelve public HEAD
 | [Nafis](https://github.com/nafisfaysal/OpenSkydive) | Verify local worker revisions, OCR disagreement and cancellation. |
 | [Steelman](https://github.com/Steelman-Labs/open-skydive) | Review plan revisions, stale frame handling and human takeover. |
 | [Dexter](https://github.com/Steelman-Labs/dexter) | Isolated input simulation only. Its standard actor controls a real pointer and its example port conflicts with the local helper. |
-| [Benson](https://github.com/kenveroworks/benson/tree/603ff69c1817719afb39d12b2ed10017b5e4d996) | Separate voice from planning, route by evidence type and detect sensitive material before inference. |
+| [Benson](https://github.com/kenveroworks/benson/tree/94266e185d6beb4ca2adf283b13ddfe223db2aa1) | Separate voice from planning, route by evidence type and detect sensitive material before inference. |
 | [Cua](https://github.com/trycua/cua/tree/2afa50dc61564ebc4ea2c7cdb273303c52044c7b) | Keep model loading lazy and adapters separate from control execution. |
 | [Terminator](https://github.com/mediar-ai/terminator/tree/73a381c0c1c33eda55f2c0ecb1d918bf5ec7561a) | Check identity, existence, visibility and enabled state separately. |
 | [Freefall v0.3.0](https://github.com/walidboulanouar/freefall/tree/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a) | Single-command shortcuts, cancellation, model selection and evidence boundaries. Review stable tags as well as HEAD. |
 | [Open Skydive](https://github.com/Anil-matcha/open-skydive/tree/2cf394e8f935f0ac3c2e3b9047c1d0f1460cc88b) | Versioned messages, interruption and target validation. Translate proposals only. |
 | [DiveSky](https://github.com/pvasylets/DiveSky/blob/b47f58d1803210494dab5cf9ad069bfbcd09bb76/Sources/DiveSkyCore/NavigationClassifier.swift) | Language coverage, abstention and the gap between competing predictions. Calibrate per provider. |
-| [ThinkFlowLab](https://github.com/ThinkFlowLab/openSkydive/blob/a4738ad1bc01ba22d5305ee55565b77ed58a9e69/src/core/shortcutRouter.ts) | State-dependent shortcuts and explicit no-action cases. |
+| [ThinkFlowLab](https://github.com/ThinkFlowLab/openSkydive/blob/3b2cbedfe8c5ed4efab6547db44736397b711853/src/core/shortcutRouter.ts) | State-dependent shortcuts and explicit no-action cases. |
 | [Open Skydive Bench](https://github.com/Nexting-ai/open-skydive-bench/tree/465705bb2d38bec4db9cf9b75c4a9852081ae0f9/Skydive-v2) | Separate the candidate from the judge, measure interruption as well as accuracy, and verify outcomes independently. |
 
 ### Release review
@@ -61,3 +61,9 @@ The test runs the real Swift routing and switch validation against synthetic che
 2. Keep the candidate off by default. For trials use the request environment `OPEN_COMPUTER_USE_INTENT_MODE=shadow`. The shipped adapter runs alongside core and only adds numeric counters under `godspeed/telemetry`. No candidate output changes the core decision. Existing core actions can still execute. Shadow is not a dry run. Test interruption, wrong windows, duplicate labels, language variations, permission refusals and already-satisfied states on disposable targets.
 3. Compare successful tasks, unwanted actions, input after cancellation, retries, tool tokens and end-to-end p95. Review failures individually. A benchmark score never edits a setting. For grounding and action ranking use the separate [flywheel evaluation tracks](../flywheel/README.md) with their frozen cases. This switch adapter cannot authorize those operations.
 4. After review, enable the compiled adapter with `intent_mode` set to `enabled` in the local Godspeed settings. Use `off` to return to core immediately. Unset or invalid modes default to off. A client environment override applies only to its own requests. When changing the approved adapter, reset the local mode and review the new revision first.
+
+## Recurring review
+
+Run `python3 -IB scripts/skydive/review.py` to refresh the private review file at `~/.godspeed/research/upstream-status.json`. It checks Git references and runs the existing offline contracts. A new revision is a research lead. Keep the prior pin until reviewing the code. A check failure exits nonzero. The installed command routine runs every Monday at 10:00 Amsterdam.
+
+The expanded list covers [Doppio](https://github.com/bigai-nlco/Doppio), [GS1](https://github.com/bigai-nlco/GS1), [Qwen Live Harness](https://github.com/QwenLM/Qwen-Live-Harness), [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive), [Altitude](https://github.com/carbongotfound/altitude), [Opendive](https://github.com/BOT-HARI-01/opendive), [OpenSky](https://github.com/saadkamal/opensky) and [LocalDive](https://github.com/EschatiaLabs/localdive). See the [architecture review](../../docs/fast-paths.md).

@@ -1,4 +1,5 @@
 """Install beside the local MLX helper. Keep its admission lock, limits and idle cleanup."""
+import hashlib
 import json
 import os
 import re
@@ -32,6 +33,10 @@ class Router:
         self.last = "idle"
         self.counts = {}
         self.signature = None
+        # The stock service serializes choose() under its inference lock.
+        # Cache only model scores, never a dispatch decision or observed success.
+        self.recent = {}
+        self.cache_hits = 0
 
     def verify(self):
         if not self.winner:
@@ -97,12 +102,22 @@ class Router:
             if (self.signature is None and not self.verify()) or self.identity(directory) != self.signature:
                 self.last = "changed"
                 return 409,{"error":"checkpoint changed, re-evaluate"}
+            digest = hashlib.sha256(json.dumps(body,sort_keys=True,allow_nan=False).encode()).digest()
+            cached = self.recent.get(digest)
+            if cached and 0 <= start - cached[0] < 8:
+                self.cache_hits += 1
+                self.last = name
+                return 200,dict(model=name,probs=cached[1].copy(),best=max(cached[1],key=cached[1].get),
+                                ms=0,cached=True)
             if key not in stock.models:
                 stock.models[key] = stock.load(str(directory))
             stock.last_used[key] = time.time()
             probs = score(stock.models[key][0],pack(narrowed) if narrowed is not body else packed)
             for ident in ids:
                 probs.setdefault(ident,0.0)
+            if len(self.recent) >= 32:
+                self.recent.pop(next(iter(self.recent)))
+            self.recent[digest]=(time.monotonic(),probs.copy())
         except Exception:
             self.last = "unavailable"
             return 500,{"error":"invalid or unavailable local ranker"}
@@ -140,7 +155,7 @@ def main():
                 return super().do_GET()
             self.reply(200,dict(ok=True,runtime="mlx",loaded=sorted(stock.models),d1=stock.D1_PATH,lfm=stock.LFM_PATH,
                                 selector=1,preference=router.preference,selected=router.winner and router.winner["name"],
-                                last_route=router.last,route_counts=router.counts))
+                                last_route=router.last,route_counts=router.counts.copy(),score_cache_hits=router.cache_hits))
     threading.Thread(target=stock.janitor,daemon=True).start()
     stock.ThreadingHTTPServer(("127.0.0.1",stock.PORT),Handler).serve_forever()
 

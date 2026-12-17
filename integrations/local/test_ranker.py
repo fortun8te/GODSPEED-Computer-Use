@@ -44,6 +44,15 @@ class Ranking(unittest.TestCase):
             for _ in range(2):
                 code,body = self.router.choose(self.body)
                 self.assertEqual((code,body["model"],body["best"]),(200,"d1-4","b"))
+            self.assertTrue(body.get("cached"))
+            self.assertEqual(model.system_one.call_count,1)
+            for change in ({"screen":"Changed"},{"done_when":"Different check"},{"goal":"Show theme settings"}):
+                self.router.choose(dict(self.body,**change))
+            self.assertEqual(model.system_one.call_count,4)
+            with patch("serve.time.monotonic",return_value=10**12):
+                self.router.choose(self.body)
+            self.assertEqual(model.system_one.call_count,5)
+            self.assertNotIn("Appearance",str(self.router.recent))
         self.stock.load.assert_called_once()
         self.stock.choose.assert_not_called()
 

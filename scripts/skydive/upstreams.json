@@ -17,12 +17,14 @@
     ]
   },
   "ThinkFlowLab/openSkydive": {
-    "commit": "a4738ad1bc01ba22d5305ee55565b77ed58a9e69",
+    "commit": "3b2cbedfe8c5ed4efab6547db44736397b711853",
     "license": "Apache-2.0",
     "review": [
       "src/core/shortcutRouter.ts",
       "src/core/protocol.ts",
-      "protocol/fixtures.jsonl"
+      "protocol/fixtures.jsonl",
+      "bridge/openskydive_bridge/area_stream.py",
+      "bridge/openskydive_bridge/authorizer.py"
     ]
   },
   "Nexting-ai/open-skydive-bench": {
@@ -47,7 +49,7 @@
     ]
   },
   "kenveroworks/benson": {
-    "commit": "603ff69c1817719afb39d12b2ed10017b5e4d996",
+    "commit": "94266e185d6beb4ca2adf283b13ddfe223db2aa1",
     "license": "MIT",
     "review": [
       "Sources/Jarvis/Brain/JarvisOrchestrator.swift",
@@ -72,7 +74,7 @@
     ]
   },
   "Valen-Team/open-skydive": {
-    "commit": "b70d13755dcd4d556966efe91600653bdf8cc5e4",
+    "commit": "7766f6ec4388cb014bdf62088552ba099be21a4d",
     "license": "Apache-2.0",
     "review": [
       "desktop/vision.mjs",
@@ -102,6 +104,72 @@
       "src/server/dexter_server/mlx_runner.py",
       "src/client/dexter_client/actions.py",
       "tests/interfaces/test_protocol.py"
+    ]
+  },
+  "carbongotfound/altitude": {
+    "commit": "2bc7d2fad6f7316f2bdc336d62c91a6e3daef21b",
+    "license": "Apache-2.0",
+    "review": [
+      "Sources/AltitudeCore/Agent.swift",
+      "Sources/AltitudeCore/Providers.swift"
+    ]
+  },
+  "BOT-HARI-01/opendive": {
+    "commit": "26b19480a0f2242c9326e4c28e0b4693c1092bc4",
+    "license": "MIT",
+    "review": [
+      "src/live.ts",
+      "src/core/session.ts"
+    ]
+  },
+  "saadkamal/opensky": {
+    "commit": "f4297133d033dbf7a9b4f78dccafbbd81d03b69b",
+    "license": "MIT",
+    "review": [
+      "app/local-services.js",
+      "app/providers.js"
+    ]
+  },
+  "EschatiaLabs/localdive": {
+    "commit": "31d343d46ae21ba1f02f489ed009aac0dd426ec1",
+    "license": "Apache-2.0",
+    "review": [
+      "src/localdive/providers/detect.py",
+      "src/localdive/providers/ollama.py"
+    ]
+  },
+  "bigai-nlco/Doppio": {
+    "commit": "7cf7eaf52c90ff189e0350972435280342584a7c",
+    "license": "MIT",
+    "review": [
+      "doppio/providers/gateway.py",
+      "doppio/services/session.py",
+      "doppio/services/segments.py"
+    ]
+  },
+  "bigai-nlco/GS1": {
+    "commit": "5fd603679c45762ac5f80de4a2c5a8809b0f4e37",
+    "license": "Apache-2.0",
+    "review": [
+      "docs/api.md",
+      "benchmark/latency.md"
+    ]
+  },
+  "QwenLM/Qwen-Live-Harness": {
+    "commit": "b2d17b8706b226ff7792683ecd8f050f18f9752e",
+    "license": "Apache-2.0",
+    "review": [
+      "README.md",
+      "packages/qwen-live-harness/src/memory/session.ts"
+    ]
+  },
+  "MiG-NJU/MiniSkydive": {
+    "commit": "24587d43faf23d546231d3b5f1cf4940358043d8",
+    "license": "Apache-2.0",
+    "review": [
+      "src/skydive_agent/agent/runtime.py",
+      "src/skydive_agent/context/memory.py",
+      "src/skydive_agent/audio/asr.py"
     ]
   }
 }

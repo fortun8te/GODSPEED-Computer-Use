@@ -20,6 +20,17 @@ class Evidence(unittest.TestCase):
         self.capture=ObservationCapture(self.root/"observations")
         self.dest=self.root/"dataset/evidence.sqlite"
 
+    def test_workflow_requires_repeated_checks_and_no_failure(self):
+        plan={"app":"Fixture","pin_window":True,"steps":[{"tool":"click","label":"Display"},
+              {"tool":"click","label":"Advanced"}],"done_when":{"text":"Private destination"}}
+        reply={"result":{"_meta":{"godspeed/delivery_state":"verified","godspeed/batch":{"completion":"verified"}}}}
+        for expected in [0,1]:
+            self.assertTrue(self.capture.record("batch",plan,reply,14,validated=True))
+            self.assertEqual(build(self.root)["workflow_candidates"],expected)
+        self.assertNotIn(b"Private destination",self.dest.read_bytes())
+        self.capture.record("batch",plan,{"error":{"code":-1}},10)
+        self.assertEqual(build(self.root)["workflow_candidates"],0)
+
     def test_receipt_not_acknowledgement(self):
         args={"app":"secret-app","goal":"private name","done_when":{"text":"confidential"}}
         response={"result":{"_meta":{"godspeed/delivery_state":"verified","godspeed/handoff":{"verified":1}}}}
