@@ -1885,6 +1885,32 @@ class Session:
                 self._pending.append(None)
                 self._condition.notify_all()
 
+    def interrupt(self, packet):
+        """A trusted host can stop its current request without waiting behind it."""
+        if (not isinstance(packet, dict) or set(packet) != {"jsonrpc", "method", "params"}
+                or packet["jsonrpc"] != "2.0" or packet["method"] != "notifications/godspeed/interrupt"):
+            return False
+        args = packet["params"]
+        if not isinstance(args, dict) or set(args) != {"requestId", "transcript", "final"}:
+            return False
+        ident, text = args["requestId"], args["transcript"]
+        if (type(ident) not in (int, str) or args["final"] is not True
+                or not isinstance(text, str) or len(text) > 64 or not text.isprintable()):
+            return False
+        phrase = text.strip().lower()
+        if phrase.endswith((".", "!", "?")):
+            phrase = phrase[:-1]
+        if phrase not in {"stop", "cancel", "annuleer", "stop nu", "stop now", "please stop", "stop alsjeblieft"}:
+            return False
+        # Compare and signal under the same lock. Never retain a transcript,
+        # resolve an implicit "latest" request, or cancel queued work.
+        with self._condition:
+            job = self._active
+            if job is None or job.ident != ident or job.cancel.is_set():
+                return False
+            job.cancel.set()
+            return True
+
     def cancel(self, ident):
         if type(ident) not in (int, str):
             return False

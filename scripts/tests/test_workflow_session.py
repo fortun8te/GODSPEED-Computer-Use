@@ -92,6 +92,25 @@ class WorkflowSession(unittest.TestCase):
             time.sleep(.005)
         self.assertTrue((self.root/"start").exists())
 
+    def test_spoken_interrupt_is_final_scoped_and_out_of_band(self):
+        def event(**kw):
+            return {"jsonrpc":"2.0","method":"notifications/godspeed/interrupt",
+                    "params":dict({"requestId":1,"transcript":"Stop nu!","final":True}, **kw)}
+        self.assertFalse(self.session.interrupt(event()))
+        self.start(1)
+        self.start(2, "query")
+        for bad in [event(requestId=2), event(requestId=True), event(requestId="1"), event(final=False),
+                    event(final=1), event(extra=True), dict(event(), id=3), event(transcript="stop and send"),
+                    event(transcript="don't stop"), event(transcript="stop\n"), event(transcript="x"*65)]:
+            self.assertFalse(self.session.interrupt(bad))
+        self.assertTrue(self.session.interrupt(event()))
+        self.assertFalse(self.session.interrupt(event()))
+        first = self.results.get(timeout=1.5)
+        self.assertEqual(first["id"],1)
+        self.assertEqual(first["result"]["_meta"]["godspeed/delivery_state"],"outcome_unknown")
+        self.assertEqual(self.results.get(timeout=1)["id"],2)
+        self.assertNotIn("Stop nu", (self.root/"cancel").read_text())
+
     def test_running_cancellation_reaches_exact_child_and_discards_late_packet(self):
         self.start("slow")
         self.start(2, "query")

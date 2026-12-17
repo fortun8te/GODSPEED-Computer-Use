@@ -5,7 +5,8 @@ import Foundation
 enum ModelHelperPolicy {
     static let environmentKey = "OPEN_COMPUTER_USE_MODEL_HELPERS"
 
-    static var isEnabled: Bool { isEnabled(environment: GodspeedSettings.environment) }
+    @TaskLocal static var inference: HandoffInference = .auto
+    static var isEnabled: Bool { inference != .rules && isEnabled(environment: GodspeedSettings.environment) }
 
     /// Preserve existing configurations unless the caller explicitly opts out.
     static func isEnabled(environment: [String: String]) -> Bool {

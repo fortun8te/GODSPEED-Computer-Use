@@ -96,22 +96,50 @@ def evaluate(path):
         print('Offline check only. No settings changed.')
 
 
+def revisions(output, release):
+    refs = {}
+    for line in output.splitlines():
+        sha, name = line.split()
+        if name in refs or not re.fullmatch('[a-f0-9]{40}', sha):
+            raise ValueError('invalid revision or duplicate ref')
+        refs[name] = sha
+    if 'HEAD' not in refs:
+        raise ValueError('missing HEAD')
+    if not release:
+        return refs['HEAD'], None, None
+    tags = {name[10:]: sha for name, sha in refs.items() if re.fullmatch(r'refs/tags/v[0-9]+[.][0-9]+[.][0-9]+', name)}
+    if release not in tags:
+        raise ValueError('missing reviewed release')
+    latest = max(tags, key=lambda version: tuple(map(int,version[1:].split('.'))))
+    return refs['HEAD'], refs.get('refs/tags/'+release+'^{}', tags[release]), latest
+
+
 def upstream():
-    drift = False
+    drift = failed = False
     for repo, item in json.loads((HERE/'upstreams.json').read_text(),object_pairs_hook=unique).items():
         if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repo) or not re.fullmatch('[a-f0-9]{40}',item['commit']):
             raise ValueError('invalid upstream record')
-        out = subprocess.check_output(['git','ls-remote','--exit-code','https://github.com/'+repo+'.git','HEAD'],
-                                      text=True,timeout=25,env=dict(os.environ,GIT_TERMINAL_PROMPT='0'))
-        latest = out.split()[0]
-        if not re.fullmatch('[a-f0-9]{40}',latest):
-            raise ValueError('unrecognized revision')
-        changed = latest != item['commit']
+        release = item.get('release')
+        try:
+            refs = ['HEAD'] + (['refs/tags/v*'] if release else [])
+            out = subprocess.check_output(['git','ls-remote','--exit-code','https://github.com/'+repo+'.git',*refs],
+                                          text=True,timeout=25,env=dict(os.environ,GIT_TERMINAL_PROMPT='0'))
+            head, tagged, newest = revisions(out, release)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            print(repo, 'check failed', error, file=sys.stderr)
+            failed = True
+            continue
+        changed = head != item['commit']
+        if release:
+            print(repo, 'latest stable', newest, 'reviewed tag', release,
+                  'matches' if tagged == item['commit'] else 'MOVED')
+            changed |= newest != release or tagged != item['commit']
         drift |= changed
-        print(repo,latest,'review' if changed else 'unchanged')
+        print(repo,head,'review' if changed else 'unchanged')
         if changed:
-            print('https://github.com/'+repo+'/compare/'+item['commit']+'...'+latest)
-    return 2 if drift else 0
+            print('https://github.com/'+repo+'/compare/'+item['commit']+'...'+head)
+            print('Review',item['license'],*item['review'])
+    return 1 if failed else 2 if drift else 0
 
 
 def main():

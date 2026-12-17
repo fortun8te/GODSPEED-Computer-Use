@@ -17,6 +17,15 @@ class ProviderContract(unittest.TestCase):
     def read(self, rows):
         return check.validate(b'\n'.join(json.dumps(r).encode() for r in rows),self.cases)
 
+    def test_tag_identity_and_stable_version_order(self):
+        a,b = 'a'*40, 'b'*40
+        refs = f"{a} HEAD\n{b} refs/tags/v0.9.0\n{a} refs/tags/v0.9.0^{{}}\n{b} refs/tags/v0.10.0\n{b} refs/tags/v1.0.0-rc1"
+        self.assertEqual(check.revisions(refs,'v0.9.0'), (a,a,'v0.10.0'))
+        self.assertEqual(check.revisions(refs,'v0.10.0'), (a,b,'v0.10.0'))
+        for malformed in [refs+'\n'+a+' HEAD', 'bad HEAD', '', f'{a} HEAD']:
+            with self.assertRaises(ValueError):
+                check.revisions(malformed,'v0.9.0')
+
     def test_export_is_synthetic_and_blind(self):
         self.assertTrue(all(set(c)=={'v','bank','id','goal'} for c in self.cases))
         self.assertEqual(len({c['bank'] for c in self.cases}),1)

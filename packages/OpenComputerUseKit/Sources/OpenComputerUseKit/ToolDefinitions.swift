@@ -168,6 +168,7 @@ public enum ToolDefinitions {
                 properties: [
                     "app": stringProperty(description: "App name"),
                     "window_id": observedWindowIDProperty(),
+                    "inference": ["type": "string", "enum": ["rules", "text", "auto"], "description": "Limit handoff to rules, local text scoring, or configured local vision."],
                     "goal": stringProperty(description: "One bounded subtask, one sentence"),
                     "done_when": ["type": ["object", "array"], "items": ["type": "object"], "description": "Check text, field, absence or file. Turn on/off needs one matching control and state checked/unchecked."],
                     "values": ["type": "object", "description": "Text to type, field name to text: {\"Name\": \"Ann\"}", "additionalProperties": ["type": "string"]],

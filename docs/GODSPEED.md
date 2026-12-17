@@ -9,6 +9,22 @@ The desktop implementation lives in `packages/OpenComputerUseKit`. See the [veri
 [Evaluate a new intent provider](../scripts/skydive/README.md) using the offline comparison and release checklist. The optional switch phrase adapter adds “Switch on Grid”, “Set Grid to off” and “Schakel Raster in” to handoff. It requires the same typed checked or unchecked condition as the core route. The default installation uses core only.
 
 
+With `intent_mode` enabled, a native handoff also recognizes “Could you select the Display tab?”, “Kun je tabblad Display tonen?”, “Enable Grid” and “Wil je Grid aanzetten?”. These go through the existing tab and switch checks. A one-page scroll such as “Scroll down” or “Kun je naar boven scrollen?” needs a complete numbered window, one enabled AX scroll area and an observable result. A missing result stops the request after one attempt. A compound scroll request is refused. Use a batch for multi-step navigation.
+
+```json
+{"app":"Example","window_id":12,"goal":"Scroll down","done_when":{"text":"Shipping details"},"inference":"rules"}
+```
+
+Choose the least evidence the handoff needs. The `inference` argument can tighten the saved `handoff_inference` setting. The process environment can override the file through `OPEN_COMPUTER_USE_HANDOFF_INFERENCE`. The global model helper switch still wins.
+
+| Mode | Allowed for this handoff |
+| --- | --- |
+| rules | Exact actions, checked recipes and local verification. Unresolved choices escalate without model scoring. |
+| text | Also permits loopback text ranking. Suppresses helper images and the visual retry. |
+| auto | Existing default. Also permits the configured local vision path when enabled. |
+
+The limit scopes helper inference during a native handoff. Local observation, OCR, client-visible results and separate tools have their own settings. The caller still pays for its own model. See [session interrupts](../integrations/ardia/README.md#interrupt-a-running-request) for host integration.
+
 Use `query` for one known control. On a first scan, `get_app_state` returns the available tree. For another read of the same window use `compact: true` and the observed `window_id`. With stable indexes and batch diffs enabled, Godspeed sends a smaller change summary when possible. Set `diff: true` to request this on an unpinned read or `diff: false` for a fresh listing. A different process, title or window, an incomplete snapshot, unstable indexes, an image or an explicit ref request keeps the full reply. Change summaries affect only the outgoing text. All checks still run against the full observation.
 
 For one known native tab with a visible result, use a single handoff.

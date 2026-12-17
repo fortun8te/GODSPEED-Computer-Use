@@ -196,6 +196,27 @@ class InstalledProxyWorkflows(unittest.TestCase):
         self.assertEqual(self.reply()["id"], 1)
         self.assertEqual(self.reply()["id"], 3)
 
+    def test_spoken_stop_does_not_dispatch_second_backend(self):
+        self.send("owned", "batch", {"steps":[{"tool":"query","app":"Finder","text":"Fixture"},
+            {"tool":"browser","action":"open","url":"https://example.test"}]})
+        deadline = time.monotonic() + 3
+        while not (self.root / "native-started").exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue((self.root / "native-started").exists())
+        event = {"jsonrpc":"2.0","method":"notifications/godspeed/interrupt",
+                 "params":{"requestId":"owned","transcript":"Please stop!", "final":True}}
+        self.process.stdin.write((json.dumps(event)+"\n").encode())
+        self.process.stdin.flush()
+        try:
+            packet = self.reply()
+            self.assertEqual(packet["id"], "owned")
+            self.assertTrue(packet["result"]["isError"])
+            self.assertIn("1 later step", packet["result"]["content"][0]["text"])
+            self.assertNotIn("Please stop", json.dumps(packet))
+            self.assertFalse((self.root / "browser-actions").exists())
+        finally:
+            (self.root / "release").touch()
+
     def test_running_cancellation_stops_before_next_backend(self):
         self.send(1, "batch", {"steps":[{"tool":"query","app":"Finder","text":"Fixture"},{"tool":"browser","action":"open","url":"https://example.test"}]})
         deadline = time.monotonic() + 3

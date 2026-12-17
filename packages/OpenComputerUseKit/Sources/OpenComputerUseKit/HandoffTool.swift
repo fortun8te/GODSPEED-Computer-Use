@@ -45,6 +45,8 @@ enum HandoffTool {
         var expectedValues: [String: String] = [:]
         var documentPath: String? = nil
         var toggle: ToggleIntent? = nil
+        var scrollDirection: String? = nil
+        var inference: HandoffInference = .auto
     }
 
     struct ToggleIntent: Equatable {
@@ -87,8 +89,25 @@ enum HandoffTool {
         guard let app = (arguments["app"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty else {
             throw ComputerUseError.invalidArguments("handoff needs \"app\"")
         }
-        guard let goal = (arguments["goal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !goal.isEmpty else {
+        guard var goal = (arguments["goal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !goal.isEmpty else {
             throw ComputerUseError.invalidArguments("handoff needs \"goal\" (one bounded subtask)")
+        }
+        let environment = GodspeedSettings.environment
+        let inference = try HandoffInference.resolve(arguments["inference"], saved: environment["OPEN_COMPUTER_USE_HANDOFF_INFERENCE"])
+        var direction: String?
+        let command = LocalCommand.classify(goal)
+        if command == .stop { throw ComputerUseError.notSent("Stop is a session command. Cancel the running request.") }
+        let mode = LocalIntentRouter.Mode(rawValue: environment["OPEN_COMPUTER_USE_INTENT_MODE"] ?? "") ?? .off
+        if mode == .shadow, command != nil { ToolTelemetry.current?.add("command_shadow") }
+        if mode == .enabled, let command {
+            guard ["values", "expected_values", "document_path", "line_ending"].allSatisfy({ arguments[$0] == nil }) else {
+                throw ComputerUseError.notSent("Use a separate instruction for navigation and edits.")
+            }
+            switch command {
+            case .named(let canonical): goal = canonical
+            case .scroll(let value): direction = value
+            case .unclear, .stop: throw ComputerUseError.notSent("Give one unambiguous navigation command.")
+            }
         }
         var doneWhen = try DoneCheck.parse(arguments["done_when"])
         let toggle = try ToggleIntent.parse(goal: goal, checks: doneWhen)
@@ -165,7 +184,8 @@ enum HandoffTool {
         let steps = Int(min(Double(maxStepsCap), max(1, number("max_steps") ?? Double(defaultMaxSteps))))
         let budget = min(timeBudgetCap, max(5, number("time_budget_s") ?? defaultTimeBudget))
         return Request(app: app, goal: goal, doneWhen: doneWhen, values: values, maxSteps: steps, timeBudget: budget,
-                       windowID: try validatedQueryWindowID(arguments["window_id"]), expectedValues: expectedValues, documentPath: documentPath, toggle: toggle)
+                       windowID: try validatedQueryWindowID(arguments["window_id"]), expectedValues: expectedValues, documentPath: documentPath, toggle: toggle,
+                       scrollDirection: direction, inference: inference)
     }
 
     /// Pinned handoffs need positive evidence of the requested window on every observation.
@@ -490,6 +510,13 @@ enum HandoffTool {
     }
 
     static func exactAction(request: Request, controls: [Control], tried: Set<String>) -> Candidate? {
+        if let direction = request.scrollDirection {
+            let areas = controls.filter { $0.role == "scroll area" }
+            guard tried.isEmpty, areas.count == 1, let area = areas.first, !area.disabled else { return nil }
+            return Candidate(id: "", kind: .scroll, text: "scroll " + direction, tool: "scroll",
+                             arguments: ["direction": direction, "pages": 1, "element_index": String(area.index)],
+                             risky: false, key: "scroll|" + direction, targetRole: "scroll area")
+        }
         if let tab = tabIntent(request.goal) {
             return tabAction(tab, request: request, controls: controls, tried: tried)
         }
@@ -835,7 +862,7 @@ enum HandoffTool {
         func hasTime() -> Bool { deps.now() < deadline }
         let typedForm = isTypedForm(request)
         let tab = tabIntent(request.goal)
-        let explicitClick = tab != nil || explicitClickLabel(request.goal) != nil
+        let exactOnly = request.scrollDirection != nil || tab != nil || explicitClickLabel(request.goal) != nil
         var targetWindow = request.windowID
         var targetProcess: String?
         func readState() -> String? {
@@ -945,8 +972,8 @@ enum HandoffTool {
         }
         if RequestCancellation.requested { return cancelled() }
         initialHadMissing = true
-        if tab != nil && (targetWindow == nil || targetProcess == nil || !DoneCheck.supportsAbsenceCheck(state)) {
-            return finish(.escalate, "Tab navigation needs a complete numbered window. Inspect the tab first.",
+        if (tab != nil || request.scrollDirection != nil) && (targetWindow == nil || targetProcess == nil || !DoneCheck.supportsAbsenceCheck(state)) {
+            return finish(.escalate, "Navigation needs a complete numbered window. Inspect the target first.",
                           initial: initial, latest: state)
         }
         var initialControls = deps.controls(state)
@@ -971,8 +998,8 @@ enum HandoffTool {
             }
         }
         var initialExact = exactAction(request: request, controls: initialControls, tried: tried)
-        if initialExact == nil, explicitClick {
-            return finish(.escalate, "the exact click target or supplied fields could not be confirmed; no action was sent",
+        if initialExact == nil, exactOnly {
+            return finish(.escalate, "the exact target or supplied fields could not be confirmed; no action was sent",
                           initial: initial, latest: state)
         }
         if initialExact == nil, request.expectedValues.isEmpty, request.windowID == nil, let replayed = deps.replay(state) {
@@ -1022,8 +1049,8 @@ enum HandoffTool {
             }
             let controls = number == 1 ? initialControls : deps.controls(state)
             let exact = number == 1 ? initialExact : exactAction(request: request, controls: controls, tried: tried)
-            if exact == nil, explicitClick {
-                return finish(.escalate, "the requested click was already attempted or its target changed; inspect before continuing",
+            if exact == nil, exactOnly {
+                return finish(.escalate, "the requested action was already attempted or its target changed; inspect before continuing",
                               initial: initial, latest: state)
             }
             if exact == nil, !request.expectedValues.isEmpty {
@@ -1047,7 +1074,7 @@ enum HandoffTool {
             } else if !options.isEmpty, options.allSatisfy(\.risky) {
                 decision = .escalate("the only available actions are risky")
             } else {
-                if !options.isEmpty, deps.allowsModelChoices {
+                if !options.isEmpty, request.inference != .rules, deps.allowsModelChoices {
                     let history = steps.suffix(4).joined(separator: "\n")
                     let targets = options.compactMap { Int($0.arguments["element_index"] as? String ?? "") }
                     let view = RefereeView.prepare(state: state, goal: request.goal, doneWhen: doneSummary,
@@ -1183,6 +1210,12 @@ extension ComputerUseToolDispatcher {
     /// The `handoff` tool uses a window-bound background call for every mutation.
     func runHandoff(arguments: [String: Any], readFixtureState: (() -> String?)? = nil) throws -> ToolCallResult {
         let request = try HandoffTool.parse(arguments)
+        return try ModelHelperPolicy.$inference.withValue(request.inference) {
+            try executeHandoff(request, arguments: arguments, readFixtureState: readFixtureState)
+        }
+    }
+
+    private func executeHandoff(_ request: HandoffTool.Request, arguments: [String: Any], readFixtureState: (() -> String?)?) throws -> ToolCallResult {
         guard request.app.lowercased() != "browser" else {
             throw ComputerUseError.invalidArguments("Handoff ranks native Mac actions. For websites, use browser read and a batch with an observable done_when.")
         }
@@ -1205,6 +1238,10 @@ extension ComputerUseToolDispatcher {
             if readFixtureState == nil, let tab = HandoffTool.tabIntent(request.goal) {
                 guard let id = HandoffTool.observedWindowID(in: state) else { return [] }
                 return service.handoffTabControls(app: app, windowID: id, name: tab)
+            }
+            if readFixtureState == nil, request.scrollDirection != nil {
+                guard let id = HandoffTool.observedWindowID(in: state) else { return [] }
+                return service.handoffScrollControls(app: app, windowID: id)
             }
             let parsed = HandoffTool.parseControls(state)
             guard readFixtureState == nil, !request.values.isEmpty,
@@ -1284,6 +1321,13 @@ extension ComputerUseToolDispatcher {
                           candidate.arguments["element_index"] as? String == String(target.index) else {
                         return HandoffTool.ActResult(ok: false, message: "Tab changed before dispatch.",
                                                      delivery: .notSent, refused: true)
+                    }
+                }
+                if readFixtureState == nil, request.scrollDirection != nil {
+                    let fresh = service.handoffScrollControls(app: app, windowID: window)
+                    guard fresh.count == 1, let area = fresh.first,
+                          candidate.arguments["element_index"] as? String == String(area.index) else {
+                        return .init(ok: false, message: "Scroll area changed.", delivery: .notSent, refused: true)
                     }
                 }
                 var args = candidate.arguments

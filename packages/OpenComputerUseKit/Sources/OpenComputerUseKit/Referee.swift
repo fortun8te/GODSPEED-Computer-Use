@@ -18,7 +18,8 @@ enum Referee {
         guard ModelHelperPolicy.isEnabled,
               let raw = environment("OPEN_COMPUTER_USE_REFEREE_URL"), !raw.isEmpty else { return nil }
         // Without a scheme and host ("127.0.0.1:8765") URL(string:) gives a URL no request can use.
-        guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+        guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
+              ModelHelperPolicy.inference == .auto || HelperAutoStarter.isLoopback(url) else { return nil }
         return url
     }
 
@@ -161,9 +162,9 @@ enum Referee {
             "result": result,
             "view": RefereeSummary.clip(summary, to: maxViewCharacters),
         ]
-        if HelperAutoStarter.isLoopback(baseURL) { body["image_base64"] = imageBase64 }
+        if ModelHelperPolicy.inference == .auto, HelperAutoStarter.isLoopback(baseURL) { body["image_base64"] = imageBase64 }
         let started = ProcessInfo.processInfo.systemUptime
-        let reply = HelperHTTP.postJSON(baseURL.appendingPathComponent("decide"), body: body, timeout: wait)
+        let reply = HelperHTTP.postJSON(baseURL.appendingPathComponent("decide"), body: body, timeout: wait, followRedirects: false)
         ToolTelemetry.current?.recordHelper("decide", startedAt: started, image: body["image_base64"] != nil, reply: reply)
         // Learning row (see LearningLog): the view sent and the answer, or a timeout. Never changes the verdict.
         recordDecision(kind: "decide", view: body["view"] as? String ?? "", options: [], reply: reply,
@@ -219,7 +220,7 @@ enum Referee {
     private static let pictureCapabilities = RefereePictureCapabilityCache()
 
     static func picture(url: URL?, state: String, remaining: TimeInterval?, allowRichTree: Bool = false, thin: Bool? = nil, capture: () -> Data?) -> String? {
-        guard ModelHelperPolicy.isEnabled, !RequestCancellation.requested else { return nil }
+        guard ModelHelperPolicy.inference == .auto, ModelHelperPolicy.isEnabled, !RequestCancellation.requested else { return nil }
         return RefereePicture.attachment(url: url, visionEnabled: VisionFallback.isEnabled, state: state, remaining: remaining,
             supportsPictures: { url, timeout in
                 pictureCapabilities.supports(url, now: ProcessInfo.processInfo.systemUptime) {
@@ -241,9 +242,9 @@ enum Referee {
             "screen": RefereeSummary.clip(screen, to: maxViewCharacters),
             "options": options.map { ["id": $0.id, "text": $0.text] },
         ]
-        if HelperAutoStarter.isLoopback(baseURL) { body["image_base64"] = imageBase64 }
+        if ModelHelperPolicy.inference == .auto, HelperAutoStarter.isLoopback(baseURL) { body["image_base64"] = imageBase64 }
         let started = ProcessInfo.processInfo.systemUptime
-        let reply = HelperHTTP.postJSON(baseURL.appendingPathComponent("choose"), body: body, timeout: wait)
+        let reply = HelperHTTP.postJSON(baseURL.appendingPathComponent("choose"), body: body, timeout: wait, followRedirects: false)
         ToolTelemetry.current?.recordHelper("choose", startedAt: started, image: body["image_base64"] != nil, reply: reply)
         let learning = LearningLog.shared
         if learning.isEnabled {

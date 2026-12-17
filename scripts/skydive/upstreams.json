@@ -1,6 +1,49 @@
 {
-  "Anil-matcha/open-skydive": {"commit":"2cf394e8f935f0ac3c2e3b9047c1d0f1460cc88b","license":"MIT","review":["protocol/openskydive-protocol.v1.json","src/openskydive/act/interrupt.py","app/Sources/OpenSkydiveClient/Executor.swift"]},
-  "pvasylets/DiveSky": {"commit":"0670ed0ed5968de770c50922a3152a19e5b5ac6c","license":"MIT","review":["Sources/DiveSkyCore/NavigationClassifier.swift","Sources/DiveSkyCore/IntentRouter.swift"]},
-  "ThinkFlowLab/openSkydive": {"commit":"5a980b1c08d52f930c5137463548d7e23bcbe09b","license":"Apache-2.0","review":["src/core/shortcutRouter.ts","src/core/protocol.ts","protocol/fixtures.jsonl"]},
-  "Nexting-ai/open-skydive-bench": {"commit":"465705bb2d38bec4db9cf9b75c4a9852081ae0f9","license":"MIT","review":["Skydive-v2/adapters.md","Skydive-v2/protocol.md","InterruptionBench.swift"]}
+  "Anil-matcha/open-skydive": {
+    "commit": "2cf394e8f935f0ac3c2e3b9047c1d0f1460cc88b",
+    "license": "MIT",
+    "review": [
+      "protocol/openskydive-protocol.v1.json",
+      "src/openskydive/act/interrupt.py",
+      "app/Sources/OpenSkydiveClient/Executor.swift"
+    ]
+  },
+  "pvasylets/DiveSky": {
+    "commit": "b47f58d1803210494dab5cf9ad069bfbcd09bb76",
+    "license": "MIT",
+    "review": [
+      "Sources/DiveSkyCore/NavigationClassifier.swift",
+      "Sources/DiveSkyCore/IntentRouter.swift"
+    ]
+  },
+  "ThinkFlowLab/openSkydive": {
+    "commit": "a4738ad1bc01ba22d5305ee55565b77ed58a9e69",
+    "license": "Apache-2.0",
+    "review": [
+      "src/core/shortcutRouter.ts",
+      "src/core/protocol.ts",
+      "protocol/fixtures.jsonl"
+    ]
+  },
+  "Nexting-ai/open-skydive-bench": {
+    "commit": "465705bb2d38bec4db9cf9b75c4a9852081ae0f9",
+    "license": "MIT",
+    "review": [
+      "Skydive-v2/adapters.md",
+      "Skydive-v2/protocol.md",
+      "InterruptionBench.swift"
+    ]
+  },
+  "walidboulanouar/freefall": {
+    "commit": "8fc22dd0255aebf05d1aa777dd2920ebdcdd472a",
+    "license": "MIT",
+    "release": "v0.3.0",
+    "review": [
+      "src/freefall/instant.py",
+      "src/freefall/first_model.py",
+      "src/freefall/live/agent.py",
+      "clients/core/src/consent.rs",
+      "BENCHMARKS.md"
+    ]
+  }
 }

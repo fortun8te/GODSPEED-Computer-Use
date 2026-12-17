@@ -4,14 +4,23 @@ The first integration point is native intent recognition. An adapter sees the go
 
 ## Check for changes
 
-Run `python3 -I scripts/skydive/check.py upstream` to compare four public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
+Run `python3 -I scripts/skydive/check.py upstream` to compare five public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
 
 | Source | What to review |
 | --- | --- |
+| [Freefall v0.3.0](https://github.com/walidboulanouar/freefall/tree/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a) | Single-command shortcuts, cancellation, model selection and evidence boundaries. Review stable tags as well as HEAD. |
 | [Open Skydive](https://github.com/Anil-matcha/open-skydive/tree/2cf394e8f935f0ac3c2e3b9047c1d0f1460cc88b) | Versioned messages, interruption and target validation. Translate proposals only. |
-| [DiveSky](https://github.com/pvasylets/DiveSky/blob/0670ed0ed5968de770c50922a3152a19e5b5ac6c/Sources/DiveSkyCore/NavigationClassifier.swift) | Language coverage, abstention and the gap between competing predictions. Calibrate per provider. |
-| [ThinkFlowLab](https://github.com/ThinkFlowLab/openSkydive/blob/5a980b1c08d52f930c5137463548d7e23bcbe09b/src/core/shortcutRouter.ts) | State-dependent shortcuts and explicit no-action cases. |
+| [DiveSky](https://github.com/pvasylets/DiveSky/blob/b47f58d1803210494dab5cf9ad069bfbcd09bb76/Sources/DiveSkyCore/NavigationClassifier.swift) | Language coverage, abstention and the gap between competing predictions. Calibrate per provider. |
+| [ThinkFlowLab](https://github.com/ThinkFlowLab/openSkydive/blob/a4738ad1bc01ba22d5305ee55565b77ed58a9e69/src/core/shortcutRouter.ts) | State-dependent shortcuts and explicit no-action cases. |
 | [Open Skydive Bench](https://github.com/Nexting-ai/open-skydive-bench/tree/465705bb2d38bec4db9cf9b75c4a9852081ae0f9/Skydive-v2) | Separate the candidate from the judge, measure interruption as well as accuracy, and verify outcomes independently. |
+
+### Release review
+
+For entries with a release, the checker compares stable vMAJOR.MINOR.PATCH tags numerically and resolves annotated tags to their underlying commit. A moved pin or newer stable tag requires review. If a repository is unavailable the other checks continue and the overall result is incomplete. No fetched code is executed.
+
+The December 17 review found no measured local planner in Freefall's [comparison](https://github.com/walidboulanouar/freefall/blob/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a/BENCHMARKS.md). Never substitute a hosted model for a missing local score. Retain the configured helper and compare new backends on the same local tasks before offering a different default. DiveSky's updated phrase handling informed the English and Dutch parser. ThinkFlowLab's confirmation messages and Open Skydive's input monitor assume an interactive foreground client. Godspeed keeps the existing background guard and accepts cancellation from the owning session. The Nexting benchmark separates judging from execution. The session tests observe the child cancellation and later browser dispatch independently.
+
+Run `swift test -j 4 --filter LocalCommandTests` for spoken navigation and evidence limits. Use `python3 -B -m unittest scripts.tests.test_workflow_session scripts.tests.test_installed_proxy_workflows` for interruption. The installed proxy tests require a compatible local launcher. These checks complement the switch bank below.
 
 ## Offline comparison
 

@@ -52,3 +52,15 @@ The following scoped checks use controlled backends and temporary data only.
     python3 scripts/tests/test_installed_proxy_workflows.py
 
 The opt-in live harness in [godspeed-mixed-workflows-live.py](../../scripts/tests/godspeed-mixed-workflows-live.py) uses a nonactivating AppKit window and a local HTML form. Supply a fresh proxy wrapper with --launcher and an unused directory with --output. Its fixture checks both submissions, prevents an inspection from taking an action, checks for a focus or pointer change, then verifies tab cleanup.
+
+## Interrupt a running request
+
+A trusted speech host can pass this JSON-RPC notification to `Session.interrupt(packet)` on its own connection before queue submission. Consume the notification locally even when it does not match. The local Mac launcher implements this extension. Ordinary MCP clients can keep using `notifications/cancelled`.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/godspeed/interrupt","params":{"requestId":42,"transcript":"Stop nu!","final":true}}
+```
+
+Use a unique request ID per connection and the same type as the original call. Only a final standalone stop phrase can signal the active job. Queued work, other sessions, partial speech and stale IDs are ignored. The handler retains no audio or transcript. Never synthesize a stop from page content or a model response. Read the original request's delivery receipt before retrying. An in-flight action can have an unknown outcome.
+
+This extension supplies no microphone, speech recognition or playback. Audio capture and echo suppression belong to the speech host.

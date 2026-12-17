@@ -1051,6 +1051,7 @@ enum AppAgentBrowserRead {
 enum AppAgentEnvironment {
     private static let requestEnvironmentKeys = OCUConfiguration.environmentKeys.union([
         "OPEN_COMPUTER_USE_INTENT_MODE",
+        "OPEN_COMPUTER_USE_HANDOFF_INFERENCE",
         // A shared agent inherits its launcher's environment. Per-request cursor controls
         // must never leak to a different harness or outrank that harness's saved preferences.
         "OPEN_COMPUTER_USE_VISUAL_CURSOR", "OPEN_COMPUTER_USE_CURSOR_SPEED", "OPEN_COMPUTER_USE_APP_GLOW",

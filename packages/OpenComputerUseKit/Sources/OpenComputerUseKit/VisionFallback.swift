@@ -10,7 +10,7 @@ enum VisionFallback {
     static let accurateOCRMaxSide = 2560
     /// Read per request (L6): the settings file and each caller's options can change it.
     static var baseURL: URL? {
-        guard ModelHelperPolicy.isEnabled else { return nil }
+        guard ModelHelperPolicy.inference == .auto, ModelHelperPolicy.isEnabled else { return nil }
         return localURL(GodspeedSettings.environment["OPEN_COMPUTER_USE_VISION_URL"])
     }
 

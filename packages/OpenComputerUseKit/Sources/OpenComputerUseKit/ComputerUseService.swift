@@ -2875,6 +2875,20 @@ public final class ComputerUseService {
         return documentURL.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
+    func handoffScrollControls(app: String, windowID: UInt32) -> [HandoffTool.Control] {
+        guard let snapshot = snapshotsByApp[app.lowercased()], snapshot.observedWindowID == windowID,
+              let window = snapshot.windowElement,
+              DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n")) else { return [] }
+        let areas = snapshot.elements.values.filter { $0.role == "AXScrollArea" }
+        guard areas.count == 1, let record = areas.first, let element = record.element,
+              stringValue(of: element, attribute: kAXRoleAttribute) == "AXScrollArea",
+              SnapshotBuilder.belongsToWindow(element, window: window) else { return [] }
+        var enabled: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success,
+              enabled as? Bool == true else { return [] }
+        return [.init(index: record.index, role: "scroll area", label: "", value: nil, disabled: false)]
+    }
+
     /// Never authorize navigation from text that only looks like a numbered tab.
     /// Require the actual AX role, window, current title and selection state.
     func handoffTabControls(app: String, windowID: UInt32, name: String) -> [HandoffTool.Control] {
