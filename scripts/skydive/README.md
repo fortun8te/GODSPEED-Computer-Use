@@ -64,6 +64,6 @@ The test runs the real Swift routing and switch validation against synthetic che
 
 ## Recurring review
 
-Run `python3 -IB scripts/skydive/review.py` to refresh the private review file at `~/.godspeed/research/upstream-status.json`. It checks Git references and runs the existing offline contracts. A new revision is a research lead. Keep the prior pin until reviewing the code. A check failure exits nonzero. The installed command routine runs every Monday at 10:00 Amsterdam.
+Run `python3 -IB scripts/skydive/review.py` to refresh the private review file at `~/.godspeed/research/upstream-status.json`. It checks Git references and runs the existing offline contracts. A new revision is a research lead. Keep the prior pin until reviewing the code. A check failure exits nonzero. The weekly routine is paused. Use the command on demand.
 
 The expanded list covers [Doppio](https://github.com/bigai-nlco/Doppio), [GS1](https://github.com/bigai-nlco/GS1), [Qwen Live Harness](https://github.com/QwenLM/Qwen-Live-Harness), [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive), [Altitude](https://github.com/carbongotfound/altitude), [Opendive](https://github.com/BOT-HARI-01/opendive), [OpenSky](https://github.com/saadkamal/opensky) and [LocalDive](https://github.com/EschatiaLabs/localdive). See the [architecture review](../../docs/fast-paths.md).

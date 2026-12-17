@@ -1294,10 +1294,7 @@ final class CursorStage {
         let art = PureCursorArt.rect(tip: tip, unit: pointer)
         var areas = [art.insetBy(dx: -2, dy: -2)]
         let width = min(160, max(52, view.estimatedLabelWidth + 26))
-        let control = restingAnchor?.controlSize.flatMap { size in
-            size.height <= 68 ? CGRect(x: tip.x - size.width / 2, y: tip.y - size.height / 2,
-                                       width: size.width, height: size.height) : nil
-        }
+        let control = restingAnchor?.controlBounds(at: tip)
         if let position = CursorCaption.place(tip: tip, pointerSize: art.width, width: width,
             height: PureCursorLook.tagHeight, viewport: viewport, target: control, reserved: exclusions) {
             areas.append(position.frame.insetBy(dx: -4, dy: -2))
@@ -1421,6 +1418,10 @@ final class CursorStage {
             waitingTarget = nil
             thinkingTimer?.invalidate()
             thinkingTimer = nil
+            if status?.kind == .hovering {
+                // A dwell is active work. Start the idle interval at release.
+                scheduleHide(after: activeSettings.idleHideDelay)
+            }
             if status?.kind == .thinking {
                 clearStatus()
                 if !isBusy && isVisible { resumeIdle(at: CACurrentMediaTime()) }
@@ -2239,12 +2240,7 @@ final class CursorStage {
             || (SoftwareCursorGlyphRenderer.style == .pure && visibleIndicator?.feedback == .typing)
         cursorView.status = statusFrame
         cursorView.accessoryWidth = extra
-        let targetBounds = restingAnchor?.controlSize.flatMap { size -> CGRect? in
-            guard restingTipPosition != nil, size.width.isFinite, size.height.isFinite,
-                  size.width > 0, size.height > 0, size.height <= 68 else { return nil }
-            let hot = artwork.geometry.tipAnchor
-            return CGRect(x: hot.x - size.width / 2, y: hot.y - size.height / 2, width: size.width, height: size.height)
-        }
+        let targetBounds = restingTipPosition == nil ? nil : restingAnchor?.controlBounds(at: artwork.geometry.tipAnchor)
         let labelMoved = cursorView.labelViewport != labelViewport || statusChanged || cursorView.targetBounds != targetBounds
             || cursorView.indicator != visibleIndicator || cursorView.awaitingDrop != awaitingDrop
         cursorView.travel = travel
@@ -2361,7 +2357,7 @@ final class CursorStage {
             MainActor.assumeIsolated {
                 hideTimer = nil
                 // Work still queued or playing owns the cursor; it schedules its own hide.
-                if isBusy || status?.kind == .thinking {
+                if isBusy || status?.kind == .thinking || (status?.kind == .hovering && callsInFlight > 0) {
                     scheduleHide(after: max(0.25, activeSettings.idleHideDelay))
                     return
                 }

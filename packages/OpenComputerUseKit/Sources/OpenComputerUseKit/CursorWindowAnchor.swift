@@ -36,6 +36,16 @@ struct CursorRestingAnchor: Equatable, Sendable {
     var frameSource: CursorFrameSource? = nil
     /// Optional dimensions only. The caption can avoid the control without reading its contents.
     var controlSize: CGSize? = nil
+    /// Offset in AppKit space. A leading-edge text click is not always centered.
+    var controlCenterOffset: CGPoint = .zero
+
+    func controlBounds(at tip: CGPoint) -> CGRect? {
+        guard let size = controlSize, size.height <= 68 else { return nil }
+        let rect = CGRect(x: tip.x + controlCenterOffset.x - size.width / 2,
+                          y: tip.y + controlCenterOffset.y - size.height / 2,
+                          width: size.width, height: size.height)
+        return Self.isUsable(rect) ? rect : nil
+    }
 
     /// The anchored point re-expressed against a live window frame.
     ///

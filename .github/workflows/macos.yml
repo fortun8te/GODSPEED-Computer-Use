@@ -24,7 +24,7 @@ jobs:
       - name: Verify compact replies, cursor identity and idle exit
         env:
           GODSPEED_WINDOW_ACTIVITY_PREVIEW: ${{ runner.temp }}/godspeed-window-activity.png
-        run: swift test --filter 'CompactVerifiedReplyTests|CursorRequestEnvironmentTests|CursorPreferencesTests|CursorDragPresentationTests|CursorWindowActivityTests|CursorGlideShapeTests|CursorWindowAnchorTests|CursorDeliveryTests/testGestureBoundariesRetainMovesForTheirOwnClient|CursorDeliveryTests/testReset|HandoffToolTests|LifecycleTests|LockedUseDispatchTests|testEveryToolDescriptionSaysWhenToUseItAndBatchShowsAWaitStep'
+        run: swift test --filter 'CompactVerifiedReplyTests|CursorRequestEnvironmentTests|CursorPreferencesTests|CursorDragPresentationTests|CursorWindowActivityTests|CursorGlideShapeTests|CursorWindowAnchorTests|CursorTargetGeometryTests|CursorDeliveryTests/testGestureBoundariesRetainMovesForTheirOwnClient|CursorDeliveryTests/testReset|HandoffToolTests|LifecycleTests|LockedUseDispatchTests|testEveryToolDescriptionSaysWhenToUseItAndBatchShowsAWaitStep'
       - name: Preserve native window activity preview
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

@@ -134,6 +134,20 @@ final class CursorStatusTests: XCTestCase {
         XCTAssertEqual(SoftwareCursorOverlay.statusForTesting, .hovering)
     }
 
+    func testIdleTimerCannotRetireAnActiveHover() throws {
+        showCursor()
+        SoftwareCursorOverlay.callStarted()
+        SoftwareCursorOverlay.showHover()
+        SoftwareCursorOverlay.waitUntilIdleForTesting()
+        let prior = try XCTUnwrap(SoftwareCursorOverlay.hideTimer)
+        prior.fire()
+        XCTAssertEqual(SoftwareCursorOverlay.statusForTesting, .hovering)
+        SoftwareCursorOverlay.callEnded(outcome: nil)
+        let released = try XCTUnwrap(SoftwareCursorOverlay.hideTimer)
+        XCTAssertFalse(prior === released)
+        XCTAssertEqual(released.fireDate.timeIntervalSinceNow, VisualCursorSupport.settings.idleHideDelay, accuracy: 0.1)
+    }
+
     func testReceiptClassificationFollowsEvidence() {
         typealias Batch = TrajectoryLog.BatchReceipt
         func outcome(_ check: Batch.DoneCheck, _ step: Batch.Step, count: Int = 1) -> CursorStatus? {

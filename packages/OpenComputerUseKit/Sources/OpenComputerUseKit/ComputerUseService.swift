@@ -167,7 +167,7 @@ func inputEventPoint(
 /// The click paths derive their point from the snapshot, so they carry the
 /// window frame that point belongs to; the overlay needs both to follow the
 /// window if it moves before or during the action.
-func makeCursorWindowAnchor(snapshot: AppSnapshot, windowLocalPoint: CGPoint) -> CursorRestingAnchor? {
+func makeCursorWindowAnchor(snapshot: AppSnapshot, windowLocalPoint: CGPoint, control: CGRect? = nil) -> CursorRestingAnchor? {
     guard let windowID = snapshot.targetWindowID, let windowBounds = snapshot.windowBounds else {
         return nil
     }
@@ -180,7 +180,9 @@ func makeCursorWindowAnchor(snapshot: AppSnapshot, windowLocalPoint: CGPoint) ->
         layer: snapshot.targetWindowLayer ?? 0,
         windowLocalPoint: windowLocalPoint,
         windowBounds: windowBounds,
-        frameSource: snapshot.windowElement.map(CursorFrameSource.init)
+        frameSource: snapshot.windowElement.map(CursorFrameSource.init),
+        controlSize: control?.size,
+        controlCenterOffset: control.map { CGPoint(x: $0.midX - windowLocalPoint.x, y: windowLocalPoint.y - $0.midY) } ?? .zero
     )
 }
 
@@ -209,7 +211,7 @@ func makeVisualCursorTarget(
     screenMappings: [VisualCursorScreenMapping] = currentVisualCursorScreenMappings(),
     windowElement: AXUIElement? = nil
 ) -> VisualCursorTarget? {
-    guard let localFrame, let windowBounds else {
+    guard let windowBounds, let localFrame = visibleControlFrame(localFrame, in: windowBounds) else {
         return nil
     }
 
@@ -462,10 +464,19 @@ func invalidSecondaryActionErrorMessage(action: String, elementIndex: Int) -> St
     "\(action) is not a valid secondary action for \(elementIndex)"
 }
 
+/// Accessibility frames can extend beyond the window, particularly in web views.
+func visibleControlFrame(_ frame: CGRect?, in window: CGRect?) -> CGRect? {
+    guard let frame, let window, CursorRestingAnchor.isUsable(frame),
+          CursorRestingAnchor.isUsable(window) else { return nil }
+    let clipped = frame.intersection(CGRect(origin: .zero, size: window.size))
+    return CursorRestingAnchor.isUsable(clipped) ? clipped : nil
+}
+
 func localClickActionPoints(frame: CGRect, isSyntheticText: Bool) -> [CGPoint] {
+    guard CursorRestingAnchor.isUsable(frame) else { return [] }
     let center = CGPoint(x: frame.midX, y: frame.midY)
     let leading = CGPoint(
-        x: frame.minX + min(max(frame.width * 0.3, 20), max(frame.width - 4, 20)),
+        x: frame.minX + min(max(frame.width * 0.3, 20), frame.width / 2),
         y: frame.midY
     )
 
@@ -1264,7 +1275,8 @@ public final class ComputerUseService {
         if let elementIndex {
             let record = try lookupElement(snapshot: snapshot, index: elementIndex)
             try refuseDisabledControl(record, elementIndex: elementIndex)
-            guard let windowPoint = clickPoint(for: record, snapshot: snapshot) else {
+            guard let control = visibleControlFrame(clickFrame(for: record, snapshot: snapshot), in: snapshot.windowBounds),
+                  let windowPoint = localClickActionPoints(frame: control, isSyntheticText: record.isSyntheticText).first else {
                 throw ComputerUseError.stateUnavailable("element \(elementIndex) has no clickable frame")
             }
             let targetPoint = try windowPointToGlobalPoint(snapshot: snapshot, point: windowPoint)
@@ -1272,7 +1284,7 @@ public final class ComputerUseService {
                 at: targetPoint,
                 targetWindowID: snapshot.targetWindowID,
                 targetWindowLayer: snapshot.targetWindowLayer,
-                anchor: makeCursorWindowAnchor(snapshot: snapshot, windowLocalPoint: windowPoint)
+                anchor: makeCursorWindowAnchor(snapshot: snapshot, windowLocalPoint: windowPoint, control: control)
             )
 
             moveVisualCursor(to: cursorTarget)
@@ -4329,7 +4341,7 @@ public final class ComputerUseService {
     }
 
     private func clickActionPoints(for record: ElementRecord, snapshot: AppSnapshot) -> [CGPoint] {
-        guard let frame = clickFrame(for: record, snapshot: snapshot) else {
+        guard let frame = visibleControlFrame(clickFrame(for: record, snapshot: snapshot), in: snapshot.windowBounds) else {
             return []
         }
 
@@ -4872,10 +4884,6 @@ public final class ComputerUseService {
             snapshot: snapshot,
             point: CGPoint(x: frame.midX, y: frame.midY)
         )
-    }
-
-    private func clickPoint(for record: ElementRecord, snapshot: AppSnapshot) -> CGPoint? {
-        clickActionPoints(for: record, snapshot: snapshot).first ?? localCenter(for: record)
     }
 
     private func screenshotToGlobalPoint(snapshot: AppSnapshot, x: Double, y: Double) throws -> CGPoint {
