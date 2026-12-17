@@ -87,6 +87,7 @@ enum VisualSearch {
         for accurate in [false, true] {
             switch scan(accurate) {
             case .point(let point): return .point(point, source: accurate ? "ocr_accurate" : "ocr_fast")
+            case .unavailable: return .unavailable
             case .ambiguous: return .ambiguous
             case .missing: continue
             }
@@ -121,6 +122,7 @@ enum VisualSearch {
         let clock = ProcessInfo.processInfo
         let deadline = clock.systemUptime + min(VisionFallback.timeout, BrowserCallBudget.activeRemaining ?? .infinity)
         var encoded: String? = nil
+        let page = LocalOCR.Page()
         var accurateImage: CGImage? = nil
         var lines = ["Visual search — UNVERIFIED proposals for Window ID \(windowID), screenshot \(image.width)x\(image.height). No input sent."]
         if region != nil { lines.append("Search limited to the requested region; coordinates refer to the entire screenshot.") }
@@ -131,10 +133,12 @@ enum VisualSearch {
             let route = resolve(scan: { accurate in
                 guard !RequestCancellation.requested, clock.systemUptime < deadline else { return .missing }
                 if accurate, accurateImage == nil {
-                    accurateImage = LocalWindowImage.downscaled(scoped, maxSide: VisionFallback.accurateOCRMaxSide)
+                    accurateImage = LocalWindowImage.searchDetail(scoped)
                 }
                 let input = accurate ? (accurateImage ?? overview) : overview
-                return LocalOCR.scan(input, label: query, level: accurate ? .accurate : .fast)
+                return page.scan(label: query, accurate: accurate, deadline: deadline) {
+                    LocalOCR.recognize(input, level: accurate ? .accurate : .fast)
+                }
             }, locate: {
                 guard VisionFallback.isEnabled, !RequestCancellation.requested, clock.systemUptime < deadline else { return nil }
                 if encoded == nil { encoded = LocalWindowImage.jpeg(overview)?.base64EncodedString() }

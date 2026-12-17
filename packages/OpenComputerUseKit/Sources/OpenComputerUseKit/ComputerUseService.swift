@@ -1024,11 +1024,14 @@ public final class ComputerUseService {
             VisionFallback.recordLocate(query: label, crop: crop, candidate: located, verified: verified,
                                         secure: secure, log: LearningLog.shared)
         }
+        let page = LocalOCR.Page()
         let candidate = VisionFallback.candidate(scan: { accurate in
             guard !RequestCancellation.requested, clock.systemUptime < deadline else { return .missing }
             // Preserve small toolbar labels and dense canvas text on the accurate pass.
             let image = accurate ? (LocalWindowImage.downscaled(original, maxSide: VisionFallback.accurateOCRMaxSide) ?? crop) : crop
-            return LocalOCR.scan(image, label: label, level: accurate ? .accurate : .fast)
+            return page.scan(label: label, accurate: accurate, deadline: deadline) {
+                LocalOCR.recognize(image, level: accurate ? .accurate : .fast)
+            }
         }, locate: {
             guard VisionFallback.isEnabled, !RequestCancellation.requested, clock.systemUptime < deadline,
                   let overview = LocalWindowImage.downscaled(crop, maxSide: VisionFallback.overviewMaxSide),

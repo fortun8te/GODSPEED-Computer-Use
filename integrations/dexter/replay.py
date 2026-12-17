@@ -52,7 +52,7 @@ def simulate(runner,fire,first,size,index):
     return dict(steps=10,entered=visited,first_click_inside=None)
 
 
-def run(source,model):
+def run(source,model,compare=False,stock=False):
     revision=subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()
     if revision!=REVISION or subprocess.check_output(["git","-C",str(source),"status","--porcelain","--","src/server","src/interfaces","tests/server/fixtures"]):
         raise ValueError("use the reviewed clean Dexter checkout")
@@ -75,6 +75,10 @@ def run(source,model):
     start=time.monotonic()
     runner=MlxRunner.load(model,mx.bfloat16,CAPTURE_SIZES)
     print(json.dumps({"load_s":round(time.monotonic()-start,3),"revision":revision}),flush=True)
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from accelerate_replay import GestureBackbone, compare as benchmark
+    original = runner.backbone
+    samples=[]
     passed=True
     for i,want in enumerate(expected):
         path=fixtures/f"fire_{i}.npz"
@@ -83,6 +87,10 @@ def run(source,model):
             fire=Fire([jpeg,jpeg],raw["STATES"][0].tolist(),raw["OBS_TIMES"][0].tolist(),
                       float(raw["INSTRUCTION_START"][0,0]),literal(archive,"TASK").decode())
         with Image.open(io.BytesIO(jpeg)) as img:size=img.size
+        if compare:
+            samples.append((fire,size))
+            continue
+        runner.backbone = original if stock else GestureBackbone(original)
         t=time.monotonic()
         result=runner.run(fire)
         elapsed=time.monotonic()-t
@@ -95,6 +103,8 @@ def run(source,model):
             t=time.monotonic()
             simulated=simulate(runner,fire,result,size,i)
             print(json.dumps(dict(case=i,simulation=simulated,extra_ms=round((time.monotonic()-t)*1000))),flush=True)
+    if compare:
+        benchmark(runner,samples,simulate)
     return 0 if passed else 1
 
 
@@ -102,5 +112,8 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
     parser.add_argument("model",type=Path)
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument("--compare",action="store_true")
+    modes.add_argument("--stock",action="store_true")
     args=parser.parse_args()
-    sys.exit(run(args.source.resolve(),args.model.resolve()))
+    sys.exit(run(args.source.resolve(),args.model.resolve(),args.compare,args.stock))

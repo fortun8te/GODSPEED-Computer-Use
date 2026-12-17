@@ -52,7 +52,7 @@ enum VisionFallback {
         for accurate in [false, true] {
             switch scan(accurate) {
             case .point(let point): return Candidate(fraction: point, evidence: .ocr)
-            case .ambiguous: return nil
+            case .ambiguous, .unavailable: return nil
             case .missing: continue
             }
         }

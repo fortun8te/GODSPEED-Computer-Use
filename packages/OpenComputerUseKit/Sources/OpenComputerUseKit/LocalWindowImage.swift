@@ -10,7 +10,19 @@ enum LocalWindowImage {
         guard maxSide > 0 else { return nil }
         let side = max(image.width, image.height)
         guard side > maxSide else { return image }
-        let scale = Double(maxSide) / Double(side)
+        return resized(image,scale:Double(maxSide)/Double(side))
+    }
+
+    /// Only for read-only proposals. Enlarge small screen text without changing
+    /// the coordinates returned to the caller or authorizing a click.
+    static func searchDetail(_ image: CGImage) -> CGImage? {
+        let side = max(image.width,image.height)
+        let limit = VisionFallback.accurateOCRMaxSide
+        if side <= limit/2 { return resized(image,scale:2) }
+        return downscaled(image,maxSide:limit)
+    }
+
+    private static func resized(_ image: CGImage, scale: Double) -> CGImage? {
         let width = max(1, Int((Double(image.width) * scale).rounded()))
         let height = max(1, Int((Double(image.height) * scale).rounded()))
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
