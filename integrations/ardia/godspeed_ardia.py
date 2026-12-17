@@ -1266,7 +1266,10 @@ def compile_batch_steps(steps, *, isolated):
             raise ValueError(f"Step {index} has unsupported arguments.")
         planned = _offscreen_open(planned)
         is_non_final = index < len(steps)
-        if (locally_verified or is_non_final) and action in {"click", "fill_field", "type", "select", "check", "uncheck"}:
+        # A press also skips the snapshot diff when a later step verifies: measured on
+        # a key stream, the diff cost about 140 ms per press (154 ms median gap with
+        # it, 18 ms without), which is the whole gap to streamed competitors.
+        if (locally_verified or is_non_final) and action in {"click", "fill_field", "type", "select", "check", "uncheck", "key"}:
             planned = [command if command[0] == "keyboard" else command + ["--no-changes"] for command in planned]
         if "tab_id" in step:
             tab_requests[len(commands)] = (step, action, index)

@@ -43,3 +43,18 @@ Ardia's per-press processing (about 130 ms per key inside one batch) is the
 remaining bottleneck, not Godspeed's call overhead. Closing the rest of the
 gap to the 9-34 ms streamed runs would need direct CDP key dispatch, which
 the signed-in Ardia path does not offer.
+
+## After the press-diff fix (same day)
+
+Non-final key presses now skip Ardia's snapshot diff, matching clicks and
+typing. Direct batch probe: median gap 154 ms with the diff, 18 ms without.
+Full Godspeed rerun (fixed move-engine equivalence in the harness):
+score 2,052, game over in about 12 s, median gap 22 ms, no pause over
+0.5 s longer than 0.81 s in total, and key 162 reached at 5.22 s (Skydive
+took 16.6 s, Freefall 29.4 s to the same key count). Score still trails
+Skydive's 3,552 because the harness heuristic is depth-2 expectimax, and
+the precomputed stream still wastes some keys after spawn divergence
+(188 applied of 273 handed over). Delivery speed is no longer the limit:
+the remaining score gap is move quality, which belongs to the planner,
+not the driver. Quality is unchanged: the final key in a batch and every
+click, fill and type step keep the diff or their own checks.

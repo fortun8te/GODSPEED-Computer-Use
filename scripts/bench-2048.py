@@ -10,11 +10,9 @@ let seed=12345; function rnd(){seed=(seed*1103515245+12345)&0x7fffffff;return se
 let g=Array.from({length:4},()=>Array(4).fill(0)), score=0;
 function spawn(){let e=[];for(let r=0;r<4;r++)for(let c=0;c<4;c++)if(!g[r][c])e.push([r,c]);if(!e.length)return;let [r,c]=e[Math.floor(rnd()*e.length)];g[r][c]=rnd()<0.9?2:4}
 function slide(row){let a=row.filter(x=>x),s=0,o=[];for(let i=0;i<a.length;i++){if(a[i]===a[i+1]){o.push(a[i]*2);s+=a[i]*2;i++}else o.push(a[i])}while(o.length<4)o.push(0);return[o,s]}
-function move(dir){let old=JSON.stringify(g),gain=0;let t=g;
- if(dir=='left')g=g.map(r=>{let[x,s]=slide(r);gain+=s;return x});
- if(dir=='right')g=g.map(r=>{let[x,sc]=slide([...r].reverse());gain+=sc;return x.reverse()});
- if(dir=='up'){let nt=[];for(let c=0;c<4;c++){let[x,s]=slide([g[0][c],g[1][c],g[2][c],g[3][c]]);gain+=s;nt.push(x)}g=[0,1,2,3].map(r=>[nt[0][r],nt[1][r],nt[2][r],nt[3][r]])}
- if(dir=='down'){let nt=[];for(let c=0;c<4;c++){let[x,s]=slide([g[3][c],g[2][c],g[1][c],g[0][c]]);gain+=s;nt.push(x.slice().reverse())}g=[0,1,2,3].map(r=>[nt[0][r],nt[1][r],nt[2][r],nt[3][r]])}
+function move(dir){let old=JSON.stringify(g),gain=0;
+ const T=m=>m[0].map((_,c)=>m.map(r=>r[c])), L=m=>m.map(r=>{let[x,sc]=slide(r);gain+=sc;return x}), R=m=>L(m.map(r=>[...r].reverse())).map(r=>r.reverse());
+ if(dir=='left')g=L(g); if(dir=='right')g=R(g); if(dir=='up')g=T(L(T(g))); if(dir=='down')g=T(R(T(g)));
  if(JSON.stringify(g)!==old){score+=gain;spawn();report(dir)}}
 function report(dir){document.getElementById('score').textContent=score;document.getElementById('b').textContent=g.map(r=>r.join(' ')).join('\n');
  fetch('/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:Date.now(),dir,board:g,score})}).catch(()=>{})}
@@ -40,18 +38,15 @@ def slide_row(r):
         else: o.append(a[i]); i+=1
     return o+[0]*(4-len(o)), s
 def move_board(b,d):
-    g=[row[:] for row in b]
-    def rev(x): return x[::-1]
-    gain=0
-    if d=='left': rows=[slide_row(r) for r in g]
-    elif d=='right': rows=[(rev(slide_row(rev(r))[0]),slide_row(rev(r))[1]) for r in g]
-    elif d in ('up','down'):
-        cols=[]
-        for c in range(4):
-            col=[g[r][c] for r in range(4)] if d=='up' else [g[r][c] for r in (3,2,1,0)]
-            s,gn=slide_row(col); gain+=gn; cols.append(s)
-        return [[cols[c][r] for c in range(4)] for r in range(4)], gain
-    return [r for r,_ in rows], sum(s for _,s in rows)
+    def T(m): return [[m[r][c] for r in range(4)] for c in range(4)]
+    def L(m):
+        rows=[slide_row(r) for r in m]; return [r for r,_ in rows], sum(x for _,x in rows)
+    if d=='left': return L(b)
+    if d=='right':
+        nb,g=L([r[::-1] for r in b]); return [r[::-1] for r in nb], g
+    if d=='up':
+        nb,g=L(T(b)); return T(nb), g
+    nb,g=L([r[::-1] for r in T(b)]); return T([r[::-1] for r in nb]), g
 def heur(b):
     mono=0; empty=0; mx=0
     for r in range(4):
@@ -111,7 +106,7 @@ res_open=browser([{"action":"open","url":url,"state":"domcontentloaded"}])
 txt=json.dumps(res_open)
 mm=re.search(r'"tabId": ?"t?(\d+)"', txt.replace(chr(92),''))
 TAB=int(mm.group(1)) if mm else None
-print('open tab marker:', TAB, txt[:250])
+print('open tab marker:', TAB, txt[:1600])
 def on_tab(step): return dict(step, tab_id=TAB) if TAB else step
 print('click:', json.dumps(browser([on_tab({"action":"click","label":"Start"})]))[:250])
 for _ in range(50):
