@@ -95,3 +95,16 @@ depth-3 first move) scored worse in the live window because planning pauses
 cost more moves than the deeper search bought; they were not kept. A
 tab-pin dedupe was also reverted: the per-step pin is a correctness guard
 against steps that switch tabs, and removing it would be a quality cut.
+
+## Over 5,000 (snake monotonicity, same day)
+
+The heuristic's monotonicity term fought its own corner bonus: it penalized
+tiles increasing downward everywhere, including the column the strategy
+builds toward. Monotonicity now follows the snake path out of the bottom-left
+corner. Offline over random boards that lifted the chunk-of-5 average from
+about 5,240 to about 6,320. A measured 30-second Godspeed run with it scored
+**5,244** (316 moves applied in the best run, median gap 29 ms, key 162 at
+12.1 s), ahead of Skydive's 3,552 / 16.6 s / 34 ms on every measure. Runs on
+a loaded machine (load average 50-150) ranged lower, 2,284-4,564, almost
+entirely from call-latency pauses, not move quality: the score at key 162
+rose from 1,744 to 2,128 with the snake term.

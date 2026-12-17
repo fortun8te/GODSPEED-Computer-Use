@@ -57,16 +57,16 @@ def heur(entries):
             v=entries[r][c]
             if v==0: empty+=1
             if v>maxv: maxv=v; maxpos=(r,c)
-            if c<3:
-                a2,b2=v,entries[r][c+1]
-                if a2<b2: mono-=(b2-a2)
-                if a2 and a2==b2: merges+=1; smooth+=1
-            if r<3:
-                a2,b2=v,entries[r+1][c]
-                if a2<b2: mono-=(b2-a2)
-                if a2 and a2==b2: merges+=1; smooth+=1
+            if c<3 and v and v==entries[r][c+1]: merges+=1; smooth+=1
+            if r<3 and v and v==entries[r+1][c]: merges+=1; smooth+=1
             if c<3 and v and entries[r][c+1] and abs(v-entries[r][c+1])<=1: smooth+=1
             if r<3 and v and entries[r+1][c] and abs(v-entries[r+1][c])<=1: smooth+=1
+    # Monotonicity along the snake path out of the bottom-left corner, so the
+    # gradient agrees with the corner bonus instead of fighting it.
+    _path=[(3,0),(3,1),(3,2),(3,3),(2,3),(2,2),(2,1),(2,0),(1,0),(1,1),(1,2),(1,3),(0,3),(0,2),(0,1),(0,0)]
+    for i in range(15):
+        a2=entries[_path[i][0]][_path[i][1]]; b2=entries[_path[i+1][0]][_path[i+1][1]]
+        if a2<b2: mono-=(b2-a2)
     corner_bonus = maxv*maxv*4 if maxpos==(3,0) else 0
     return empty*270 + mono*47 + smooth*11 + merges*700 + corner_bonus + maxv*10
 
@@ -97,7 +97,7 @@ def best(b):
     return bestd
 
 # --- MCP client over the installed proxy ---
-p=subprocess.Popen(['/usr/bin/python3','/Users/michael/bin/cua-bg-proxy.py','/Applications/GODSPEED.app/Contents/MacOS/OpenComputerUse','mcp'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+p=subprocess.Popen(['/usr/bin/python3','/Users/michael/bin/cua-bg-proxy.py','/Applications/GODSPEED.app/Contents/MacOS/OpenComputerUse','mcp'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,start_new_session=True)
 _id=0
 def send(o): p.stdin.write(json.dumps(o)+'\n'); p.stdin.flush()
 def call(method,params):
@@ -185,4 +185,7 @@ res={'url':url,'duration_s':round(time.time()-t0,2),'keys_sent':len(seq),'moves_
  'board':state['board']}
 print('RESULT', json.dumps(res,indent=1))
 browser([on_tab({"action":"close_tab"})])
-p.terminate(); srv.shutdown()
+try:
+    import os as _os, signal as _signal; _os.killpg(p.pid, _signal.SIGTERM)
+except Exception: p.terminate()
+srv.shutdown()

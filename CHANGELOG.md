@@ -2,6 +2,9 @@
 
 ## 2.2.3
 
+- Add zero-model instant chords to the local command router: next/previous tab, zoom in/out and reset zoom (English and Dutch) run through the existing verified handoff path with no model call, no screenshot and no pre-warm, mirroring the instant commands in the new Skydive clones.
+- Fix the 2048 bench harness: snake-path monotonicity (the old gradient fought its own corner bonus), killpg cleanup so failed bench runs do not leak Ardia daemons.
+
 - Skip Ardia's snapshot diff for non-final key presses in a batch, the same treatment clicks and typing already had. Measured on a key stream: 154 ms median gap with the diff, 18-22 ms without.
 
 - Raise the interactive Ardia batch cap from 20 to 120 steps, matching the replay transport that already streams long plans as JSON lines with a per-line budget. The 2048 bench measured about 330 ms of call overhead per extra action under the old cap. Mixed plans get the same consecutive-browser limit.

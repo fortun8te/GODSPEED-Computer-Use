@@ -46,6 +46,7 @@ enum HandoffTool {
         var documentPath: String? = nil
         var toggle: ToggleIntent? = nil
         var scrollDirection: String? = nil
+        var keyChord: String? = nil
         var inference: HandoffInference = .auto
     }
 
@@ -95,6 +96,7 @@ enum HandoffTool {
         let environment = GodspeedSettings.environment
         let inference = try HandoffInference.resolve(arguments["inference"], saved: environment["OPEN_COMPUTER_USE_HANDOFF_INFERENCE"])
         var direction: String?
+        var keyChord: String?
         let command = LocalCommand.classify(goal)
         if command == .stop { throw ComputerUseError.notSent("Stop is a session command. Cancel the running request.") }
         let mode = LocalIntentRouter.Mode(rawValue: environment["OPEN_COMPUTER_USE_INTENT_MODE"] ?? "") ?? .off
@@ -106,6 +108,7 @@ enum HandoffTool {
             switch command {
             case .named(let canonical): goal = canonical
             case .scroll(let value): direction = value
+            case .keyChord(let value): keyChord = value
             case .unclear, .stop: throw ComputerUseError.notSent("Give one unambiguous navigation command.")
             }
         }
@@ -190,7 +193,7 @@ enum HandoffTool {
         let budget = min(timeBudgetCap, max(5, number("time_budget_s") ?? defaultTimeBudget))
         return Request(app: app, goal: goal, doneWhen: doneWhen, values: values, maxSteps: steps, timeBudget: budget,
                        windowID: try validatedQueryWindowID(arguments["window_id"]), expectedValues: expectedValues, documentPath: documentPath, toggle: toggle,
-                       scrollDirection: direction, inference: inference)
+                       scrollDirection: direction, keyChord: keyChord, inference: inference)
     }
 
     /// Pinned handoffs need positive evidence of the requested window on every observation.
@@ -292,7 +295,7 @@ enum HandoffTool {
     // MARK: Candidates
 
     struct Candidate {
-        enum Kind { case click, setValue, pressReturn, scroll }
+        enum Kind { case click, setValue, pressReturn, scroll, keyChord }
         let id: String
         let kind: Kind
         /// What d1 and the reply call it: `click "Save"`, `type "Ann" into "Name"`.
@@ -515,6 +518,11 @@ enum HandoffTool {
     }
 
     static func exactAction(request: Request, controls: [Control], tried: Set<String>) -> Candidate? {
+        if let chord = request.keyChord {
+            guard tried.isEmpty else { return nil }
+            return Candidate(id: "", kind: .keyChord, text: "press " + chord, tool: "press_key",
+                             arguments: ["key": chord], risky: false, key: "chord|" + chord)
+        }
         if let direction = request.scrollDirection {
             let areas = controls.filter { $0.role == "scroll area" }
             guard tried.isEmpty, areas.count == 1, let area = areas.first, !area.disabled else { return nil }
@@ -877,7 +885,7 @@ enum HandoffTool {
         func hasTime() -> Bool { deps.now() < deadline }
         let typedForm = isTypedForm(request)
         let tab = tabIntent(request.goal)
-        let exactOnly = request.scrollDirection != nil || tab != nil || explicitClickLabel(request.goal) != nil
+        let exactOnly = request.scrollDirection != nil || request.keyChord != nil || tab != nil || explicitClickLabel(request.goal) != nil
         var targetWindow = request.windowID
         var targetProcess: String?
         func readState() -> String? {
@@ -1283,7 +1291,7 @@ extension ComputerUseToolDispatcher {
         let deadline = clock.systemUptime + min(request.timeBudget, BrowserCallBudget.activeRemaining ?? .infinity)
         // Only a handoff that can reach the ranker warms it: a switch, a tab, a scroll and a named click
         // are resolved without a model.
-        if request.toggle == nil, request.inference != .rules, request.scrollDirection == nil,
+        if request.toggle == nil, request.inference != .rules, request.scrollDirection == nil, request.keyChord == nil,
            HandoffTool.tabIntent(request.goal) == nil, HandoffTool.explicitClickLabel(request.goal) == nil {
             Referee.prewarmRanker()
         }

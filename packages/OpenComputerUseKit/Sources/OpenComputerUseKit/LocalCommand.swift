@@ -3,6 +3,7 @@ import Foundation
 /// Finalized, single-turn instructions only. Never feed screen content to this parser.
 enum LocalCommand: Equatable {
     case scroll(String)
+    case keyChord(String)
     case named(String)
     case stop
     case unclear
@@ -41,6 +42,12 @@ enum LocalCommand: Equatable {
              "scroll naar beneden", "scroll een pagina omlaag": return .scroll("down")
         case "scroll up", "scroll one page up", "scroll up one page", "scroll omhoog",
              "scroll naar boven", "scroll een pagina omhoog": return .scroll("up")
+        // Instant navigation chords: exact phrases only, no model, no screenshot.
+        case "next tab", "switch to next tab", "volgend tabblad": return .keyChord("cmd+]")
+        case "previous tab", "switch to previous tab", "vorig tabblad", "vorig tab": return .keyChord("cmd+[")
+        case "zoom in", "inzoomen": return .keyChord("cmd++")
+        case "zoom out", "uitzoomen": return .keyChord("cmd+-")
+        case "reset zoom", "actual size", "zoom resetten": return .keyChord("cmd+0")
         default: break
         }
         let words = Set(HandoffTool.words(lower))

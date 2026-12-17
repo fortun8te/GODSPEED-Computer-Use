@@ -60,6 +60,34 @@ final class LocalCommandTests: XCTestCase {
         }
     }
 
+    func testInstantKeyChordsRunWithoutChooser() throws {
+        for (phrase, chord) in [("Next tab", "cmd+]"), ("Switch to previous tab", "cmd+["),
+                                ("Zoom in", "cmd++"), ("Zoom out", "cmd+-"), ("Reset zoom", "cmd+0"),
+                                ("Volgend tabblad", "cmd+]"), ("Kun je inzoomen?", "cmd++")] {
+            let request = try parse(phrase)
+            XCTAssertEqual(request.keyChord, chord, phrase)
+            var state = "App=Example (pid 111)\nWindow: Settings\nWindow ID: 12\n8 button Main"
+            var actions = 0
+            let deps = HandoffTool.Dependencies(readState: { state }, act: { choice, _ in
+                actions += 1
+                XCTAssertEqual(choice.tool, "press_key")
+                XCTAssertEqual(choice.arguments["key"] as? String, chord)
+                state += "\n10 static text Panel ready"
+                return .init(ok: true, message: "", delivery: .acknowledged, observedState: state)
+            }, choose: { _, _, _, _, _ in XCTFail("chooser"); return nil },
+               check: { HandoffTool.check(request.doneWhen, screen: $0) },
+               replay: { _ in XCTFail("recipe"); return nil }, now: { 0 }, settleState: { $0 })
+            let result = HandoffTool.run(request, deps)
+            XCTAssertEqual(actions, 1, phrase)
+            XCTAssertEqual(result.deliveryState == .verified, true, phrase)
+            XCTAssertEqual(result.chooserCalls, 0, phrase)
+        }
+        for mode in ["off", "shadow"] {
+            XCTAssertNil(try parse("Next tab", mode).keyChord)
+        }
+        XCTAssertThrowsError(try parse("Next tab", extra: ["values": ["Name": "Hi"]]))
+    }
+
     func testInferenceCannotExpandSavedPolicy() throws {
         XCTAssertThrowsError(try parse("Do something", extra:["inference":true]))
         XCTAssertEqual(try HandoffInference.resolve("auto", saved:"text"), .text)
