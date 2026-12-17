@@ -11,6 +11,22 @@ from ranker import blocked, eligible, pack, score
 from select_model import evaluate, pick
 
 class Ranking(unittest.TestCase):
+    def test_profile_separates_first_warm_cache_and_guard(self):
+        from profile_ranker import audit, stats
+        self.assertEqual(stats(range(1,21)), {"n":20, "p50":10.5, "p95":19, "maximum":20})
+        with self.assertRaises(ValueError):
+            stats([float("nan")])
+        response = dict(model="d1-4", probs={"a":.98, "none":.02})
+        hit = dict(response, cached=True)
+        guard = dict(model="guard", probs={"a":0, "none":1})
+        rows = [({}, "a"), ({}, "none"), ({}, "a")]
+        runs = audit(Mock(side_effect=[response,hit,guard,response,hit]), "d1-4", rows)
+        self.assertEqual({key:len(v) for key,v in runs.items()},
+                         {"first_score":1, "warm_score":1, "cache_hit":2, "guard":1})
+        for reply in [hit, guard, dict(response,model="stock"),dict(response,probs=guard["probs"]),response]:
+            with self.assertRaises(ValueError):
+                audit(Mock(return_value=reply), "d1-4", rows)
+
     def test_numeric_ax_indices_preserved(self):
         body=dict(self.body,goal='Click "Settings"',options=[{"id":"42","text":"Settings"},{"id":"91","text":"Setting"}])
         self.stock.choose.return_value=200,{"probs":{"42":.95,"91":.01,"none":.04}}

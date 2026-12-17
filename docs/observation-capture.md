@@ -34,3 +34,5 @@ SELECT o.evidence, count(*) AS measured_handoffs, sum(h.chooser) AS chooser_call
 FROM handoff_counts h JOIN observations o USING(file_id,line)
 GROUP BY o.evidence;
 ```
+
+Run `python3 -IB scripts/observation_report.py` to read the v2 index without opening raw logs. It reports per-tool median and nearest-rank p95 in milliseconds, timed and total counts, explicit errors and uncertain deliveries. It keeps proxy, Sky and driver counts separate. Learning events lack a comparable denominator. Missing timings and unobserved model counts remain null. Index rebuild time does not establish that each writer is active. Inspect `sources.latest_mtime` separately. Historical builds, fixture tests and intentional refusals may share the same index.

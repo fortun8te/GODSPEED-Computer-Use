@@ -52,7 +52,7 @@ def simulate(runner,fire,first,size,index):
     return dict(steps=10,entered=visited,first_click_inside=None)
 
 
-def run(source,model,compare=False,stock=False):
+def run(source,model,compare=False,stock=False,gestures=False):
     revision=subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()
     if revision!=REVISION or subprocess.check_output(["git","-C",str(source),"status","--porcelain","--","src/server","src/interfaces","tests/server/fixtures"]):
         raise ValueError("use the reviewed clean Dexter checkout")
@@ -76,6 +76,10 @@ def run(source,model,compare=False,stock=False):
     runner=MlxRunner.load(model,mx.bfloat16,CAPTURE_SIZES)
     print(json.dumps({"load_s":round(time.monotonic()-start,3),"revision":revision}),flush=True)
     sys.path.insert(0,str(Path(__file__).resolve().parent))
+    if gestures:
+        from gesture_probe import run_probes
+        run_probes(runner)
+        return 0  # Successful collection. Each row has an independent task verdict.
     from accelerate_replay import GestureBackbone, compare as benchmark
     original = runner.backbone
     samples=[]
@@ -115,5 +119,6 @@ if __name__=="__main__":
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument("--compare",action="store_true")
     modes.add_argument("--stock",action="store_true")
+    modes.add_argument("--gestures",action="store_true",help="probe synthetic grabs, drops and wheel direction")
     args=parser.parse_args()
-    sys.exit(run(args.source.resolve(),args.model.resolve(),args.compare,args.stock))
+    sys.exit(run(args.source.resolve(),args.model.resolve(),args.compare,args.stock,args.gestures))

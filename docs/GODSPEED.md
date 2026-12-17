@@ -601,10 +601,10 @@ Use `python3 scripts/godspeed-trace-summary.py` for aggregate timings and helper
 - Keep steps that share input or depend on each other's output in one ordered batch.
 - The default cursor uses a stable per-client tint. Choose Graphite for the original grey or select a fixed accent in the terminal menu.
 - Background delivery depends on the app. Some dialogs, sheets and key chords require foreground input.
-- A batch is at most 40 steps.
+- A batch is at most 40 steps by default. Extended pinned template batches allow up to 120 expanded steps.
 - Referee hints and model vision are off by default; the handoff chooser permits the default local helper unless disabled. Use Model-free to disable all optional model routes. Model quality still needs matched live evaluation.
-- The browser tool needs Chrome, the Open Browser Use extension, and the one-time setup step. It cannot use other browsers.
-- Model results are not measured yet. The fixed task set (steps, seconds, finish rate against Codex native) has not been run.
+- The built-in browser tool needs Chrome and the Open Browser Use extension. A separate [Ardia adapter](../integrations/ardia/README.md) supports owned browser sessions via the proxy.
+- [Matched workflows](benchmarks.md) and [local ranking results](local-routing-results.md) cover specific tasks. A matched full public macOS driver schedule is still missing.
 - Apps with limited accessibility can sometimes use local OCR or explicit screenshot coordinates. Arbitrary icon/canvas recognition still needs optional vision and verification; it is not guaranteed to succeed.
 
 See [training fixtures](training-fixtures.md) for reviewed vision annotations and verified decision labels.
