@@ -60,6 +60,8 @@ jobs:
           node --test integrations/chrome-workspace/test/*.test.mjs
       - name: Verify matched benchmark scoring
         run: python3 -I -m unittest discover -s scripts/tests -p 'test_*.py'
+      - name: Read-only gates
+        run: scripts/run-gates.sh
       - name: Reject stale packages after a failed build
         run: ./scripts/tests/godspeed-package-guard.sh
       - name: Verify settings launcher and argument forwarding

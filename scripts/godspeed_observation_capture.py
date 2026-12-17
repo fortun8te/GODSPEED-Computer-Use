@@ -46,6 +46,10 @@ _TYPING_TEXT_KEYS = ("text", "content", "value", "input", "string", "message", "
 _SET_VALUE_KEYS = ("value", "text", "content", "new_value", "newValue", "to")
 _KEY_ARG_KEYS = ("key", "keys", "shortcut", "combo", "hotkey", "combination", "keystroke", "press", "keypress", "key_combo", "key_combination")
 _GENERIC_TEXT_KEYS = ("text", "content", "value", "values", "input", "string", "message", "body", "new_value", "newValue", "fields")
+STAGE_KEYS = ("queue_ms", "model_load_ms", "infer_ms", "settle_ms", "verify_ms")
+MAX_STAGE_MS = 86_400_000
+TIMEOUT_ORIGINS = frozenset({"queue", "model", "action", "settle", "verify", "host"})
+HANDOFF_CATEGORIES = frozenset({"verified", "already_satisfied", "needs_host", "guard_refusal", "malformed_request", "stale_observation", "budget_exceeded", "helper_busy", "execution_error", "cancelled"})
 _BROWSER_TYPING_ACTIONS = frozenset({"paste", "type", "fill_field", "fill", "fill_form", "set_value", "input", "write", "insert_text", "send_keys"})
 _SYMBOL_REPLACEMENTS = (("⌘", "cmd+"), ("⌃", "ctrl+"), ("⌥", "alt+"), ("⇧", "shift+"))
 
@@ -57,6 +61,19 @@ def handoff_counts(value):
             0 <= value[k] <= (1 if k == "recipe" else 120) for k in keys)):
         return {k: value[k] for k in keys}
     return None
+
+
+def stage_values(value):
+    """Known stages with plain in-range numbers only, so text can never ride along."""
+    if not isinstance(value, dict):
+        return {}
+    # The range test also rejects NaN and infinity, without overflowing on huge ints.
+    return {k: round(value[k]) for k in STAGE_KEYS
+            if type(value.get(k)) in (int, float) and 0 <= value[k] <= MAX_STAGE_MS}
+
+
+def closed_label(value, allowed):
+    return value if isinstance(value, str) and value in allowed else None
 
 
 class ObservationCapture:
@@ -342,6 +359,15 @@ class ObservationCapture:
             delivery = meta.get("godspeed/delivery_state")
             if delivery in ("verified", "acknowledged", "not_sent", "outcome_unknown"):
                 row["delivery"] = delivery
+            stages = stage_values(meta.get("godspeed/stages"))
+            if stages:
+                row["stages"] = stages
+            origin = closed_label(meta.get("godspeed/timeout_origin"), TIMEOUT_ORIGINS)
+            if origin:
+                row["timeout_origin"] = origin
+            outcome = closed_label(meta.get("godspeed/handoff_category"), HANDOFF_CATEGORIES)
+            if outcome and tool == "handoff":
+                row["handoff_category"] = outcome
             if browser:
                 row["content_mode"] = "metadata_only"
                 row["route"] = "mixed" if tool == "batch" else "ardia"

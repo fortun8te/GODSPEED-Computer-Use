@@ -1796,6 +1796,9 @@ extension ComputerUseToolDispatcher {
                 lines.append("\(number). \(description): ok")
             }
             lines += stepNotes
+            // Typing into a field that already held text keeps that text. A compact reply would otherwise
+            // read as a clean write, which is how an appended note was once reported as a replacement.
+            if let note = result.writeReport?.addedToExistingNote { lines.append("   " + note) }
 
             // Include notifications delivered during dispatch, and do not infer an
             // action from a successful result that explicitly says no input was sent.

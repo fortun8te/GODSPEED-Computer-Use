@@ -12,6 +12,11 @@ sys.path.insert(0,str(HERE))
 from ranker import MODELS, ROOT, SECRET, abstain, blocked, eligible, fingerprint, pack, score, shortlist
 from select_model import evaluate, pick
 
+# Fictional text for the one throwaway score that compiles kernels. Never user data.
+SYNTHETIC = {"goal": "Show the appearance settings", "done_when": "Appearance settings are visible",
+             "screen": "Window: Settings", "options": [{"id": "a", "text": 'click "Appearance"'},
+                                                       {"id": "b", "text": 'click "Sound"'}]}
+
 
 def policy(folder):
     reports = []
@@ -37,12 +42,121 @@ class Router:
         # Cache only model scores, never a dispatch decision or observed success.
         self.recent = {}
         self.cache_hits = 0
+        # guard makes "who holds the inference lock" atomic. free is clear only
+        # while the pre-warm thread holds that lock.
+        self.guard = threading.Lock()
+        self.free = threading.Event()
+        self.free.set()
+        self.warm = dict(requested=0, started=0, skipped=0, last_ms=None, running=False)
+        self.warm_at = None
+        self.warm_thread = None
 
     def health(self):
         return dict(ok=True, runtime="mlx", loaded=sorted(self.stock.models), selector=1,
                     preference=self.preference, selected=self.winner and self.winner["name"],
                     last_route=self.last, route_counts=self.counts.copy(),
-                    score_cache_hits=self.cache_hits, cached_scores=len(self.recent))
+                    score_cache_hits=self.cache_hits, cached_scores=len(self.recent),
+                    warm=self.warm.copy())
+
+    def _target(self):
+        """The winner's checkpoint folder and the key it is stored under in stock.models."""
+        name = self.winner["name"]
+        directory = ROOT/MODELS[name]
+        return directory, "d1" if name=="d1-8" and Path(self.stock.D1_PATH)==directory else name
+
+    def _unchanged(self, directory):
+        return not ((self.signature is None and not self.verify()) or self.identity(directory) != self.signature)
+
+    def _needless(self, key):
+        """Why loading key now would be wasted or would crowd an active model, else None."""
+        if key in self.stock.models:
+            return "loaded"
+        now = time.time()
+        others = (set(self.stock.models) & (set(MODELS) | {"d1", "lfm"})) - {key}
+        if any(now - self.stock.last_used.get(k, 0) < 15 for k in others):
+            return "other_active"
+        return None
+
+    def prewarm(self):
+        """Opt-in: load the winner on a background thread so no request pays for it. Never blocks."""
+        with self.guard:
+            self.warm["requested"] += 1
+            now = time.monotonic()
+            if not self.winner:
+                state = "unavailable"
+            elif self.warm["running"]:
+                state = "running"
+            else:
+                # An already loaded model keeps its last_used, so repeated calls cannot pin RAM.
+                state = self._needless(self._target()[1])
+                if not state and self.warm_at is not None and now - self.warm_at < 20:
+                    state = "recent"
+            if not state:
+                thread = threading.Thread(target=self._prewarm, daemon=True)
+                try:
+                    thread.start()
+                    state, self.warm_thread, self.warm_at = "started", thread, now
+                    self.warm["running"] = True
+                    self.warm["started"] += 1
+                except RuntimeError:
+                    state = "unavailable"
+            if state != "started":
+                self.warm["skipped"] += 1
+            return dict(warm=state, running=self.warm["running"])
+
+    def _prewarm(self):
+        lock = self.stock.lock
+        held = False
+        try:
+            # Poll instead of blocking: taking the lock and clearing free must be one step.
+            deadline = time.monotonic() + 10
+            while not held:
+                with self.guard:
+                    held = lock.acquire(blocking=False)
+                    if held:
+                        self.free.clear()
+                if not held:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(.02)
+            directory, key = self._target()
+            # A real request may have loaded a model while this thread waited.
+            if not held or self._needless(key):
+                with self.guard:
+                    self.warm["skipped"] += 1
+                return
+            if not self._unchanged(directory):
+                return
+            start = time.monotonic()
+            self.stock.models[key] = self.stock.load(str(directory))
+            self.stock.last_used[key] = time.time()
+            score(self.stock.models[key][0], pack(SYNTHETIC))
+            self.warm["last_ms"] = round(1000*(time.monotonic()-start))
+        except Exception:
+            pass  # A failed pre-warm leaves the request path to report the problem.
+        finally:
+            with self.guard:
+                self.warm["running"] = False
+                if held:
+                    lock.release()
+                    self.free.set()
+
+    def wait_warm(self, timeout=2.5):
+        """Wait for a pre-warm that holds the inference lock. Immediate otherwise."""
+        with self.guard:
+            pass  # Let a thread that just took the lock finish marking it.
+        return self.free.wait(timeout)
+
+    def admit(self, timeout=2.5):
+        """Take the inference lock. Only a pre-warm is worth waiting for, never another request."""
+        lock = self.stock.lock
+        with self.guard:
+            if lock.acquire(blocking=False):
+                return True
+            if self.free.is_set():
+                return False
+        # Non-blocking after the wait: of several waiters one runs, the rest are busy.
+        return self.wait_warm(timeout) and lock.acquire(blocking=False)
 
     def compact(self, now, wall, standalone=False):
         """Under the inference lock, expire scores and release redundant weights."""
@@ -133,10 +247,10 @@ class Router:
             return 422,{"error":"no qualified local ranker"}
         name = self.winner["name"]
         start = time.monotonic()
-        directory = ROOT/MODELS[name]
-        key = "d1" if name=="d1-8" and Path(stock.D1_PATH)==directory else name
+        directory, key = self._target()
+        load_ms = 0
         try:
-            if (self.signature is None and not self.verify()) or self.identity(directory) != self.signature:
+            if not self._unchanged(directory):
                 self.last = "changed"
                 return 409,{"error":"checkpoint changed, re-evaluate"}
             digest = hashlib.sha256(json.dumps(body,sort_keys=True,allow_nan=False).encode()).digest()
@@ -145,9 +259,11 @@ class Router:
                 self.cache_hits += 1
                 self.last = name
                 return 200,dict(model=name,probs=cached[1].copy(),best=max(cached[1],key=cached[1].get),
-                                ms=0,cached=True)
+                                ms=0,load_ms=0,cached=True)
             if key not in stock.models:
+                loading = time.monotonic()
                 stock.models[key] = stock.load(str(directory))
+                load_ms = round(1000*(time.monotonic()-loading))
             stock.last_used[key] = time.time()
             probs = score(stock.models[key][0],pack(narrowed) if narrowed is not body else packed)
             for ident in ids:
@@ -159,7 +275,34 @@ class Router:
             self.last = "unavailable"
             return 500,{"error":"invalid or unavailable local ranker"}
         self.last = name
-        return 200,dict(model=name,probs=probs,best=max(probs,key=probs.get),ms=round(1000*(time.monotonic()-start)))
+        return 200,dict(model=name,probs=probs,best=max(probs,key=probs.get),ms=round(1000*(time.monotonic()-start)),
+                        load_ms=load_ms)
+
+
+def integrated_handler(stock, router):
+    """The stock service's handler, plus health, opt-in ranker pre-warm and waiting out that pre-warm."""
+    class Handler(stock.Handler):
+        def do_GET(self):
+            path, _, query = self.path.partition("?")
+            if path == "/warm":
+                parts = query.split("&")
+                names = [n for p in parts if p.startswith("models=") for n in p[7:].split(",")]
+                if "ranker" in names:
+                    status = router.prewarm()
+                    rest = [n for n in names if n != "ranker"]
+                    if not rest:
+                        return self.reply(202, dict(status, ok=True))
+                    others = [p for p in parts if not p.startswith("models=")]
+                    self.path = "/warm?" + "&".join(["models=" + ",".join(rest)] + others)
+            if self.path != "/health":
+                return super().do_GET()
+            self.reply(200, dict(router.health(), d1=stock.D1_PATH, lfm=stock.LFM_PATH))
+
+        def do_POST(self):
+            # The stock handler then takes the lock itself and still answers 503 when it is busy.
+            router.wait_warm()
+            return super().do_POST()
+    return Handler
 
 
 def main():
@@ -205,13 +348,8 @@ def main():
 
     stock.decide = protected_decide
 
-    class Handler(stock.Handler):
-        def do_GET(self):
-            if self.path != "/health":
-                return super().do_GET()
-            self.reply(200, dict(router.health(), d1=stock.D1_PATH, lfm=stock.LFM_PATH))
     threading.Thread(target=stock.janitor,daemon=True).start()
-    stock.ThreadingHTTPServer(("127.0.0.1",stock.PORT),Handler).serve_forever()
+    stock.ThreadingHTTPServer(("127.0.0.1",stock.PORT),integrated_handler(stock,router)).serve_forever()
 
 
 if __name__=="__main__":

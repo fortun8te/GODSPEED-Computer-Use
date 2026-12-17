@@ -55,3 +55,35 @@ The released [0.8B checkpoint](https://huggingface.co/SteelmanLabs/Dexter-1-0.8B
 | File menu | 23, 13 | 3 | 3.18 s | 2.55 s |
 
 These times sum model calls and simulation work, excluding checkpoint startup. The simulator advances a virtual clock at the model's nominal rate. It does not inject wall-clock inference delay into the history, so live performance could be worse. The script loads the server's model runner directly. It never binds a port or connects a pointer client.
+
+## Ending the turn on a verified receipt
+
+A `batch`, `handoff` or `browser_batch` result can carry `_meta["godspeed/receipt"]`, so a host does not need a second model call just to restate the outcome. The driver that writes it must be installed; a result without it is handled by the model as before.
+
+| Field | Meaning |
+|---|---|
+| `v` | Format version, 1 |
+| `tool` | `batch`, `handoff` or `browser_batch` |
+| `status` | `verified`, `already_satisfied`, `unverified`, `stopped` or `failed` |
+| `terminal` | True when nothing is left to do |
+| `delivered` | Whether input reached the app |
+| `steps` | `total`, `completed` and `verified` counts |
+| `check` | `verified`, `weak_evidence`, `not_requested` or `unmet` |
+| `next` | `none`, `inspect`, `resume`, `fix_then_continue` or `decide` |
+| `summary` | A short fixed sentence without your text |
+
+`scripts/godspeed-receipt.py check` reads one result on stdin and reports whether it is terminal. It exits 2 if the receipt is missing or inconsistent. A terminal receipt must also match the result's delivery state and error flag.
+
+`scripts/godspeed-receipt.py hook` is for hosts that run a hook after each tool call. Set `GODSPEED_END_TURN_ON_VERIFIED=1` to turn it on. It then asks the host to stop, using the summary as the reason, only for a terminal receipt. In every other case it prints `{}`, and it never fails the tool call.
+
+`godspeed-flow run group/name` replays a saved template with no model call. It takes the check slots on stdin, needs `GODSPEED_FLOW_RUN=1`, and always uses strict background and compact mode. It exits 0 only for a terminal receipt. `GODSPEED_BIN` points it at another driver binary. If you install the script elsewhere, put `godspeed-receipt.py` next to it.
+
+```sh
+echo '{"summary":"Example destination heading"}' | GODSPEED_FLOW_RUN=1 godspeed-flow run planner/plan-tomorrow-show
+```
+
+Limits:
+
+- The host must support ending a turn from a post-tool hook. Without that, the hook changes nothing.
+- Anything unverified, stopped or failed always goes back to the model. A run that times out may still have delivered input, so look before running it again.
+- A saved plan grants no new permission to send, buy or delete.

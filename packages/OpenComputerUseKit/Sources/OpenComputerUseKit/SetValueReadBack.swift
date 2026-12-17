@@ -68,6 +68,8 @@ func verifySetValueReadBack(
     sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
 ) throws {
     let deadline = now() + min(0.6, max(0, RequestDeadline.remaining ?? 0.6))
+    let started = ProcessInfo.processInfo.systemUptime
+    defer { ToolTelemetry.current?.add(ToolTelemetry.Stage.verify.rawValue, (ProcessInfo.processInfo.systemUptime - started) * 1_000) }
     while true {
         try RequestDeadline.check(.acknowledged)
         try validate()

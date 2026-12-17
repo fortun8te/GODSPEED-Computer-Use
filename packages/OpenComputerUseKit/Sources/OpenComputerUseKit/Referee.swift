@@ -104,6 +104,40 @@ enum Referee {
         }
     }
 
+    /// Opt-in (`OPEN_COMPUTER_USE_HANDOFF_PREWARM=1`). The first ranking in a fresh helper process paid
+    /// for the MLX import and the checkpoint load on the request path: 2.2 to 3.8 s measured, against a
+    /// 3 s choice budget. A handoff that can reach the ranker asks for the load when it begins.
+    static var prewarmsRanker: Bool {
+        ["1", "true", "yes", "on"].contains(environment("OPEN_COMPUTER_USE_HANDOFF_PREWARM")?.lowercased() ?? "")
+    }
+
+    nonisolated(unsafe) private static var lastRankerWarm: TimeInterval?
+
+    /// Fire and forget, at most every 20 s, loopback only. The helper returns at once and loads on its own
+    /// thread; it keeps its idle eviction, so nothing here holds memory. Never waited for, so it cannot
+    /// delay or outlive a cancellation.
+    @discardableResult
+    static func prewarmRanker(url: URL? = handoffURL, enabled: Bool = prewarmsRanker,
+                              now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                              send: (URLRequest) -> Void = { URLSession.shared.dataTask(with: $0).resume() }) -> Bool {
+        guard enabled, ModelHelperPolicy.isEnabled, !RequestCancellation.requested,
+              let url, HelperAutoStarter.isLoopback(url),
+              var parts = URLComponents(url: url.appendingPathComponent("warm"), resolvingAgainstBaseURL: false) else { return false }
+        parts.queryItems = [URLQueryItem(name: "models", value: "ranker")]
+        guard let target = parts.url else { return false }
+        let due = warmLock.withLock { () -> Bool in
+            guard lastRankerWarm.map({ now - $0 >= 20 }) ?? true else { return false }
+            lastRankerWarm = now
+            return true
+        }
+        guard due else { return false }
+        var request = URLRequest(url: target, timeoutInterval: 1)
+        request.httpMethod = "GET"
+        send(request)
+        ToolTelemetry.current?.add("ranker_prewarm_requests")
+        return true
+    }
+
     private static let readyLock = NSLock()
     nonisolated(unsafe) private static var lastAnswer: TimeInterval?
     /// A model that answered this recently is assumed still loaded (the helper unloads after 180 idle s).
@@ -141,7 +175,7 @@ enum Referee {
 
     static func resetReadinessForTesting() {
         readyLock.withLock { lastAnswer = nil }
-        warmLock.withLock { lastWarm = nil }
+        warmLock.withLock { lastWarm = nil; lastRankerWarm = nil }
     }
 
     // Completion hints are experimental. Without independent calibration, use
@@ -231,6 +265,10 @@ enum Referee {
             }, allowRichTree: allowRichTree, thin: thin, capture: capture)
     }
 
+    /// Set by a handoff when a shadow provider is configured. It receives a copy of each text-only
+    /// ranking the primary answered. It returns nothing, so no shadow result can reach this path.
+    @TaskLocal static var shadowCapture: (@Sendable (_ body: [String: Any], _ scores: [String: Double], _ model: String?, _ ids: [String]) -> Void)?
+
     static func choose(goal: String, doneWhen: String, history: String, screen: String, options: [(id: String, text: String)],
                        imageBase64: String? = nil, remaining: TimeInterval? = nil) -> [String: Double]? {
         guard let baseURL = handoffURL,
@@ -260,7 +298,11 @@ enum Referee {
             if wait > 0, !RequestCancellation.requested { HelperAutoStarter.shared.helperUnreachable(baseURL) }
             return nil
         }
-        return chooseProbabilities(object, options: options)
+        let scores = chooseProbabilities(object, options: options)
+        if let scores, body["image_base64"] == nil, let capture = shadowCapture {
+            capture(body, scores, object["model"] as? String, options.map(\.id))
+        }
+        return scores
     }
 
     static func chooserCaptureContext(goal: String, doneWhen: String, history: String,
@@ -401,11 +443,26 @@ enum HelperHTTP {
         request.httpBody = payload
         let useProtectedSession = !followRedirects || body["image_base64"] != nil
         let perform = { () -> Data? in
-            guard !RequestCancellation.requested, let remaining = budget.remaining(now: now()) else { return nil }
-            var boundedRequest = request
-            boundedRequest.timeoutInterval = remaining
-            if let transport { return transport(boundedRequest, remaining, useProtectedSession, true) }
-            return send(boundedRequest, budget: budget, containsImage: useProtectedSession, acceptBusy: true)
+            // Queue for the model inside this request's own deadline. The helper admits one inference at a
+            // time, so two jobs on different apps would otherwise collide and one would lose its ranking.
+            // The desktop gate is already released here, so a waiting job never holds a window.
+            let outcome = InferenceLease.shared.withLease(
+                endpoint: InferenceLease.key(for: url), deadline: budget.deadline, now: now,
+                cancelled: { RequestCancellation.requested }
+            ) { () -> Data? in
+                guard !RequestCancellation.requested, let remaining = budget.remaining(now: now()) else { return nil }
+                var boundedRequest = request
+                boundedRequest.timeoutInterval = remaining
+                if let transport { return transport(boundedRequest, remaining, useProtectedSession, true) }
+                return send(boundedRequest, budget: budget, containsImage: useProtectedSession, acceptBusy: true)
+            }
+            switch outcome {
+            case .ran(let data, let waitedMs):
+                if waitedMs > 0 { ToolTelemetry.current?.add("inference_lease_wait_ms", waitedMs) }
+                return data
+            case .busy: return Data("{\"\(busyResponseKey)\":true}".utf8)
+            case .expired, .cancelled: return nil
+            }
         }
         // Encoding can use the last of the budget. Do not release desktop ownership
         // for inference that is already too late to start.

@@ -22,6 +22,28 @@ A saved replay can have up to 120 steps, including checks. The command validates
 
 Local callers can read `structuredContent.status` directly. It reports `completed`, `stopped`, `not_sent`, `outcome_unknown`, or `interrupted`. With a usable receipt, `completed_steps` counts fully completed recipe steps and `passed_checks` lists the 1-based positions of completed `wait_for` steps. A confirmed stop includes `failed_step` and the count of following `not_started_steps`. A command within the failed step may already have run. The separate `cleanup_confirmed` flag records whether Ardia acknowledged session cleanup.
 
+### Where the time went
+
+Replies from `handle`, `handle_batch` and mixed workflows can carry two timing fields in `_meta`. They hold only whole milliseconds and fixed labels, never page text, URLs, targets or values.
+
+`godspeed/stages` is an object with up to three keys, measured on the monotonic clock and summed over the whole request:
+
+- `queue_ms`: time spent waiting for this process's browser lock before the first Ardia command could start. A Session adds the time the call waited in its own connection queue, because the two waits happen one after the other.
+- `settle_ms`: wall time of Ardia commands that are explicit waits, such as `wait_for`, `wait` and the load wait after `open` or `go`.
+- `verify_ms`: wall time of read-only commands that run after the request's first input to confirm it, such as the tab check after a new tab opens.
+
+A key is left out when that stage never happened. Action time is not reported: it is whatever remains of the total.
+
+`godspeed/timeout_origin` appears only when a deadline or cancellation ended the call. It is one of:
+
+- `host`: the call was already cancelled or out of time when it reached the adapter.
+- `queue`: it was stopped while waiting for the browser lock, or while it waited in the Session queue.
+- `settle`: a wait reached its own timeout, or the budget ran out during a wait.
+- `verify`: the budget ran out during a confirming read.
+- `action`: the budget ran out during an input command, or during a read that came before the first input.
+
+A plain `browser_batch` runs all of its steps in one Ardia process, and an `extended` batch runs in a separate child process. Waits and inputs cannot be told apart there, so those replies report `queue_ms` only, and a stop during that one process has no `timeout_origin`. An `extended` batch takes no lock in this process, so it reports neither field unless it was stopped before it started.
+
 The adapter looks for the CLI on PATH or at `~/.local/bin/ardia`. Set `GODSPEED_ARDIA_BIN` to an absolute path for another installation. Hosts should use one process per independent browser session and call `close_session()` when shutting it down.
 
 Run `python3 scripts/tests/test_ardia_receipts.py` from the repository root for the browser receipt and sequential wait budget checks.

@@ -450,6 +450,16 @@ func typedTextReplacement(value: String, selection: CFRange, text: String) -> (v
     return ((value as NSString).replacingCharacters(in: range, with: text), selection.location + text.utf16.count)
 }
 
+/// What a text write may assume about the focused element. Only a disabled field and static text are
+/// refused up front: web and Electron editors report their value as not settable and still take keys,
+/// so "not settable" alone never means read-only. A field that silently ignores keys is caught by the
+/// readback instead.
+func textWriteTarget(role: String?, secure: Bool, enabled: Bool?, typingAllowed: Bool, replace: Bool) -> ExactWriteCheck.Editable {
+    if secure { return .secure }
+    guard typingAllowed else { return replace && role == "AXStaticText" ? .readOnly : .unknown }
+    return enabled == false ? .disabled : .editable
+}
+
 let nonSettableSetValueErrorMessage = "Cannot set a value for an element that is not settable"
 
 func setValueAttributeIsSettable(result: AXError, settable: Bool, attribute: String) throws -> Bool {
@@ -2047,23 +2057,88 @@ public final class ComputerUseService {
                               isError: state.isError)
     }
 
-    public func typeText(app query: String, text: String, keyMethod: KeyMethod = .auto) throws -> ToolCallResult {
+    /// `replace` makes the focused field hold exactly `text` afterwards: its content is selected first and
+    /// the whole live value is read back. `verifying` names the field to read when it differs from the
+    /// focused element (set_value's typed fallback writes a field whose editor is a descendant).
+    public func typeText(app query: String, text: String, keyMethod: KeyMethod = .auto, replace: Bool = false) throws -> ToolCallResult {
+        try typeText(app: query, text: text, keyMethod: keyMethod, replace: replace, verifying: nil, tool: "type_text")
+    }
+
+    func typeText(app query: String, text: String, keyMethod: KeyMethod, replace: Bool,
+                  verifying: AXUIElement?, tool: String) throws -> ToolCallResult {
         let recovery: SnapshotRecoveryPolicy = backgroundOnlyMode() ? .readOnly : keyActionSnapshotRecoveryPolicy(for: keyMethod)
         let snapshot = try currentSnapshot(for: query, needScreenshot: false, recoveryPolicy: recovery)
         if snapshot.mode == .fixture {
+            if replace { _ = try pressKey(app: query, key: "cmd+a", keyMethod: keyMethod) }
             try requireAutoKeyMethodForFixture(keyMethod)
             try FixtureBridge.post(FixtureCommand(kind: "type_text", identifier: "fixture-input", value: text))
             Thread.sleep(forTimeInterval: 0.15)
             return try actionResult(for: query)
         }
 
-        if text.isEmpty { return try actionResult(for: query) }
-        let target = snapshot.focusedElement.flatMap { focused in
-            snapshot.elements.values.first { record in record.element.map { CFEqual($0, focused) } == true }
-        }.flatMap { visualCursorTarget(for: $0, snapshot: snapshot) }
-        return try withVisualFeedback(.typing, at: target) {
-            try deliverText(app: query, text: text, keyMethod: keyMethod, snapshot: snapshot)
+        if text.isEmpty, !replace { return try actionResult(for: query) }
+        let pid = snapshot.app.pid
+        // The field the keys will reach. It is read before and after the write, never from a cached snapshot.
+        let field = verifying ?? Self.currentInputFocus(pid: pid)
+        let directValue = field.map { isSettable(element: $0, attribute: kAXValueAttribute) } ?? false
+        var delivered: ToolCallResult?
+        let report = try ExactWriteCheck.run(
+            tool: tool, mode: replace ? .replace : .insert, text: text,
+            // An editor that takes no direct value often reports a newline of its own.
+            tolerance: directValue ? .exact : .outerWhitespace,
+            editable: { field.map { self.textWriteTargetState($0, replace: replace) } ?? .unknown },
+            readValue: { field.flatMap { self.stringValue(of: $0, attribute: kAXValueAttribute) } },
+            readSelection: { field.flatMap { self.selectedRange(of: $0) } },
+            deliver: {
+                if replace { try self.selectWholeFieldForReplace(app: query, field: field, keyMethod: keyMethod) }
+                if text.isEmpty {
+                    delivered = try self.pressKey(app: query, key: "Delete", keyMethod: keyMethod)
+                    return
+                }
+                let target = snapshot.focusedElement.flatMap { focused in
+                    snapshot.elements.values.first { record in record.element.map { CFEqual($0, focused) } == true }
+                }.flatMap { self.visualCursorTarget(for: $0, snapshot: snapshot) }
+                delivered = try self.withVisualFeedback(.typing, at: target) {
+                    try self.deliverText(app: query, text: text, keyMethod: keyMethod, snapshot: snapshot)
+                }
+            },
+            validate: {
+                try RequestCancellation.check(delivery: .acknowledged)
+                try requireUsableComputerUseSession()
+            })
+        guard let result = delivered else { return try actionResult(for: query) }
+        guard !result.isError else { return result }
+        let reported = result.reporting(report)
+        guard let note = report.addedToExistingNote else { return reported }
+        return reported.replacingContent([.text(note)] + reported.content)
+    }
+
+    /// Selects everything in the field a replace is about to overwrite. Strict background mode sends no
+    /// keys, so there the selection is set through accessibility and confirmed before any text is sent.
+    private func selectWholeFieldForReplace(app query: String, field: AXUIElement?, keyMethod: KeyMethod) throws {
+        guard StrictBackground.enabled() else {
+            _ = try pressKey(app: query, key: "cmd+a", keyMethod: keyMethod)
+            return
         }
+        guard let field, let value = stringValue(of: field, attribute: kAXValueAttribute),
+              isSettable(element: field, attribute: kAXSelectedTextRangeAttribute) else {
+            throw ComputerUseError.backgroundUnsupported("Replacing this field's text needs a select-all key. Use set_value on an accessible field.")
+        }
+        var range = CFRange(location: 0, length: value.utf16.count)
+        guard let whole = AXValueCreate(.cfRange, &range),
+              AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, whole) == .success,
+              let applied = selectedRange(of: field), applied.location == 0, applied.length == range.length else {
+            throw ComputerUseError.notSent("The field's text could not be selected, so nothing was typed.")
+        }
+    }
+
+    private func textWriteTargetState(_ element: AXUIElement, replace: Bool) -> ExactWriteCheck.Editable {
+        var enabled: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled)
+        return textWriteTarget(
+            role: stringValue(of: element, attribute: kAXRoleAttribute),
+            secure: isSecureTextField(subrole: stringValue(of: element, attribute: kAXSubroleAttribute)),
+            enabled: enabled as? Bool, typingAllowed: canTypeTextUsingKeyboardFallback(on: element), replace: replace)
     }
 
     private func deliverText(app query: String, text: String, keyMethod: KeyMethod, snapshot: AppSnapshot, autoFocused: Bool = false) throws -> ToolCallResult {
@@ -4250,15 +4325,12 @@ public final class ComputerUseService {
             if let now = Self.currentInputFocus(pid: pid), Self.focus(now, isWithin: element) { focused = true }
         } while !focused && ProcessInfo.processInfo.systemUptime < deadline
         guard focused else { return nil }
-        _ = try pressKey(app: query, key: "cmd+a")
-        let result = value.isEmpty ? try pressKey(app: query, key: "Delete") : try typeText(app: query, text: value)
+        // The whole value is read back from this field. Text that was added to the old value instead of
+        // replacing it is a verification failure, never a success with a note.
+        let result = try typeText(app: query, text: value, keyMethod: .auto, replace: true, verifying: element, tool: "set_value")
         guard !result.isError else { return result }
-        var note = "This field does not take a value directly, so its text was selected and the new value typed."
-        if let readBack = stringValue(of: element, attribute: kAXValueAttribute),
-           readBack.trimmingCharacters(in: .whitespacesAndNewlines) != value.trimmingCharacters(in: .whitespacesAndNewlines) {
-            note += " The field now reads differently from the value; check it in the state below."
-        }
-        return ToolCallResult(content: [.text(note)] + result.content, isError: false)
+        let note = "This field does not take a value directly, so its text was selected and the new value typed."
+        return result.replacingContent([.text(note)] + result.content)
     }
 
     private func isSettableForSetValue(element: AXUIElement, attribute: String) throws -> Bool {

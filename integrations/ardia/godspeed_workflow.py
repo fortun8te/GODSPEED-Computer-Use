@@ -1384,7 +1384,12 @@ class Workflow:
         owner = getattr(self.adapter, "SESSION", None)
         if isinstance(owner, str):
             with self.adapter.request_scope(job.cancel, job.deadline):
-                return self._run_bound(job, owner)
+                result = self._run_bound(job, owner)
+                # Lock waits, page waits and checks summed over every browser stage.
+                attach = getattr(self.adapter, "attach_stages", None)
+                if callable(attach):
+                    attach(result)
+                return result
         return self._run_bound(job, None)
 
     def _run_bound(self, job, owner):
@@ -1794,6 +1799,24 @@ def _unique_snapshot_fields(pairs):
     return fields
 
 
+def _add_queue_time(result, seconds):
+    """Add this connection's queue wait to any backend lock wait. Change nothing else."""
+    if not isinstance(result, dict) or "_rpc_error" in result:
+        return
+    meta = result.get("_meta")
+    if "_meta" in result and not isinstance(meta, dict):
+        return
+    stages = (meta or {}).get("godspeed/stages", {})
+    prior = stages.get("queue_ms", 0) if isinstance(stages, dict) else None
+    # The two waits are sequential, so they add. A malformed prior value stays as sent.
+    if type(prior) not in (int, float) or not 0 <= prior <= 86_400_000:
+        return
+    stages = dict(stages, queue_ms=int(round(prior)) + max(0, int(round(seconds * 1000))))
+    if meta is None:
+        meta = result["_meta"] = {}
+    meta["godspeed/stages"] = stages
+
+
 class RetryGuard:
     """Worker-owned, per-connection. Keep only salted fingerprints of failed attempts."""
     def __init__(self):
@@ -2090,7 +2113,10 @@ class Session:
                 and not self._observation_only(job)):
             return refused("An earlier action may have run without confirmation. Inspect the target before resubmitting.")
         if job.stopped():
-            return refused(job.stopped() + " before dispatch.")
+            # Cancelled or out of time while it waited in this connection's queue.
+            reply = refused(job.stopped() + " before dispatch.")
+            reply["_meta"]["godspeed/timeout_origin"] = "queue"
+            return reply
         mixed = job.tool == "batch" and uses_browser(job.args)
         isolated = job.tool == "browser_batch" and job.args.get("extended") is True
         if job.browser_owner is not None and not isolated and (mixed or job.tool in ("browser", "browser_batch")):
@@ -2154,6 +2180,7 @@ class Session:
                 if self._closing:
                     break
                 self._active = job = self._pending.popleft()
+                dequeued = time.monotonic()
             if job is None:
                 try:
                     self.channel.send({"jsonrpc":"2.0","method":"notifications/turn-ended",
@@ -2179,6 +2206,9 @@ class Session:
             if self._stale_turn(job) and not result.get("isError"):
                 result = refused("Turn superseded. Inspect the target before continuing.",
                                  unknown=not self._observation_only(job))
+            with suppress(Exception):
+                # Timing is evidence only. It can never cost the reply.
+                _add_queue_time(result, dequeued - job.started)
             response = {"jsonrpc":"2.0", "id":job.ident}
             if "_rpc_error" in result:
                 response["error"] = result["_rpc_error"]

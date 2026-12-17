@@ -45,6 +45,8 @@ public struct ToolCallResult: @unchecked Sendable {
     let inspectedPlan: WorkflowInspection?
     let browserContinuationTabID: Int?
     let browserPreviewPages: [[String: Any]]?
+    /// A text write's delivered and verified state. Lengths and keyed digests only.
+    let writeReport: TextWriteReport?
 
     public init(content: [ToolResultContentItem], isError: Bool = false, deliveryState: DeliveryState? = nil) {
         self.init(content: content, isError: isError, batchReceipt: nil, deliveryState: deliveryState)
@@ -57,7 +59,8 @@ public struct ToolCallResult: @unchecked Sendable {
         browserPreviewPages: [[String: Any]]? = nil, browserFullObservationText: String? = nil,
         browserEvidenceScope: BrowserEvidenceScope? = nil, observedFields: [DoneCheck.Field]? = nil,
         deliveryState: DeliveryState? = nil, handoffMetrics: [String: Int]? = nil,
-        nativeCompletion: BatchCompletion.Observation? = nil, inspectedPlan: WorkflowInspection? = nil
+        nativeCompletion: BatchCompletion.Observation? = nil, inspectedPlan: WorkflowInspection? = nil,
+        writeReport: TextWriteReport? = nil
     ) {
         self.content = content
         self.isError = isError
@@ -73,6 +76,7 @@ public struct ToolCallResult: @unchecked Sendable {
         self.browserFullObservationText = browserFullObservationText
         self.browserContinuationTabID = browserContinuationTabID
         self.browserPreviewPages = browserPreviewPages
+        self.writeReport = writeReport
     }
 
     public var primaryText: String? {
@@ -96,8 +100,9 @@ public struct ToolCallResult: @unchecked Sendable {
         metadata["godspeed/handoff"] = handoffMetrics
         metadata["godspeed/plan"] = inspectedPlan?.metadata
         metadata["godspeed/preview_pages"] = browserPreviewPages
+        metadata["godspeed/write"] = writeReport?.metadata
         let code = batchReceipt?.failureCode ?? failureCode
-        if let code, code == .staleRef || code == .windowChanged || code.isActionRefusal {
+        if let code, code == .staleRef || code == .windowChanged || code == .verificationFailed || code.isActionRefusal {
             metadata["godspeed/error_code"] = code.rawValue
         }
         if let receipt = batchReceipt {
@@ -121,8 +126,75 @@ public struct ToolCallResult: @unchecked Sendable {
             batch["recovery"] = receipt.recovery
             metadata["godspeed/batch"] = batch
         }
+        metadata["godspeed/receipt"] = receipt
         if !metadata.isEmpty { result["_meta"] = metadata }
         return result
+    }
+
+    /// One small block a host can act on without another model request: what ran, whether an
+    /// independent check passed, and the next safe action. `terminal` is true only for a verified or
+    /// already satisfied result with nothing left to do. It carries counts and closed labels, no text
+    /// from the task.
+    var receipt: [String: Any]? {
+        let tool: String
+        var total = 0, completed = 0, verified = 0
+        var check = "not_requested"
+        var next = "decide"
+        var status: String
+        if let batch = batchReceipt {
+            tool = "batch"
+            total = batch.totalSteps
+            completed = batch.steps.count
+            verified = batch.steps.filter { $0.deliveryState == .verified }.count
+            switch batch.doneCheck.rawValue {
+            case "verified": check = "verified"
+            case "weak_evidence": check = "weak_evidence"
+            case "not_requested": check = "not_requested"
+            default: check = "unmet"
+            }
+            let done = !isError && batch.stop == nil && check == "verified" && deliveryState == .verified
+            status = done ? "verified" : (batch.stop != nil ? "stopped" : (isError ? "failed" : "unverified"))
+            if done {
+                next = "none"
+            } else {
+                switch batch.recovery?["action"] as? String {
+                case "inspect_before_retry", "inspect_result": next = "inspect"
+                case "refresh_then_continue": next = "resume"
+                case "fix_then_continue": next = "fix_then_continue"
+                default: next = "decide"
+                }
+            }
+        } else if let handoff = handoffMetrics {
+            tool = "handoff"
+            completed = min(120, (handoff["rules"] ?? 0) + (handoff["model"] ?? 0))
+            total = completed
+            if handoff["verified"] == 1, !isError, deliveryState == .verified {
+                status = "verified"; check = "verified"; next = "none"; verified = completed
+            } else if handoff["already_satisfied"] == 1, !isError, deliveryState == .notSent {
+                status = "already_satisfied"; check = "verified"; next = "none"
+            } else {
+                status = isError ? "failed" : "unverified"
+                next = deliveryState == .outcomeUnknown ? "inspect" : "decide"
+            }
+        } else {
+            return nil
+        }
+        total = min(120, max(total, completed))
+        let summary: String
+        switch status {
+        case "verified": summary = "Verified: \(completed) of \(total) steps ran and the completion check passed."
+        case "already_satisfied": summary = "Already in the requested state. Nothing was sent."
+        case "stopped": summary = "Stopped after \(completed) of \(total) steps. Next: \(next)."
+        case "failed": summary = "Failed after \(completed) of \(total) steps. Next: \(next)."
+        default: summary = "Ran \(completed) of \(total) steps. The result is not verified."
+        }
+        return [
+            "v": 1, "tool": tool, "status": status,
+            "terminal": (status == "verified" || status == "already_satisfied") && next == "none",
+            "delivered": deliveryState == .acknowledged || deliveryState == .verified,
+            "steps": ["total": total, "completed": min(completed, total), "verified": min(verified, completed, total)],
+            "check": check, "next": next, "summary": summary,
+        ]
     }
 
     func replacingContent(_ content: [ToolResultContentItem], deliveryState: DeliveryState? = nil) -> ToolCallResult {
@@ -131,12 +203,27 @@ public struct ToolCallResult: @unchecked Sendable {
             browserObservationURL: browserObservationURL, browserContinuationTabID: browserContinuationTabID,
             browserPreviewPages: browserPreviewPages, browserFullObservationText: browserFullObservationText,
             browserEvidenceScope: browserEvidenceScope, observedFields: observedFields, deliveryState: deliveryState ?? self.deliveryState,
-            handoffMetrics: handoffMetrics, nativeCompletion: nativeCompletion, inspectedPlan: inspectedPlan
+            handoffMetrics: handoffMetrics, nativeCompletion: nativeCompletion, inspectedPlan: inspectedPlan,
+            writeReport: writeReport
+        )
+    }
+
+    /// The same reply with a text write's report. A verified write is a verified delivery.
+    func reporting(_ report: TextWriteReport) -> ToolCallResult {
+        ToolCallResult(
+            content: content, isError: isError, batchReceipt: batchReceipt, failureCode: failureCode,
+            browserObservationURL: browserObservationURL, browserContinuationTabID: browserContinuationTabID,
+            browserPreviewPages: browserPreviewPages, browserFullObservationText: browserFullObservationText,
+            browserEvidenceScope: browserEvidenceScope, observedFields: observedFields,
+            deliveryState: report.verified && !isError ? .verified : deliveryState,
+            handoffMetrics: handoffMetrics, nativeCompletion: nativeCompletion, inspectedPlan: inspectedPlan,
+            writeReport: report
         )
     }
 
     static func delivery(of error: Error) -> DeliveryState {
-        (error as? ComputerUseError)?.deliveryState
+        if error is WriteVerificationFailure { return .acknowledged }
+        return (error as? ComputerUseError)?.deliveryState
             ?? (error as? RequestCancellation.Cancelled)?.deliveryState
             ?? .outcomeUnknown
     }
@@ -145,7 +232,7 @@ public struct ToolCallResult: @unchecked Sendable {
         let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         return ToolCallResult(
             content: [.text(message)], isError: true, failureCode: TrajectoryLog.failureCode(error: error),
-            deliveryState: delivery(of: error)
+            deliveryState: delivery(of: error), writeReport: (error as? WriteVerificationFailure)?.report
         )
     }
 
@@ -158,7 +245,7 @@ public struct ToolCallResult: @unchecked Sendable {
         let noted = DeliveryState.withNote(text, base.deliveryState)
         guard noted != text else { return base }
         return ToolCallResult(content: [.text(noted)], isError: true, failureCode: base.failureCode,
-                              deliveryState: base.deliveryState)
+                              deliveryState: base.deliveryState, writeReport: base.writeReport)
     }
 
     public static func text(_ text: String, isError: Bool = false, deliveryState: DeliveryState? = nil) -> ToolCallResult {

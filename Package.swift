@@ -84,6 +84,11 @@ let package = Package(
             dependencies: ["OpenComputerUseKit"],
             path: "apps/OpenComputerUseFixture/Sources/OpenComputerUseFixture"
         ),
+        // Test-only typing sentinel for the background disturbance gate (docs/background-sentinel.md).
+        .executableTarget(
+            name: "GodspeedSentinel",
+            path: "apps/GodspeedSentinel"
+        ),
         .executableTarget(
             name: "OpenComputerUseSmokeSuite",
             dependencies: ["OpenComputerUseKit"],

@@ -6,7 +6,7 @@ The classifier in `SwitchClassifier.swift` runs before helper ranking. Its vocab
 
 ## Reproduce the comparison
 
-The standalone path runs without the private stock service. It exposes loopback `/health` and `/choose` only. Unsupported requests receive HTTP 422. For the full integration, use an existing compatible `server_mlx.py` as described below. The repo does not redistribute that service, its vision and decision endpoints, or model weights.
+The standalone path runs without the private stock service. It exposes loopback `/health`, `/choose` and the opt-in `/warm` only. Unsupported requests receive HTTP 422. For the full integration, use an existing compatible `server_mlx.py` as described below. The repo does not redistribute that service, its vision and decision endpoints, or model weights.
 
 Run the lightweight Python tests with Python 3.10+. For MLX, use an Apple silicon Mac. The tested environment used Python 3.14, mlx-vlm 0.7.12 and mlx 0.32.4. Review the [pinned checkpoint and license](https://huggingface.co/LiquidAI/d1-2B-MLX-4bit/tree/afeb4a3141bf4040cbc312d0ccc14eac719024c5) before downloading. From the repository root with an activated virtual environment, run the following commands. The download is a separate setup step. Scoring uses local files.
 
@@ -42,6 +42,18 @@ The optional `challenge.py` compares a local model directory on the original cho
 
 The guard rejects common negations, duplicate matching targets, missing topic coverage and recognizable secrets before choice inference. Secret detection also protects the decision endpoint. It is partial and does not cover image contents, OCR, grounding or arbitrary credential formats. A refusal never becomes permission to try a more powerful model.
 
+## Opt-in pre-warm
+
+The first scored request of a fresh process has to load the model, which can take longer than a caller is willing to wait. `GET /warm` loads the selected model ahead of time. It answers 202 at once and does the work on a background thread: it checks the checkpoint, loads it and scores one fictional settings panel. Nothing is added to the score cache or the route counts.
+
+Pre-warm only happens when asked for. On the standalone server use `/warm` or `/warm?models=ranker`. On the full service use `/warm?models=ranker`; other names in the same list, such as `d1,ranker`, still go to the stock service, and a list without `ranker` behaves as before. The Swift driver currently asks for `models=d1`, so it does not pre-warm the ranker. The same Host and Origin checks as `/health` apply on the standalone server.
+
+It does nothing if there is no qualified model, the model is already loaded, a pre-warm is running, the last one started less than 20 seconds ago, or another local model was used in the last 15 seconds. The reply's `warm` field says which. `/health` reports `warm` with `requested`, `started`, `skipped`, `last_ms` and `running`.
+
+A request that arrives while the pre-warm holds the model waits for it for up to 2.5 seconds, then runs. If the pre-warm takes longer, the request gets 503. A request that arrives while another real request is running still gets 503 at once, so two inferences never queue. A ranked `/choose` reply includes `load_ms`, the time that request spent loading the model (0 if it was already loaded). `ms` is still the total.
+
+Pre-warm does not change idle eviction. A warmed model that is never used is dropped on the same schedule as any other.
+
 ## Full service integration
 
 `python3 -I integrations/local/stage.py "$work/measurements"` checks checkpoint fingerprints and prints a fresh directory containing the reviewed adapter and evidence. Keep the existing launcher as a backup. Point its isolated Python entry point to that directory's `serve.py` and retain the existing launchd service and idle cleanup. Reload only while idle. The original `server_mlx.py` must stay in place. Restoring the previous launcher and reloading the service rolls back selection.
@@ -51,5 +63,7 @@ The service defaults to `GODSPEED_RANKER=auto`. An explicit local model ID in th
 ## Measure the standalone HTTP path
 
 Run `python3 -IB integrations/local/profile_ranker.py "$stage" --trials 4` in the MLX environment against a trusted stage made above. Each trial starts a fresh, isolated scorer on a dynamic loopback port and stops it afterward. The benchmark checks the bank, selected identity, expected answer, route and cache status. It separates time to first healthy response from the first inference, warm inferences, exact repeats and guard refusals. Each call includes opening HTTP, serializing and reading the response. The p95 is nearest rank. For fewer than 20 samples expect the maximum. Reversed trial order reuses the same synthetic audit items.
+
+Without flags the output has `"mode": "cold"`. Add `--prewarm` (`"mode": "prewarm"`) to call `/warm` after startup, wait until the model is loaded and then run the same audit. The warm-up is reported as its own `prewarm` series. Add `--race-ms N` as well (`"mode": "race"`) to send the first audit request N ms after `/warm` without waiting. That request must succeed, and `first_score` then includes any wait. `raced_trials` counts the trials where the warm-up was still running when the request was sent; race runs have no `prewarm` series. Do not merge series from different modes.
 
 Selector cold time starts after importing MLX and hashing weights. A passing selector gate may still miss the client deadline. Compare the HTTP profile against the intended budget before rollout. Never disable expiry to accept a slow prediction.

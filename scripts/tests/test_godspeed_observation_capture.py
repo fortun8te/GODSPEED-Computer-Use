@@ -208,6 +208,47 @@ class CaptureTests(unittest.TestCase):
             self.assertTrue(rows[0]["content_omitted"])
             self.assertNotIn("visible_state", rows[0])
 
+    def _rows(self, tmp):
+        return [json.loads(line) for line in next(Path(tmp).glob("*.jsonl")).read_text().splitlines()]
+
+    def test_stage_validation_keeps_only_known_bounded_numbers(self):
+        self.assertEqual(module.stage_values({"queue_ms": 0, "model_load_ms": 1.6, "infer_ms": 86_400_000,
+                                              "PRIVATE": 3}),
+                         {"queue_ms": 0, "model_load_ms": 2, "infer_ms": 86_400_000})
+        for bad in ("PRIVATE", True, False, -1, float("nan"), float("inf"), float("-inf"),
+                    86_400_001, 10**400, None, [1], {}):
+            with self.subTest(bad=bad):
+                self.assertEqual(module.stage_values({"queue_ms": bad, "settle_ms": 4}), {"settle_ms": 4})
+        for bad in (None, "PRIVATE", [1], 5):
+            self.assertEqual(module.stage_values(bad), {})
+
+    def test_native_row_copies_only_valid_stage_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = module.ObservationCapture(tmp)
+            good = {"godspeed/stages": {"queue_ms": 2.4, "infer_ms": "PRIVATE", "PRIVATE": 1},
+                    "godspeed/timeout_origin": "model", "godspeed/handoff_category": "guard_refusal"}
+            bad = {"godspeed/stages": {"queue_ms": "PRIVATE"}, "godspeed/timeout_origin": ["PRIVATE"],
+                   "godspeed/handoff_category": "PRIVATE"}
+            for tool, meta in (("handoff", good), ("handoff", bad), ("click", good)):
+                self.assertTrue(capture.record(tool, {}, {"result": {"_meta": meta}}, 1))
+            rows = self._rows(tmp)
+            self.assertEqual((rows[0]["stages"], rows[0]["timeout_origin"], rows[0]["handoff_category"]),
+                             ({"queue_ms": 2}, "model", "guard_refusal"))
+            for key in ("stages", "timeout_origin", "handoff_category"):
+                self.assertNotIn(key, rows[1])
+            self.assertNotIn("handoff_category", rows[2])
+            self.assertNotIn("PRIVATE", json.dumps(rows))
+
+    def test_browser_row_copies_stages_and_timeout_origin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = module.ObservationCapture(tmp)
+            reply = {"result": {"isError": True, "_meta": {"godspeed/stages": {"settle_ms": 25000},
+                                                            "godspeed/timeout_origin": "settle"}}}
+            self.assertTrue(capture.record("browser_batch", {}, reply, 25001))
+            row = self._rows(tmp)[0]
+            self.assertEqual((row["route"], row["stages"], row["timeout_origin"]),
+                             ("ardia", {"settle_ms": 25000}, "settle"))
+
 
 if __name__ == "__main__":
     unittest.main()

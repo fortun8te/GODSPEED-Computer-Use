@@ -296,6 +296,62 @@ def _timeout_s(value, default):
 # from inheriting another proxy's still-running browser session.
 _budget = contextvars.ContextVar("godspeed_browser_request", default=((), None))
 _request_owner = contextvars.ContextVar("godspeed_browser_owner", default=None)
+# One stage clock per request. Nested scopes add to the outermost clock, which
+# is discarded when that scope exits, so no time leaks into another request.
+_stages = contextvars.ContextVar("godspeed_browser_stages", default=None)
+TIMEOUT_ORIGINS = frozenset({"queue", "action", "settle", "verify", "host"})
+
+
+class _StageClock:
+    """Seconds per stage, the current phase and the first stop. Numbers and closed labels only."""
+    __slots__ = ("queue", "settle", "verify", "phase", "origin", "mutated")
+
+    def __init__(self):
+        self.queue = self.settle = self.verify = None  # None: the stage never applied
+        self.phase = "host"
+        self.origin = None  # "" marks a stop inside one batch call, where the phase is unknowable
+        self.mutated = False
+
+    def add(self, stage, seconds):
+        setattr(self, stage, (getattr(self, stage) or 0.0) + max(0.0, seconds))
+
+
+def _set_phase(phase):
+    clock = _stages.get()
+    if clock is not None:
+        clock.phase = phase
+
+
+def _note_stop():
+    """Record where the first deadline or cancellation ended this request."""
+    clock = _stages.get()
+    if clock is not None and clock.origin is None:
+        clock.origin = clock.phase if clock.phase in TIMEOUT_ORIGINS else ""
+
+
+def attach_stages(result):
+    """Copy this request's stage times into the reply. The adapter's own clock wins."""
+    clock = _stages.get()
+    if clock is None or not isinstance(result, dict):
+        return result
+    stages = {stage + "_ms": int(round(seconds * 1000)) for stage, seconds in
+              (("queue", clock.queue), ("settle", clock.settle), ("verify", clock.verify)) if seconds is not None}
+    origin = clock.origin if clock.origin in TIMEOUT_ORIGINS else None
+    meta = result.get("_meta")
+    if meta is None and "_meta" not in result:
+        if not stages and origin is None:
+            return result
+        meta = result["_meta"] = {}
+    if not isinstance(meta, dict):
+        return result
+    # An isolated replay prints its own child-process clock. Never mix it with ours.
+    meta.pop("godspeed/stages", None)
+    meta.pop("godspeed/timeout_origin", None)
+    if stages:
+        meta["godspeed/stages"] = stages
+    if origin is not None:
+        meta["godspeed/timeout_origin"] = origin
+    return result
 
 
 def _session_changed():
@@ -315,9 +371,12 @@ def request_scope(cancelled=None, deadline=None):
         deadline = min(outer, deadline)
     token = _budget.set((flags, deadline))
     owner_token = _request_owner.set(_request_owner.get() or SESSION)
+    clock_token = _stages.set(_StageClock()) if _stages.get() is None else None
     try:
         yield
     finally:
+        if clock_token is not None:
+            _stages.reset(clock_token)
         _request_owner.reset(owner_token)
         _budget.reset(token)
 
@@ -327,8 +386,10 @@ def _interrupted():
         return "Browser session changed"
     flags, deadline = _budget.get()
     if any(getattr(flag, "is_set", lambda: False)() for flag in flags):
+        _note_stop()
         return "Cancelled"
     if deadline is not None and time.monotonic() >= deadline:
+        _note_stop()
         return "Time budget exhausted"
     return None
 
@@ -337,17 +398,29 @@ def _interrupted():
 def _session_turn():
     """Charge time waiting for the browser to the calling request's budget."""
     flags, deadline = _budget.get()
-    while True:
-        reason = _interrupted()
-        if reason:
-            yield reason
-            return
-        if not flags and deadline is None:
-            _order.acquire()
-            break
-        remaining = max(0, deadline - time.monotonic()) if deadline is not None else .05
-        if _order.acquire(timeout=min(.05, remaining) if flags else min(remaining, threading.TIMEOUT_MAX)):
-            break
+    clock = _stages.get()
+    _set_phase("queue")
+    began = time.monotonic()
+    acquired = False
+    try:
+        while True:
+            reason = _interrupted()
+            if reason:
+                break
+            if not flags and deadline is None:
+                _order.acquire()
+                acquired = True
+                break
+            remaining = max(0, deadline - time.monotonic()) if deadline is not None else .05
+            if _order.acquire(timeout=min(.05, remaining) if flags else min(remaining, threading.TIMEOUT_MAX)):
+                acquired = True
+                break
+    finally:
+        if clock is not None:
+            clock.add("queue", time.monotonic() - began)
+    if not acquired:
+        yield reason
+        return
     try:
         # A cancellation during acquisition must precede even a tab selection.
         yield _interrupted()
@@ -372,6 +445,42 @@ def _kill_and_drain(child):
         return ""
 
 
+_READ_COMMANDS = frozenset({"snapshot", "read", "get", "is", "links", "form", "read-urls", "screenshot"})
+
+
+def _command_kind(argv):
+    """Stage of one CLI call from its verb alone. Labels only; no argument is kept."""
+    head = argv[0] if argv else ""
+    if head == "wait":
+        return "settle"
+    if head == "batch":
+        return "batch"  # Waits and inputs share one process and cannot be separated.
+    # `find <kind> <value> <verb>`: the verb, never the value, decides.
+    if head in _READ_COMMANDS or argv[:2] == ["tab", "list"] or (head == "find" and argv[3:4] == ["is"]):
+        return "read"
+    return "action"
+
+
+def _wait_budget(argv):
+    """The wait's own --timeout in seconds, or None."""
+    with contextlib.suppress(ValueError, IndexError):
+        return int(argv[argv.index("--timeout") + 1]) / 1000
+    return None
+
+
+# The CLI reads these from its environment. One of them would show every tab the adapter opens or
+# selects, the others would point the adapter at a different browser or session. A background job
+# must never inherit them from whatever shell started the proxy.
+_UNSAFE_ENV = frozenset({"AGENT_BROWSER_SHOW_TAB", "ARDIA_PORT", "ARDIA_WS", "ARDIA_CDP_URL",
+                         "AGENT_BROWSER_CDP", "ARDIA_DATA_DIR", "ARDIA_SESSION", "AGENT_BROWSER_SESSION"})
+
+
+def _cli_env():
+    env = {key: value for key, value in os.environ.items() if key not in _UNSAFE_ENV}
+    env["NO_COLOR"] = "1"
+    return env
+
+
 def _run(argv, timeout=36, *, stdin=None):
     reason = _interrupted()
     if reason:
@@ -383,6 +492,11 @@ def _run(argv, timeout=36, *, stdin=None):
     cmd = [ARDIA, "browse", "--session", SESSION, "--pin-tab", *argv]
     _, enclosing = _budget.get()
     limit = min(time.monotonic() + timeout, enclosing if enclosing is not None else math.inf)
+    clock = _stages.get()
+    kind = _command_kind(argv)
+    if kind == "read":
+        # Only a read after this request's first input confirms that input.
+        kind = "verify" if clock is not None and clock.mutated else "action"
     # Repeated communicate(timeout=...) can strand an unfinished pipe write
     # on Python 3.9. Pass a rewound, unlinked fd so the CLI always receives EOF.
     child = None
@@ -395,8 +509,12 @@ def _run(argv, timeout=36, *, stdin=None):
                 source.seek(0)
             if _interrupted() or time.monotonic() >= limit:
                 return _NOT_STARTED, "Stopped before browser dispatch."
+            _set_phase(kind)
+            began = time.monotonic()
             child = subprocess.Popen(cmd, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     text=True, encoding="utf-8", errors="replace", env={**os.environ, "NO_COLOR":"1"})
+                                     text=True, encoding="utf-8", errors="replace", env=_cli_env())
+            if clock is not None and _command_kind(argv) == "action":
+                clock.mutated = True
     except OSError:
         if child is None:
             return _NOT_STARTED, "The Ardia command could not start."
@@ -408,23 +526,33 @@ def _run(argv, timeout=36, *, stdin=None):
         while not _interrupted() and time.monotonic() < limit:
             try:
                 out, err = child.communicate(timeout=max(.001, min(.12, limit - time.monotonic())))
+                own = _wait_budget(argv) if kind == "settle" and child.returncode != 0 else None
+                if own is not None and time.monotonic() - began >= own:
+                    _note_stop()  # The wait ran for its whole timeout without seeing the condition.
                 return child.returncode, out + (("\n" + err) if err.strip() else "")
             except subprocess.TimeoutExpired:
                 continue
+        # Either the enclosing budget or this command's own CLI budget ran out.
+        _note_stop()
         return 124, (_interrupted() or "Ardia timed out") + ". Check the tab before another action."
     finally:
-        if child.poll() is None:
-            with contextlib.suppress(ProcessLookupError):
-                child.terminate()
-            try:
-                child.communicate(timeout=1)
-            except subprocess.TimeoutExpired:
-                _kill_and_drain(child)
-        # A SIGTERM received by isolated replay can interrupt communicate.
-        child.stdout.close()
-        child.stderr.close()
-        if child.stdin:
-            child.stdin.close()
+        try:
+            if child.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    child.terminate()
+                try:
+                    child.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    _kill_and_drain(child)
+            # A SIGTERM received by isolated replay can interrupt communicate.
+            child.stdout.close()
+            child.stderr.close()
+            if child.stdin:
+                child.stdin.close()
+        finally:
+            # Wall time includes reaping a stopped child: the caller waited for it too.
+            if clock is not None and kind in ("settle", "verify"):
+                clock.add(kind, time.monotonic() - began)
 
 
 _READ_ACTIONS = frozenset({"read", "read_text", "outline", "wait", "wait_for", "form", "tabs", "location",
@@ -745,6 +873,7 @@ def _owned_tabs():
 def dependency_ready(steps, *, cancelled, deadline):
     """Read-only check immediately before a dependent native write."""
     with request_scope(cancelled, deadline):
+        _set_phase("host")
         # A previous open can supply an ID only after inspection. Binding
         # that ID may turn a later explicit selection into reuse after close.
         try:
@@ -1018,9 +1147,11 @@ def _accept_reply(result, *, inspection=False):
 def handle_batch(args, *, validate_only=False, local_replay=False, cancelled=None, deadline=None,
                  pending_open=False):
     with request_scope(cancelled, deadline):
+        # A stop found before any lock wait or command came from the caller.
+        _set_phase("host")
         result = _dispatch_batch(args, validate_only=validate_only, local_replay=local_replay,
                                  cancelled=cancelled, pending_open=pending_open)
-        return _accept_reply(result, inspection=validate_only)
+        return attach_stages(_accept_reply(result, inspection=validate_only))
 
 
 # Closed set of operations that can change application data. Unknown actions
@@ -1174,6 +1305,8 @@ def _dispatch_batch(args, *, validate_only, local_replay, cancelled, pending_ope
     if not ardia_ready():
         return refuse("Ardia is unavailable.")
     if extended and not local_replay and not validate_only:
+        # The fresh session needs no lock. Its waits and inputs run in one child.
+        _set_phase("batch")
         return _run_extended_batch(args, cancelled)
     with _session_turn() as stopped:
         if stopped:
@@ -1296,8 +1429,9 @@ def _dispatch_batch(args, *, validate_only, local_replay, cancelled, pending_ope
 
 def handle(args, *, cancelled=None, deadline=None):
     with request_scope(cancelled, deadline):
+        _set_phase("host")
         if _interrupted():
-            return _not_sent("Cancelled before starting.")
+            return attach_stages(_not_sent("Cancelled before starting."))
         if not isinstance(args, dict):
             return _not_sent("Browser arguments must be an object.")
         if not ardia_ready():
@@ -1305,7 +1439,7 @@ def handle(args, *, cancelled=None, deadline=None):
         steps = plan(args)
         if not steps:
             return _not_sent("Unsupported or ambiguous browser arguments. Use one target and one condition at a time.")
-        return _accept_reply(_dispatch_one(args, steps))
+        return attach_stages(_accept_reply(_dispatch_one(args, steps)))
 
 
 def _selected_tab_id():
@@ -1718,6 +1852,7 @@ def close_session(*, expected_owner=None):
         try:
             closed = subprocess.run(
                 [ARDIA, "browse", "--session", owner, "close"], capture_output=True, timeout=20,
+                env=_cli_env(),
             )
         except (OSError, subprocess.TimeoutExpired):
             return False

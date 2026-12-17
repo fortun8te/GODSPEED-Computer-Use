@@ -50,7 +50,15 @@ def server(router, port):
                     and "Origin" not in self.headers)
 
         def do_GET(self):
-            if not self.allowed() or self.path != "/health":
+            if not self.allowed():
+                return self.reply(404, {})
+            # A query must name the ranker: callers that warm only other models stay opted out.
+            path, mark, query = self.path.partition("?")
+            if path == "/warm" and (not mark or any(
+                    part.startswith("models=") and "ranker" in part[7:].split(",")
+                    for part in query.split("&"))):
+                return self.reply(202, dict(router.prewarm(), ok=True))
+            if self.path != "/health":
                 return self.reply(404, {})
             self.reply(200, router.health())
 
@@ -69,7 +77,7 @@ def server(router, port):
                 body = json.loads(data)
             except (ValueError, RecursionError):
                 return self.reply(400, {})
-            if not router.stock.lock.acquire(blocking=False):
+            if not router.admit():
                 return self.reply(503, {"error": "busy"})
             try:
                 result = router.choose(body)

@@ -39,6 +39,22 @@ curl -fLO https://github.com/fortun8te/godspeed/releases/download/v1.1.12/instal
 
 [Check the connection](docs/INSTALL.md#first-mcp-check) · [Set up Chrome](docs/INSTALL.md#chrome-setup) · [Build from source](docs/INSTALL.md#build-from-source)
 
+## Tests
+
+From a source checkout, run every read-only and synthetic gate with one command. It needs no desktop, model weights or network.
+
+```sh
+scripts/run-gates.sh
+```
+
+Run targeted Swift tests by class name or regex:
+
+```sh
+swift test -j 4 --filter '<Name>'
+```
+
+[AGENTS.md](AGENTS.md) covers the code map, the full checks and the live tests that need a free Mac.
+
 ## Settings
 
 Run `godspeed` (or `godspeed settings`) for a terminal menu with cursor accent presets, motion and feedback controls, background preferences, local compute, and privacy settings. Changes are previewed and saved explicitly. Use `godspeed settings --show` for a read-only summary. These commands require a build that includes the new launcher.

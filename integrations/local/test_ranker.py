@@ -1,7 +1,11 @@
 import copy
+import http.client
 import json
 import sys
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -164,6 +168,215 @@ class Ranking(unittest.TestCase):
         for bad in [dict(bank="old"),dict(rows=run["rows"][:-1]),dict(model="d1-8"),dict(reverse=1)]:
             with self.assertRaises(ValueError):evaluate("d1-4",[{**run,**bad}])
         with self.assertRaises(ValueError):evaluate("d1-4",[run,run])
+
+class Model:
+    def system_one(self, state, questions):
+        codes = list(questions["c"]["criteria"])
+        probs = {code: .9 if code == "A" else .1/(len(codes)-1) for code in codes}
+        return {"answers":{"c":{"probabilities":probs}}}
+
+
+class Fake:
+    """Backend without MLX. load blocks while gate is clear."""
+    D1_PATH = "/unused"
+
+    def __init__(self):
+        self.models, self.last_used, self.lock = {}, {}, threading.Lock()
+        self.gate, self.loading = threading.Event(), threading.Event()
+        self.gate.set()
+        self.loads = self.cleared = 0
+
+    def load(self, directory):
+        self.loads += 1
+        self.loading.set()
+        if not self.gate.wait(5):
+            raise TimeoutError
+        time.sleep(.01)
+        return Model(), None
+
+    def clear_cache(self):
+        self.cleared += 1
+
+    def choose(self, body):
+        return 422, {}
+
+
+def serve_on(case, httpd):
+    case.addCleanup(httpd.server_close)
+    threading.Thread(target=httpd.serve_forever, args=(.01,), daemon=True).start()
+    case.addCleanup(httpd.shutdown)
+
+    def request(path, data=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=5)
+        try:
+            conn.request("GET" if data is None else "POST", path, data, headers or {})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            conn.close()
+    return request
+
+
+class Prewarm(unittest.TestCase):
+    def setUp(self):
+        self.body = list(cases())[0][1]
+        self.body["options"] = self.body["options"][:3]
+        self.report = dict(name="d1-4",sha256="0"*64)
+        self.backend = Fake()
+        self.router = serve.Router(self.backend,[self.report],self.report)
+        for patcher in (patch.object(self.router,"identity",return_value=[]),
+                        patch("serve.fingerprint",return_value=self.report["sha256"])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # Runs before the patches stop, so no thread outlives them.
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.backend.gate.set()
+        if self.router.warm_thread:
+            self.router.warm_thread.join(5)
+            self.assertFalse(self.router.warm_thread.is_alive())
+
+    def block_load(self):
+        self.backend.gate.clear()
+        self.assertEqual(self.router.prewarm()["warm"],"started")
+        self.assertTrue(self.backend.loading.wait(5))
+
+    def test_returns_during_load_and_loads_once(self):
+        self.block_load()
+        self.assertEqual(self.router.health()["warm"],
+                         dict(requested=1,started=1,skipped=0,last_ms=None,running=True))
+        states = []
+        callers = [threading.Thread(target=lambda: states.append(self.router.prewarm()["warm"])) for _ in range(5)]
+        for caller in callers: caller.start()
+        for caller in callers: caller.join(5)
+        self.assertEqual(states,["running"]*5)
+        self.finish()
+        health = self.router.health()
+        self.assertEqual(self.backend.loads,1)
+        self.assertEqual(health["loaded"],["d1-4"])
+        self.assertEqual({k:v for k,v in health["warm"].items() if k!="last_ms"},
+                         dict(requested=6,started=1,skipped=5,running=False))
+        self.assertIsInstance(health["warm"]["last_ms"],int)
+        # No score cache entry and no route accounting.
+        self.assertEqual((self.router.recent,self.router.counts,self.router.last),({}, {}, "idle"))
+
+    def test_rate_limit_and_loaded_model_is_not_refreshed(self):
+        self.router.prewarm()
+        self.finish()
+        self.backend.last_used["d1-4"] = 5
+        self.assertEqual(self.router.prewarm()["warm"],"loaded")
+        self.assertEqual(self.backend.last_used,{"d1-4":5})
+        self.backend.models.clear()
+        self.assertEqual(self.router.prewarm()["warm"],"recent")
+        self.router.warm_at -= 20
+        self.assertEqual(self.router.prewarm()["warm"],"started")
+        self.finish()
+        self.assertEqual(self.backend.loads,2)
+
+    def test_never_stacks_on_an_active_model_or_runs_without_a_winner(self):
+        self.backend.models["lfm"] = 1
+        self.backend.last_used["lfm"] = time.time()
+        self.assertEqual(self.router.prewarm()["warm"],"other_active")
+        self.router.winner = None
+        self.assertEqual(self.router.prewarm()["warm"],"unavailable")
+        self.assertEqual((self.backend.loads,self.router.warm["skipped"]),(0,2))
+
+    def test_unused_prewarmed_model_is_evicted_on_the_idle_schedule(self):
+        self.router.prewarm()
+        self.finish()
+        used = self.backend.last_used["d1-4"]
+        self.router.compact(0, used+59, standalone=True)
+        self.assertIn("d1-4",self.backend.models)
+        self.router.compact(0, used+60, standalone=True)
+        self.assertEqual((self.backend.models,self.backend.last_used,self.backend.cleared),({}, {}, 1))
+
+    def test_identity_mismatch_loads_nothing(self):
+        for signature, digest in ((None,"bad"), ([("changed",)],self.report["sha256"])):
+            self.router.signature, self.router.warm_at = signature, None
+            with patch("serve.fingerprint",return_value=digest):
+                self.assertEqual(self.router.prewarm()["warm"],"started")
+                self.finish()
+            self.assertEqual((self.backend.loads,self.backend.models),(0,{}))
+            self.assertTrue(self.router.free.is_set())
+            self.assertFalse(self.backend.lock.locked())
+
+    def test_standalone_waits_for_prewarm_but_not_for_requests(self):
+        from standalone import server
+        request = serve_on(self, server(self.router,0))
+        for headers in ({"Host":"untrusted.invalid"}, {"Origin":"http://example.test"}):
+            self.assertEqual(request("/warm",headers=headers)[0],404)
+        # The existing client warm-up does not name the ranker.
+        self.assertEqual(request("/warm?models=d1")[0],404)
+        self.assertEqual(self.router.warm["requested"],0)
+        self.backend.gate.clear()
+        code, status = request("/warm")
+        self.assertEqual((code,status["warm"]),(202,"started"))
+        self.assertTrue(self.backend.loading.wait(5))
+        replies = []
+        client = threading.Thread(target=lambda: replies.append(request("/choose",json.dumps(self.body))))
+        client.start()
+        client.join(.2)
+        self.assertTrue(client.is_alive())
+        self.backend.gate.set()
+        client.join(5)
+        code, reply = replies[0]
+        self.assertEqual((code,reply["model"],reply["load_ms"]),(200,"d1-4",0))
+        self.assertEqual(self.backend.loads,1)
+        self.finish()
+        with self.backend.lock:
+            start = time.monotonic()
+            self.assertEqual(request("/choose",json.dumps(self.body))[0],503)
+            self.assertLess(time.monotonic()-start,1)
+
+    def test_admission_gives_up_and_cold_requests_report_load_time(self):
+        self.block_load()
+        self.assertFalse(self.router.admit(.05))
+        self.finish()
+        self.backend.models.clear()
+        self.assertGreater(self.router.choose(self.body)[1]["load_ms"],0)
+        self.assertEqual(self.router.choose(self.body)[1]["load_ms"],0)
+
+    def test_integrated_handler_opt_in_and_wait(self):
+        seen, backend = [], self.backend
+
+        class Stock(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+
+            def reply(self, code, value):
+                data = json.dumps(value).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                seen.append(self.path)
+                self.reply(202, {"stock":True})
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                free = backend.lock.acquire(blocking=False)
+                if free: backend.lock.release()
+                self.reply(200 if free else 503, {})
+        stock = Mock(Handler=Stock, D1_PATH="/unused", LFM_PATH="/unused")
+        request = serve_on(self, ThreadingHTTPServer(("127.0.0.1",0), serve.integrated_handler(stock,self.router)))
+        self.assertTrue(request("/warm?models=d1,lfm")[1]["stock"])
+        self.assertTrue(request("/warm?models=rankers")[1]["stock"])
+        self.assertEqual(self.router.warm["requested"],0)
+        self.backend.gate.clear()
+        self.assertEqual(request("/warm?models=ranker")[1]["warm"],"started")
+        self.assertTrue(request("/warm?models=d1,ranker")[1]["stock"])
+        self.assertEqual(seen,["/warm?models=d1,lfm","/warm?models=rankers","/warm?models=d1"])
+        self.assertTrue(self.backend.loading.wait(5))
+        self.assertTrue(request("/health")[1]["warm"]["running"])
+        release = threading.Timer(.2,self.backend.gate.set)
+        release.start()
+        self.assertEqual(request("/choose","{}")[0],200)
+        release.join()
+        with self.backend.lock:
+            self.assertEqual(request("/choose","{}")[0],503)
+
 
 if __name__=="__main__":
     unittest.main()

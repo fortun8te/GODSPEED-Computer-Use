@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 2.2.3
+
+- Verify replaced text exactly. `type_text` with `replace: true` and the typed fallback of `set_value` read the field before the write and compare the whole live value afterwards. A field that kept its old text fails with `verification_failed` instead of reporting success. Replies carry `godspeed/write` with separate `delivered` and `verified` fields, lengths and process-keyed digests, never the text. A plain `type_text` into a field that already held text says the old text was kept.
+- Add an opt-in pre-warm for the local ranker (`GET /warm?models=ranker`, `OPEN_COMPUTER_USE_HANDOFF_PREWARM=1`). A request that arrives during the warm-up waits up to 2.5 s for it instead of receiving "busy". Idle eviction is unchanged.
+- Report where a call waited: `godspeed/stages` (queue, model load, inference, settle, verify) and `godspeed/timeout_origin` on driver, proxy and Ardia results, in trajectory rows and in the local evidence index and report. An index built before this change still reads.
+- Tag every handoff ending with a category (verified, already satisfied, needs host, guard refusal, malformed request, stale observation, budget exceeded, helper busy, execution error, cancelled) so refusals are counted apart from attempts.
+- Attach a compact `godspeed/receipt` to batch and handoff results. `scripts/godspeed-receipt.py` validates it and can end a host turn from a post-tool hook when it is terminal and verified. `scripts/godspeed-flow.py run` replays a saved plan with no model call. Both are opt-in.
+- Queue local model requests inside each request's own deadline (`InferenceLease`) so two jobs on different apps no longer collide on the single-inference helper.
+- Add shadow evaluation: a second loopback provider can score the same text-only ranking requests after a handoff has finished. Only agreement and latency are logged. It can never dispatch or reach the primary decision.
+- Add a background disturbance gate: the `GodspeedSentinel` typing app, an analyzer and a live runner (`docs/background-sentinel.md`). The live run has not been executed yet.
+- Add a takeover detector for physical-pointer tasks (`TakeoverWatchdog.swift`, opt-in, tested with a fake event source). It is not connected to an input route yet.
+- Never pass tab-showing or retargeting environment variables to the Ardia CLI.
+- Add `scripts/run-gates.sh`, `AGENTS.md` and `docs/update-policy.md`.
 
 ## 2.2.2
 

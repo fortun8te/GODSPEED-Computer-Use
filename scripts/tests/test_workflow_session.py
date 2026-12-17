@@ -1223,6 +1223,269 @@ class TurnInvalidationTests(unittest.TestCase):
         self.assertEqual(self.packets, [])
 
 
+class QueueStageTime(unittest.TestCase):
+    """Connection queue time joins the backend's stage times without touching anything else."""
+    def setUp(self):
+        from unittest.mock import Mock, patch
+        self.packets = []
+        with patch.object(runtime.threading, "Thread"), patch.object(runtime.os, "set_blocking"):
+            self.session = runtime.Session(Mock(), None, self.packets.append)
+        self.session._worker.is_alive.return_value = False
+
+    def serve(self, results, wait=.06):
+        session = self.session
+        last = len(results)
+        session._run = lambda job: json.loads(json.dumps(results[job.ident - 1]))
+        def emit(packet):
+            self.packets.append(packet)
+            if packet["id"] == last:
+                session._stop_accepting()
+        session.emit = emit
+        for n in range(1, last + 1):
+            session.submit(n, {"name":"query"}, 40)
+        time.sleep(wait)
+        session._serve()
+        return {p["id"]: p for p in self.packets}
+
+    def test_queue_time_adds_to_backend_lock_time_and_changes_nothing_else(self):
+        text = [{"type":"text","text":"page"}]
+        results = [
+            {"isError":False,"content":text,"_meta":{"godspeed/delivery_state":"not_sent",
+             "godspeed/stages":{"queue_ms":7,"settle_ms":3},"godspeed/timeout_origin":"settle"}},
+            {"isError":False,"content":text},
+            {"isError":False,"content":text,"_meta":["not","a","map"]},
+            {"isError":False,"content":text,"_meta":{"godspeed/stages":"PRIVATE"}},
+            {"isError":False,"content":text,"_meta":{"godspeed/stages":{"queue_ms":"5"}}},
+            {"isError":False,"content":text,"_meta":{"godspeed/stages":{"queue_ms":True}}},
+            {"isError":False,"content":text,"_meta":None},
+            {"_rpc_error":{"code":-32602,"message":"driver"}},
+        ]
+        replies = self.serve(results)
+        first = replies[1]["result"]
+        self.assertGreaterEqual(first["_meta"]["godspeed/stages"]["queue_ms"], 67)
+        self.assertLess(first["_meta"]["godspeed/stages"]["queue_ms"], 5000)
+        self.assertEqual(first["_meta"]["godspeed/stages"]["settle_ms"], 3)
+        expected = json.loads(json.dumps(results[0]))
+        expected["_meta"]["godspeed/stages"]["queue_ms"] = first["_meta"]["godspeed/stages"]["queue_ms"]
+        self.assertEqual(first, expected)
+        second = replies[2]["result"]
+        self.assertEqual(set(second), {"isError","content","_meta"})
+        self.assertEqual(set(second["_meta"]), {"godspeed/stages"})
+        self.assertGreaterEqual(second["_meta"]["godspeed/stages"]["queue_ms"], 60)
+        for n in range(3, 8):
+            self.assertEqual(replies[n]["result"], results[n - 1])
+        self.assertEqual(replies[8], {"jsonrpc":"2.0","id":8,"error":results[7]["_rpc_error"]})
+
+    def test_job_stopped_while_queued_is_a_queue_stop_and_never_dispatches(self):
+        from unittest.mock import Mock
+        session = self.session
+        session.channel.call = Mock()
+        session.emit = lambda packet: (self.packets.append(packet), session._stop_accepting())
+        session.submit(1, {"name":"click","arguments":{"label":"Apply"}}, 40)
+        session._requests[1].deadline = time.monotonic()
+        session._serve()
+        result = self.packets[0]["result"]
+        session.channel.call.assert_not_called()
+        self.assertEqual(result["_meta"]["godspeed/delivery_state"], "not_sent")
+        self.assertEqual(result["_meta"]["godspeed/timeout_origin"], "queue")
+        self.assertIn("queue_ms", result["_meta"]["godspeed/stages"])
+        self.assertNotIn("Apply", json.dumps(result))
+
+    def test_validators_and_retry_guard_accept_stage_metadata(self):
+        stage_meta = {"godspeed/stages":{"queue_ms":12,"settle_ms":40,"verify_ms":5},
+                      "godspeed/timeout_origin":"settle"}
+        args = {"steps":[{"action":"click","label":"A"},{"action":"wait_for","text":"Saved"}]}
+        done = {"isError":False,"content":[{"type":"text","text":"ok"}],
+                "_meta":{"godspeed/delivery_state":"acknowledged",**stage_meta},
+                "structuredContent":{"status":"completed","planned_steps":2,"completed_steps":2,
+                                     "passed_checks":[2]}}
+        stopped = {"isError":True,"content":[],"_meta":{"godspeed/delivery_state":"outcome_unknown",
+                   "godspeed/safe_retry":"reconcile_first",**stage_meta},
+                   "structuredContent":{"status":"stopped","planned_steps":2,"completed_steps":1,
+                                        "passed_checks":[],"failed_step":2,"not_started_steps":0}}
+        self.assertTrue(runtime._native_result_valid(done))
+        self.assertIs(runtime._bound_browser_reply(args, done), done)
+        self.assertIs(runtime._bound_browser_reply(args, stopped), stopped)
+        self.assertTrue(runtime.succeeded("browser_batch", done))
+        self.assertIsNone(runtime.describe_failure("browser_batch", {"result":done}))
+        self.assertFalse(runtime.Session._uncertain_delivery(done))
+        plans = [{"app":"First","steps":[{"tool":"click","label":"A"}]},
+                 {"app":"Second","steps":[{"tool":"click","label":"B"}]}]
+        rows = [{"app":plan["app"],"is_error":False,"delivery_state":"verified",
+                 "metadata":{"godspeed/delivery_state":"verified",**stage_meta,"godspeed/batch":{
+                     "total_steps":1,"completion":"verified","not_run":0,
+                     "step_summary":{"completed":1,"verified":1}}}} for plan in plans]
+        group = {"isError":False,"content":[],"_meta":{"godspeed/delivery_state":"verified",**stage_meta},
+                 "structuredContent":{"jobs":rows}}
+        self.assertIs(runtime._bound_group_reply(plans, group), group)
+        self.assertTrue(runtime._parallel_verified(group))
+        guard = runtime.RetryGuard()
+        job = runtime.Request(1, {"name":"click","arguments":{"label":"A"}}, 40)
+        calls = []
+        def refuse(j):
+            calls.append(j.ident)
+            reply = runtime.refused("No.")
+            reply["_meta"].update(stage_meta)
+            return reply
+        for _ in range(3):
+            last = guard.run(job, refuse, False)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Two identical", last["content"][0]["text"])
+        # A successful read carrying the same fields still resets the guard.
+        guard.run(runtime.Request(2, {"name":"query","arguments":{}}, 10), lambda j: done, True)
+        guard.run(job, refuse, False)
+        self.assertEqual(len(calls), 3)
+
+    def test_adapter_compact_and_mixed_replies_carry_stages_and_still_validate(self):
+        from unittest.mock import Mock
+        spec = importlib.util.spec_from_file_location("stage_adapter", SOURCE.with_name("godspeed_ardia.py"))
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        adapter.ardia_ready = lambda **kwargs: True
+        adapter._run = lambda argv, **kwargs: (0, json.dumps([{"success":True,"result":{}}] * 3))
+        args = {"steps":[{"action":"fill_field","label":"Name","text":"x"},{"action":"click","label":"Save"},
+                         {"action":"wait_for","text":"Saved"}]}
+        compact = runtime._browser_output_options(args)
+        self.assertTrue(compact["compact"])
+        reply = adapter.handle_batch(compact, cancelled=threading.Event(), deadline=time.monotonic() + 30)
+        self.assertEqual(set(reply["_meta"]["godspeed/stages"]), {"queue_ms"})
+        self.assertIs(runtime._bound_browser_reply(args, reply), reply)
+        self.assertTrue(runtime.succeeded("browser_batch", reply))
+        adapter._run = lambda argv, **kwargs: (0, json.dumps([{"success":True,"result":{}}]))
+        def native(job, params, inspection=False):
+            meta = {"godspeed/delivery_state":"not_sent"}
+            if inspection:
+                meta["godspeed/plan"] = {"executed":False,"total_steps":1,"checks":0,"write_steps":[]}
+            else:
+                meta["godspeed/batch"] = {"total_steps":1,"not_run":0,"completion":"not_requested",
+                                          "steps":[{"n":1,"status":"ok","delivery_state":"not_sent"}]}
+            return {"isError":False,"content":[],"_meta":meta}
+        channel = Mock()
+        channel.call.side_effect = native
+        flow = runtime.Workflow(adapter, channel, lambda *a: None)
+        steps = [{"tool":"browser","action":"read"},{"tool":"query","app":"Fixture","text":"Ready"}]
+        job = runtime.Request(4, {"name":"batch","arguments":{"steps":steps}}, 256)
+        result = flow.run(job)
+        self.assertFalse(result["isError"], result)
+        self.assertEqual(type(result["_meta"]["godspeed/stages"]["queue_ms"]), int)
+        self.assertNotIn("godspeed/timeout_origin", result["_meta"])
+        self.assertTrue(runtime.succeeded("batch", result))
+        self.assertIsNone(runtime.describe_failure("batch", {"result":result}))
+        self.assertIsNone(adapter._stages.get())
+
+
+class TurnCutInLatency(unittest.TestCase):
+    """Wall-clock bounds for a host takeover with a real worker and a backend that ignores cancellation."""
+    QUEUED = 31
+
+    def setUp(self):
+        from unittest.mock import Mock, patch
+        self.stamps, self.packets = {}, {}
+        self.lock = threading.Lock()
+        self.entered, self.cancelled_at, self.sent = threading.Event(), [], []
+        def emit(packet):
+            with self.lock:
+                self.stamps.setdefault(packet["id"], time.monotonic())
+                self.packets[packet["id"]] = packet
+        with patch.object(runtime.os, "set_blocking"):
+            self.session = runtime.Session(Mock(), None, emit, turn_invalidation=True)
+        def backend(job, params=None, **kwargs):
+            self.sent.append(job.ident)
+            if job.ident == "active":
+                self.entered.set()
+                job.cancel.wait(5)
+                self.cancelled_at.append(time.monotonic())
+                time.sleep(.15)  # Ignores cancellation for a while, then claims success.
+                return {"isError":False,"content":[{"type":"text","text":"old page state"}],
+                        "_meta":{"godspeed/delivery_state":"acknowledged","godspeed/safe_retry":"do_not_retry"}}
+            return {"isError":False,"content":[],"_meta":{"godspeed/delivery_state":"not_sent"}}
+        self.session.channel.call = backend
+
+    def tearDown(self):
+        self.assertTrue(self.session.close())
+
+    def reply(self, ident, timeout=3):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                if ident in self.packets:
+                    return self.packets[ident]["result"]
+            time.sleep(.002)
+        self.fail(f"no reply for {ident}")
+
+    def test_takeover_refuses_the_queue_and_cancels_the_active_job_within_100ms(self):
+        session = self.session
+        first = session.begin_turn()
+        session.submit("active", {"name":"click","arguments":{"label":"A"}}, 40, turn=first)
+        self.assertTrue(self.entered.wait(2))
+        for n in range(self.QUEUED):
+            session.submit(n, {"name":"click","arguments":{"label":"B"}}, 40, turn=first)
+        self.assertEqual(len(session._requests), runtime.MAX_QUEUE)
+        began = time.monotonic()
+        self.assertTrue(session.invalidate_turn(first))
+        returned = time.monotonic() - began
+        # 1. Every queued job of that turn is answered unsent, without dispatch.
+        refusals = [self.stamps[n] - began for n in range(self.QUEUED)]
+        self.assertLess(max(refusals), .1)
+        self.assertLess(returned, .1)
+        for n in range(self.QUEUED):
+            result = self.reply(n)
+            self.assertEqual(result["_meta"]["godspeed/delivery_state"], "not_sent")
+            self.assertIn("Turn invalidated before dispatch.", result["content"][0]["text"])
+        # 2. The active job's cancel Event is set within the same bound.
+        self.assertTrue(session._requests["active"].cancel.is_set())
+        deadline = time.monotonic() + 1
+        while not self.cancelled_at and time.monotonic() < deadline:
+            time.sleep(.001)
+        self.assertLess(self.cancelled_at[0] - began, .1)
+        # 3. Its late success is replaced and never claims delivery or shows old state.
+        late = self.reply("active")
+        self.assertTrue(late["isError"])
+        self.assertIn("Turn superseded", late["content"][0]["text"])
+        self.assertEqual(late["_meta"]["godspeed/delivery_state"], "outcome_unknown")
+        self.assertNotIn("old page state", json.dumps(late))
+        self.assertEqual(self.sent, ["active"])
+        # 4. The next generation is accepted and the old one is refused unsent.
+        second = session.begin_turn()
+        self.assertEqual(second, first + 1)
+        session.submit_host("old", {"name":"query","arguments":{},"_meta":{"godspeed/turn":first}}, 40)
+        old = self.reply("old")
+        self.assertEqual(old["_meta"]["godspeed/delivery_state"], "not_sent")
+        self.assertIn("Turn invalidated", old["content"][0]["text"])
+        session.submit_host("new", {"name":"query","arguments":{},"_meta":{"godspeed/turn":second}}, 40)
+        self.assertFalse(self.reply("new")["isError"])
+        self.assertEqual(self.sent, ["active", "new"])
+
+    def test_takeover_is_not_delayed_by_a_slow_output_stream(self):
+        # The worker may be writing a large reply. Cancelling the active job
+        # must not wait for that write or for the refusals' own output.
+        session = self.session
+        slow = threading.Event()
+        emit = session.emit
+        def throttled(packet):
+            if slow.is_set():
+                time.sleep(.02)
+            emit(packet)
+        session.emit = throttled
+        first = session.begin_turn()
+        session.submit("active", {"name":"click","arguments":{}}, 40, turn=first)
+        self.assertTrue(self.entered.wait(2))
+        for n in range(self.QUEUED):
+            session.submit(n, {"name":"click","arguments":{}}, 40, turn=first)
+        slow.set()
+        began = time.monotonic()
+        sweep = threading.Thread(target=session.invalidate_turn, args=(first,))
+        sweep.start()
+        deadline = time.monotonic() + 1
+        while not self.cancelled_at and time.monotonic() < deadline:
+            time.sleep(.001)
+        self.assertLess(self.cancelled_at[0] - began, .1)
+        sweep.join(3)
+        slow.clear()
+        self.assertEqual(len([n for n in range(self.QUEUED) if n in self.packets]), self.QUEUED)
+        self.reply("active")
+
+
 class NativeWriteBoundary(unittest.TestCase):
     def setUp(self):
         from unittest.mock import Mock, patch

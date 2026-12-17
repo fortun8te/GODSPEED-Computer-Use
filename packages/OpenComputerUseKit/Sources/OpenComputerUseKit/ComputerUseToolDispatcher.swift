@@ -723,15 +723,13 @@ public final class ComputerUseToolDispatcher {
             let app = try requireString("app", in: arguments)
             let text = try requireString("text", in: arguments)
             let keyMethod = try NativeStepValidation.keyMethod(arguments)
-            // replace: true selects what the focused field holds (cmd+a) before typing, so a search
-            // box or contenteditable that set_value cannot write gets the new text instead of an
-            // appended one. Seen in Discord search (2026-11-19).
+            // replace: true selects what the focused field holds before typing and then reads the whole
+            // value back, so a search box or contenteditable that set_value cannot write holds exactly the
+            // new text. A field that kept its old text fails with verification_failed (print dispatch
+            // form, Dec 2026); it used to be reported as success.
             let replaceRaw = arguments["replace"] ?? arguments["replace_existing"] ?? arguments["clear"] ?? arguments["clear_first"]
             let replace = (replaceRaw as? Bool) ?? ["1", "true", "yes", "on"].contains(((replaceRaw as? String) ?? "").lowercased())
-            if replace {
-                _ = try service.pressKey(app: app, key: "cmd+a", keyMethod: keyMethod)
-            }
-            return try service.typeText(app: app, text: text, keyMethod: keyMethod)
+            return try service.typeText(app: app, text: text, keyMethod: keyMethod, replace: replace)
         case "press_key":
             if let hold = try ActionOptions.duration("hold_ms", in: arguments, maxMs: 1000) {
                 return try service.holdKey(app: requireString("app", in: arguments), key: requireString("key", in: arguments),

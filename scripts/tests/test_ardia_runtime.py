@@ -1852,5 +1852,211 @@ class BrowserRuntime(unittest.TestCase):
                     self.api.compile_batch_steps([blocked], isolated=False)
 
 
+STAGE_STUB = r'''#!/usr/bin/python3
+import json, os, sys, time
+args = sys.argv[sys.argv.index("--pin-tab") + 1:]
+verb = " ".join(args[:2]) if args[0] == "tab" else args[0]
+delays = dict(item.split("=") for item in os.environ.get("GS_STUB_SLOW", "").split(",") if item)
+time.sleep(float(delays.get(verb, 0)))
+if verb in os.environ.get("GS_STUB_FAIL", "").split(","):
+    print("condition not met")
+    sys.exit(1)
+if verb == "tab new":
+    print(json.dumps({"success": True, "data": {"tabId": "t2"}}))
+elif verb == "tab list":
+    print(json.dumps({"success": True, "data": {"tabs": [{"tabId": "t2", "active": True, "openedBySession": True}]}}))
+elif verb == "batch":
+    print(json.dumps([{"success": True, "result": {}} for line in sys.stdin.read().splitlines() if line.strip()]))
+else:
+    print("ok")
+'''
+
+
+class StageTiming(unittest.TestCase):
+    """Content-free stage times and stop origins, measured against a real child process."""
+    def setUp(self):
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("stage_adapter", ADAPTER)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+        self.api.ardia_ready = lambda: True
+        self.folder = tempfile.TemporaryDirectory()
+        stub = Path(self.folder.name) / "fake-browser"
+        stub.write_text(STAGE_STUB)
+        stub.chmod(0o700)
+        self.api.ARDIA = str(stub)
+        self.env = patch.dict(os.environ, {"GS_STUB_SLOW": "", "GS_STUB_FAIL": ""})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.folder.cleanup()
+
+    def stub(self, slow="", fail=""):
+        os.environ.update(GS_STUB_SLOW=slow, GS_STUB_FAIL=fail)
+
+    def meta(self, reply):
+        meta = reply.get("_meta", {})
+        return meta.get("godspeed/stages"), meta.get("godspeed/timeout_origin")
+
+    def assert_private(self, reply):
+        # Only closed keys, plain integers and closed labels.
+        stages, origin = self.meta(reply)
+        self.assertTrue(set(stages or {}) <= {"queue_ms", "settle_ms", "verify_ms"})
+        self.assertTrue(all(type(v) is int and v >= 0 for v in (stages or {}).values()))
+        self.assertIn(origin, (None, *sorted(self.api.TIMEOUT_ORIGINS)))
+
+    def test_open_separates_load_wait_and_post_input_checks(self):
+        self.stub(slow="wait=0.25")
+        reply = self.api.handle({"action":"open","url":"https://example.test","state":"load"})
+        self.assertFalse(reply["isError"])
+        stages, origin = self.meta(reply)
+        self.assertIsNone(origin)
+        self.assertGreaterEqual(stages["settle_ms"], 250)
+        self.assertLess(stages["settle_ms"], 2000)
+        # Tab inventories after the new tab confirm it; they are not page waits.
+        self.assertIn("verify_ms", stages)
+        self.assertLess(stages["verify_ms"], stages["settle_ms"] + 2000)
+        self.assertGreaterEqual(stages["queue_ms"], 0)
+        self.assert_private(reply)
+        self.assertNotIn("example.test", json.dumps(reply["_meta"]))
+
+    def test_budget_expiry_names_the_running_stage(self):
+        for request, slow, origin, stage in [
+                ({"action":"wait_for","text":"Ready","timeout":5}, "wait=2", "settle", "settle_ms"),
+                ({"action":"click","ref":"e3"}, "click=2", "action", None),
+                ({"action":"open","url":"https://example.test"}, "tab list=2", "verify", "verify_ms")]:
+            with self.subTest(origin=origin):
+                self.stub(slow=slow)
+                began = time.monotonic()
+                reply = self.api.handle(request, deadline=began + .3)
+                self.assertLess(time.monotonic() - began, 1.9)
+                self.assertTrue(reply["isError"])
+                stages, found = self.meta(reply)
+                self.assertEqual(found, origin)
+                self.assertNotIn("settle_ms" if origin != "settle" else "verify_ms", stages)
+                if stage:
+                    # The verify read starts after the new tab, so less of the budget remains.
+                    self.assertGreaterEqual(stages[stage], 150)
+                self.assert_private(reply)
+
+    def test_wait_reaching_its_own_timeout_is_a_settle_stop(self):
+        self.stub(slow="wait=0.25", fail="wait")
+        reply = self.api.handle({"action":"wait_for","text":"Ready","timeout":.2})
+        self.assertTrue(reply["isError"])
+        self.assertEqual(self.meta(reply)[1], "settle")
+        # A wait that fails before its timeout is not a deadline.
+        self.stub(fail="wait")
+        reply = self.api.handle({"action":"wait_for","text":"Ready","timeout":5})
+        self.assertTrue(reply["isError"])
+        self.assertIsNone(self.meta(reply)[1])
+
+    def test_single_batch_call_reports_only_lock_time_and_never_guesses(self):
+        steps = {"steps":[{"action":"click","label":"Apply"},{"action":"wait_for","text":"Saved"}]}
+        reply = self.api.handle_batch(steps)
+        self.assertFalse(reply["isError"], reply)
+        self.assertEqual(set(self.meta(reply)[0]), {"queue_ms"})
+        self.assertIsNone(self.meta(reply)[1])
+        self.stub(slow="batch=2")
+        reply = self.api.handle_batch(steps, deadline=time.monotonic() + .3)
+        self.assertTrue(reply["isError"])
+        self.assertEqual(set(self.meta(reply)[0]), {"queue_ms"})
+        self.assertIsNone(self.meta(reply)[1])
+
+    def test_lock_wait_is_queue_time_and_a_stop_there_is_a_queue_stop(self):
+        self.api._run = lambda argv, timeout=36, **kw: (0, "OK")
+        for hold, deadline, origin in [(.2, None, None), (.6, .15, "queue")]:
+            with self.subTest(origin=origin):
+                taken = threading.Event()
+                def hold_lock():
+                    with self.api._order:
+                        taken.set()
+                        time.sleep(hold)
+                holder = threading.Thread(target=hold_lock)
+                holder.start()
+                taken.wait(1)
+                event = threading.Event()
+                limit = None if deadline is None else time.monotonic() + deadline
+                reply = self.api.handle({"action":"read"}, cancelled=event, deadline=limit)
+                holder.join(2)
+                stages, found = self.meta(reply)
+                self.assertEqual(found, origin)
+                self.assertEqual(reply["isError"], origin is not None)
+                self.assertGreaterEqual(stages["queue_ms"], int((deadline or hold) * 1000) - 20)
+
+    def test_stop_before_the_adapter_starts_is_a_host_stop(self):
+        event = threading.Event()
+        event.set()
+        for invoke in (lambda: self.api.handle({"action":"click","ref":"e3"}, cancelled=event),
+                       lambda: self.api.handle_batch({"steps":[{"action":"click","ref":"e3"}]}, cancelled=event),
+                       lambda: self.api.handle({"action":"read"}, deadline=time.monotonic() - 1)):
+            reply = invoke()
+            self.assertTrue(reply["isError"])
+            self.assertEqual(self.meta(reply), (None, "host"))
+
+    def test_nested_calls_add_up_and_nothing_leaks_into_the_next_request(self):
+        self.stub(slow="wait=0.2")
+        wait = {"action":"wait_for","text":"Ready","timeout":5}
+        self.api.handle(wait, deadline=time.monotonic() - 1)
+        with self.api.request_scope(threading.Event(), time.monotonic() + 10):
+            first = self.api.handle(wait)
+            second = self.api.handle(wait)
+        third = self.api.handle(wait)
+        settle = [self.meta(r)[0]["settle_ms"] for r in (first, second, third)]
+        self.assertGreaterEqual(settle[1], settle[0] + 190)
+        self.assertLess(settle[2], settle[1])
+        self.assertTrue(all(self.meta(r)[1] is None for r in (first, second, third)))
+        self.assertIsNone(self.api._stages.get())
+
+    def test_isolated_replay_keeps_only_this_process_clock(self):
+        from unittest.mock import patch
+        args = {"extended":True,"steps":[{"action":"open","url":"https://example.test"}]}
+        def child_receipt(cancel_during):
+            def replay(args, cancelled):
+                if cancel_during:
+                    cancelled.set()
+                reply = self.api._receipt({"isError":False,"content":[]},"acknowledged",
+                    {"status":"completed","planned_steps":1,"completed_steps":1,
+                     "passed_checks":[],"cleanup_confirmed":True})
+                reply["_meta"].update({"godspeed/stages":{"queue_ms":999},"godspeed/timeout_origin":"queue"})
+                return reply
+            return replay
+        for cancel_during in (False, True):
+            with self.subTest(cancel_during=cancel_during), \
+                    patch.object(self.api, "_run_extended_batch", child_receipt(cancel_during)):
+                reply = self.api.handle_batch(args, cancelled=threading.Event())
+                # No lock was taken, and a stop inside the child's one process is not attributable.
+                self.assertEqual(self.meta(reply), (None, None))
+                self.assertEqual(reply["isError"], cancel_during)
+        packet = {"isError":False,"content":[{"type":"text","text":"done"}],
+                  "_meta":{"godspeed/delivery_state":"acknowledged","godspeed/stages":{"queue_ms":3},
+                           "godspeed/timeout_origin":"queue"},
+                  "structuredContent":{"status":"completed","planned_steps":1,"completed_steps":1,
+                                       "passed_checks":[],"cleanup_confirmed":True}}
+        replay = self.api._replay_result(json.dumps(packet), 0, args["steps"])
+        self.assertFalse(replay["isError"])
+        self.assertEqual(replay["structuredContent"]["status"], "completed")
+
+
+class CliEnvironment(unittest.TestCase):
+    def test_background_cli_never_inherits_show_or_retarget_variables(self):
+        unsafe = {"AGENT_BROWSER_SHOW_TAB": "1", "ARDIA_PORT": "1", "ARDIA_WS": "x", "ARDIA_CDP_URL": "x",
+                  "AGENT_BROWSER_CDP": "x", "ARDIA_DATA_DIR": "x", "ARDIA_SESSION": "x",
+                  "AGENT_BROWSER_SESSION": "x"}
+        spec = importlib.util.spec_from_file_location("adapter_env", ADAPTER)
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+        saved = dict(os.environ)
+        os.environ.update(unsafe, GODSPEED_KEPT="yes")
+        try:
+            env = api._cli_env()
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        self.assertFalse(set(unsafe) & set(env))
+        self.assertEqual(env["GODSPEED_KEPT"], "yes")
+        self.assertEqual(env["NO_COLOR"], "1")
+
+
 if __name__ == "__main__":
     unittest.main()

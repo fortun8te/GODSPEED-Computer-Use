@@ -28,13 +28,16 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from godspeed_observation_capture import TOOLS, ROLES, handoff_counts
+from godspeed_observation_capture import (TOOLS, ROLES, STAGE_KEYS, TIMEOUT_ORIGINS, HANDOFF_CATEGORIES,
+                                          handoff_counts, stage_values, closed_label)
 
 SOURCES = {"proxy": "observations", "sky": "observations/codex", "driver": "trajectories", "learning": "learning"}
 EVENTS = {"step", "episode", "choose", "decide", "choice_outcome", "locate", "tool_call", "session_start", "session_end"}
 ACTIONS = TOOLS | {"paste", "list_apps", "clipboard", "local_decision", "hover", "gesture", "parallel_batches"}
 DELIVERY = {"verified", "acknowledged", "outcome_unknown", "not_sent"}
 SCHEMA_VERSION = 2
+# Additive tables only: readers must still accept an index without them.
+SCHEMA_MINOR = 1
 MAX_LINE_BYTES = 1024 * 1024
 MIN_EPISODE_CHARS = 8
 MAX_EPISODE_CHARS = 128
@@ -109,6 +112,20 @@ def normalize(source, stem, n, r):
             category(r.get("role"), ROLES),
             _pick_category(r, ("route",), {"native", "mixed", "ardia"}),
             _pick_duration_ms(r), status, delivery, evidence)
+
+
+def _index_outcomes(db, source, file_id, line, tool, record):
+    stages = stage_values(record.get("stages"))
+    if source == "driver" and "queue_ms" not in stages:
+        # The driver already timed admission, which is its queue wait.
+        stages.update(stage_values({"queue_ms": record.get("admission_ms")}))
+    origin = closed_label(record.get("timeout_origin"), TIMEOUT_ORIGINS)
+    if stages or origin:
+        db.execute("INSERT INTO stages VALUES (?,?,?,?,?,?,?,?,?)",
+                   (source, file_id, line, *(stages.get(key) for key in STAGE_KEYS), origin))
+    outcome = closed_label(record.get("handoff_category"), HANDOFF_CATEGORIES)
+    if tool == "handoff" and outcome:
+        db.execute("INSERT INTO handoff_outcomes VALUES (?,?,?,?)", (source, file_id, line, outcome))
 
 
 def _parse_line(line):
@@ -233,6 +250,11 @@ def build(root):
             db.execute("CREATE TABLE navigation(file_id TEXT,line INTEGER,pattern TEXT,verified INTEGER,ms INTEGER,sequence INTEGER)")
             db.execute("CREATE TABLE handoff_counts(file_id TEXT,line INTEGER,rules INTEGER,model INTEGER,"
                        "chooser INTEGER,recipe INTEGER,PRIMARY KEY(file_id,line)) WITHOUT ROWID")
+            db.execute("CREATE TABLE stages(source TEXT,file_id TEXT,line INTEGER,"
+                       + "".join(key + " INTEGER," for key in STAGE_KEYS)
+                       + "timeout_origin TEXT,PRIMARY KEY(source,file_id,line)) WITHOUT ROWID")
+            db.execute("CREATE TABLE handoff_outcomes(source TEXT,file_id TEXT,line INTEGER,category TEXT,"
+                       "PRIMARY KEY(source,file_id,line)) WITHOUT ROWID")
             db.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
             for source, sub in SOURCES.items():
                 folder = root / sub
@@ -266,6 +288,8 @@ def build(root):
                                 skipped += 1
                                 continue
                             db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
+                            if source in ("proxy", "driver"):
+                                _index_outcomes(db, source, row[1], n, row[6], record)
                             if source == "proxy" and row[6] == "handoff" and row[8] == "native":
                                 counts = handoff_counts(record.get("handoff_counts"))
                                 if counts is not None:
@@ -296,6 +320,7 @@ def build(root):
             total_records = sum(item["records"] for item in stats.values())
             db.executemany("INSERT INTO meta VALUES (?,?)", [
                 ("schema_version", str(SCHEMA_VERSION)),
+                ("schema_minor", str(SCHEMA_MINOR)),
                 ("built_at", str(built_at)),
                 ("status", status),
                 ("records", str(total_records)),

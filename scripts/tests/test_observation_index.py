@@ -322,6 +322,41 @@ class Evidence(unittest.TestCase):
         self.assertNotIn(b"PRIVATE_LABEL", self.dest.read_bytes())
         self.assertNotIn("PRIVATE_LABEL", next((self.root/"observations").glob("*.jsonl")).read_text())
 
+    def test_stages_and_outcomes_are_projected_from_proxy_and_driver(self):
+        self._write("observations", "session.jsonl", [
+            self._receipt(tool="handoff", stages={"queue_ms": 1.6, "infer_ms": 20, "note": "PRIVATE"},
+                          timeout_origin="model", handoff_category="verified"),
+            self._receipt(stages={"queue_ms": "PRIVATE", "infer_ms": True, "settle_ms": -1,
+                                  "verify_ms": 86_400_001, "model_load_ms": float("1e308")},
+                          timeout_origin="PRIVATE", handoff_category="verified"),
+            '{"tool":"handoff","stages":{"queue_ms":1e999},"handoff_category":"PRIVATE"}',
+            self._receipt(tool="click", timeout_origin="host", stages="PRIVATE", admission_ms=9),
+        ])
+        driver = {"event": "tool_call", "tool": "click", "is_error": False}
+        self._write("trajectories", "driver.jsonl", [
+            dict(driver, admission_ms=12.4),
+            dict(driver, admission_ms=12, stages={"queue_ms": 3, "verify_ms": 8}),
+            dict(driver, admission_ms=7, stages={"queue_ms": "PRIVATE"}),
+            dict(driver, admission_ms=True),
+            dict(driver, tool="handoff", handoff_category="needs_host"),
+        ])
+        self._write("observations/codex", "sky.jsonl",
+                    [{"method": "click", "ok": True, "stages": {"queue_ms": 1}}])
+        build(self.root)
+        columns = "line,queue_ms,model_load_ms,infer_ms,settle_ms,verify_ms,timeout_origin"
+        self.assertEqual(self._query("SELECT " + columns + " FROM stages WHERE source='proxy' ORDER BY line"),
+                         [(1, 2, None, 20, None, None, "model"), (4, None, None, None, None, None, "host")])
+        self.assertEqual(self._query("SELECT " + columns + " FROM stages WHERE source='driver' ORDER BY line"),
+                         [(1, 12, None, None, None, None, None), (2, 3, None, None, None, 8, None),
+                          (3, 7, None, None, None, None, None)])
+        self.assertEqual(self._query("SELECT DISTINCT source FROM stages ORDER BY source"),
+                         [("driver",), ("proxy",)])
+        self.assertEqual(self._query("SELECT source,line,category FROM handoff_outcomes ORDER BY source"),
+                         [("driver", 5, "needs_host"), ("proxy", 1, "verified")])
+        self.assertEqual(self._query("SELECT key,value FROM meta WHERE key LIKE 'schema%' ORDER BY key"),
+                         [("schema_minor", "1"), ("schema_version", "2")])
+        self.assertNotIn(b"PRIVATE", self.dest.read_bytes())
+
     def test_pending_journal_preserves_both_files(self):
         build(self.root)
         prior = self.dest.read_bytes()

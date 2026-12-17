@@ -697,6 +697,8 @@ enum HandoffTool {
         var delivery: DeliveryState? = nil
         var observedState: String? = nil
         var refused = false
+        /// The refusal was a live recheck finding a different target than the one that was chosen.
+        var stale = false
     }
 
     struct Outcome {
@@ -719,6 +721,8 @@ enum HandoffTool {
         var modelActions = 0
         var chooserCalls = 0
         var verifiedRecipe = false
+        /// How this handoff ended, for accounting. Never changes the reply.
+        var category: HandoffCategory = .needsHost
 
         /// One outcome line, the steps taken, the net change and, when it needs the model, the top options.
         func reply(compact: Bool = false) -> String {
@@ -787,6 +791,11 @@ enum HandoffTool {
                              now: () -> TimeInterval, pause: (TimeInterval) -> Void,
                              read: () -> String?) -> String? {
         var latest = previous
+        let settleStarted = ProcessInfo.processInfo.systemUptime
+        defer {
+            ToolTelemetry.current?.add(ToolTelemetry.Stage.settle.rawValue,
+                                       (ProcessInfo.processInfo.systemUptime - settleStarted) * 1_000)
+        }
         for delay in [TimeInterval(0.1), 0.2, 0.4] {
             guard !RequestCancellation.requested else { return nil }
             let remaining = deadline - now()
@@ -924,7 +933,16 @@ enum HandoffTool {
         }
 
         func finish(_ kind: Outcome.Kind, _ reason: String, initial: String?, latest: String?,
-                    options: [(text: String, probability: Double)] = []) -> Outcome {
+                    options: [(text: String, probability: Double)] = [],
+                    as explicit: HandoffCategory? = nil) -> Outcome {
+            let category: HandoffCategory
+            switch kind {
+            case .done: category = deliveryState == .verified ? .verified : .needsHost
+            case .notVerified, .escalate: category = .needsHost
+            case .stuck, .failed: category = .executionError
+            case .budget: category = .budgetExceeded
+            case .cancelled: category = .cancelled
+            }
             var changes: String?
             let compact = LeanOutput.usesCompactReads
             if !(compact && kind == .done && deliveryState == .verified),
@@ -947,7 +965,8 @@ enum HandoffTool {
             return Outcome(kind: kind, reason: reason, steps: steps, changes: changes, options: options,
                            screen: recoveryScreen, unmet: lastUnmet, deliveryState: deliveryState,
                            window: LearningWindow(state: initial), ruleActions: ruleActions,
-                           modelActions: modelActions, chooserCalls: chooserCalls, verifiedRecipe: verifiedRecipe)
+                           modelActions: modelActions, chooserCalls: chooserCalls, verifiedRecipe: verifiedRecipe,
+                           category: explicit ?? category)
         }
 
         func cancelled() -> Outcome {
@@ -955,6 +974,7 @@ enum HandoffTool {
         }
         guard !RequestCancellation.requested else { return cancelled() }
         guard hasTime() else {
+            ToolTelemetry.current?.noteTimeout(.host)
             return finish(.budget, "the time budget elapsed before any action was sent", initial: nil, latest: nil)
         }
         guard var state = readState() else {
@@ -967,7 +987,8 @@ enum HandoffTool {
         var cycleReturns = 0
         // Already true: nothing to do, and no saved recipe may run (it could undo or repeat the work).
         if let met = matched(state) {
-            return Outcome(kind: .done, reason: "already true (\(met.joined(separator: "; ")))", steps: [], changes: nil, options: [])
+            return Outcome(kind: .done, reason: "already true (\(met.joined(separator: "; ")))", steps: [], changes: nil, options: [],
+                           category: .alreadySatisfied)
         }
         if let weak = weakMatch {
             return finish(.notVerified, "already satisfied (weak evidence: \(weak.joined(separator: "; ")))", initial: initial, latest: state)
@@ -980,7 +1001,7 @@ enum HandoffTool {
         initialHadMissing = true
         if (tab != nil || request.scrollDirection != nil) && (targetWindow == nil || targetProcess == nil || !DoneCheck.supportsAbsenceCheck(state)) {
             return finish(.escalate, "Navigation needs a complete numbered window. Inspect the target first.",
-                          initial: initial, latest: state)
+                          initial: initial, latest: state, as: .guardRefusal)
         }
         var initialControls = deps.controls(state)
         for (label, expected) in request.expectedValues {
@@ -989,7 +1010,8 @@ enum HandoffTool {
                   desired.count == 1, let value = desired.first?.value,
                   let field = writableField(named: label, controls: initialControls),
                   let actual = field.value else {
-                return finish(.escalate, "a guarded field could not be located or read before editing", initial: initial, latest: state)
+                return finish(.escalate, "a guarded field could not be located or read before editing", initial: initial, latest: state,
+                              as: .guardRefusal)
             }
             if actual != expected && actual != value {
                 let reason: String
@@ -1000,13 +1022,13 @@ enum HandoffTool {
                 } else {
                     reason = "a guarded field changed before editing"
                 }
-                return finish(.escalate, reason, initial: initial, latest: state)
+                return finish(.escalate, reason, initial: initial, latest: state, as: .staleObservation)
             }
         }
         var initialExact = exactAction(request: request, controls: initialControls, tried: tried)
         if initialExact == nil, exactOnly {
             return finish(.escalate, "the exact target or supplied fields could not be confirmed; no action was sent",
-                          initial: initial, latest: state)
+                          initial: initial, latest: state, as: .guardRefusal)
         }
         if initialExact == nil, request.expectedValues.isEmpty, request.windowID == nil, let replayed = deps.replay(state) {
             if case .cancelled(let receipt, let delivery) = replayed {
@@ -1014,7 +1036,9 @@ enum HandoffTool {
                 deliveryState = delivery
                 return cancelled()
             }
-            if case .blocked(let reason) = replayed { return finish(.escalate, reason, initial: initial, latest: state) }
+            if case .blocked(let reason) = replayed {
+                return finish(.escalate, reason, initial: initial, latest: state, as: .guardRefusal)
+            }
             if case .alreadySatisfied(let evidence) = replayed {
                 return finish(.notVerified, evidence, initial: initial, latest: state)
             }
@@ -1034,7 +1058,8 @@ enum HandoffTool {
             }
             state = fresh
             if replayed == .uncertain {
-                return finish(.escalate, "the saved recipe may have partially run. Inspect its result before continuing.", initial: initial, latest: state)
+                return finish(.escalate, "the saved recipe may have partially run. Inspect its result before continuing.", initial: initial, latest: state,
+                              as: .executionError)
             }
             if let met = matched(state, since: initial) {
                 return finish(.done, met.joined(separator: ", "), initial: initial, latest: state)
@@ -1051,6 +1076,7 @@ enum HandoffTool {
         for number in 1...request.maxSteps {
             if RequestCancellation.requested { return cancelled() }
             if !hasTime() {
+                ToolTelemetry.current?.noteTimeout(.host)
                 return finish(.budget, "\(Int(request.timeBudget)) seconds used", initial: initial, latest: state)
             }
             let controls = number == 1 ? initialControls : deps.controls(state)
@@ -1060,13 +1086,16 @@ enum HandoffTool {
                               initial: initial, latest: state)
             }
             if exact == nil, !request.expectedValues.isEmpty {
-                return finish(.escalate, "a field did not match its expected current value or could not be verified", initial: initial, latest: state)
+                return finish(.escalate, "a field did not match its expected current value or could not be verified", initial: initial, latest: state,
+                              as: .staleObservation)
             }
             let options = exact == nil ? candidates(
                 goal: request.goal, doneSummary: doneSummary, values: request.values,
                 controls: controls, tried: tried, typedAny: typedAny, scrollsDone: scrolls
             ) : []
             var probabilities: [String: Double]?
+            var helperBusy = false
+            var helperSilent = false
             var decisionID: String?
             var outcome = LearningChoiceOutcomeRow(disposition: "not_dispatched")
             defer {
@@ -1075,10 +1104,12 @@ enum HandoffTool {
                 }
             }
             let decision: Decision
+            var onlyRisky = false
             if let exact {
                 decision = .act(exact, probability: 1)
             } else if !options.isEmpty, options.allSatisfy(\.risky) {
                 decision = .escalate("the only available actions are risky")
+                onlyRisky = true
             } else {
                 if !options.isEmpty, request.inference != .rules, deps.allowsModelChoices {
                     let history = steps.suffix(4).joined(separator: "\n")
@@ -1087,9 +1118,16 @@ enum HandoffTool {
                                                  optionIndexes: targets, limit: Referee.maxViewCharacters)
                     chooserCalls += 1
                     decisionID = learning.isEnabled ? UUID().uuidString.lowercased() : nil
+                    let before = ToolTelemetry.current?.snapshot() ?? [:]
                     probabilities = LearningLog.$decisionID.withValue(decisionID) {
                         deps.choose(request.goal, doneSummary, history, DecisionView(state: state, text: view.text, thin: view.thin),
                                     options.map { ($0.id, $0.text) })
+                    }
+                    // Why there are no scores decides how the stop is counted: a busy or silent
+                    // helper is not the same event as a model that looked and abstained.
+                    if probabilities == nil, let after = ToolTelemetry.current?.snapshot() {
+                        helperBusy = after["helper_busy_responses", default: 0] > before["helper_busy_responses", default: 0]
+                        helperSilent = after["helper_no_response", default: 0] > before["helper_no_response", default: 0]
                     }
                 }
                 decision = decide(candidates: options, probabilities: probabilities)
@@ -1102,9 +1140,12 @@ enum HandoffTool {
                     let score = probabilities?[option.id] ?? 0
                     return (option.text, (0...1).contains(score) ? score : 0)
                 }.sorted { $0.1 > $1.1 }
-                return finish(.escalate, reason, initial: initial, latest: state, options: ranked)
+                let why: HandoffCategory? = onlyRisky ? .guardRefusal
+                    : helperBusy ? .helperBusy : helperSilent && !RequestCancellation.requested ? .budgetExceeded : nil
+                return finish(.escalate, reason, initial: initial, latest: state, options: ranked, as: why)
             case .act(let choice, _):
                 guard hasTime() else {
+                    ToolTelemetry.current?.noteTimeout(.host)
                     return finish(.budget, "the time budget elapsed before the next action was sent", initial: initial, latest: state)
                 }
                 if exact == nil, let verify = deps.revalidateRanking {
@@ -1113,7 +1154,7 @@ enum HandoffTool {
                     guard current, hasTime(), deps.controls(state) == controls else {
                         ToolTelemetry.current?.add("ranking_stale")
                         return finish(.escalate, "The ranked observation changed or expired. Inspect the window before continuing.",
-                                      initial: initial, latest: state)
+                                      initial: initial, latest: state, as: .staleObservation)
                     }
                 }
                 tried.insert(choice.key)
@@ -1127,7 +1168,8 @@ enum HandoffTool {
                     learnStep(app: request.app, choice: choice, result: result, log: learning, window: LearningWindow(state: initial))
                 }
                 if result.refused {
-                    return finish(.failed, result.message, initial: initial, latest: state)
+                    return finish(.failed, result.message, initial: initial, latest: state,
+                                  as: result.stale ? .staleObservation : .guardRefusal)
                 }
                 if stepDelivery != .notSent {
                     deliveryState = stepDelivery == .outcomeUnknown ? .outcomeUnknown : .acknowledged
@@ -1145,6 +1187,7 @@ enum HandoffTool {
                 }
                 if !hasTime(), needsFreshFields || result.observedState == nil {
                     steps.append(result.ok ? choice.text : "\(choice.text) failed")
+                    ToolTelemetry.current?.noteTimeout(.host)
                     return finish(.budget, "the last action may have run. Inspect its result before continuing.", initial: initial, latest: nil)
                 }
                 guard result.ok, stepDelivery != .outcomeUnknown else {
@@ -1171,7 +1214,8 @@ enum HandoffTool {
                 steps.append(choice.text)
                 guard var next = actionState ?? readState() else {
                     if RequestCancellation.requested { return cancelled() }
-                    return finish(.failed, "lost sight of \(request.app) after \(choice.text)", initial: initial, latest: state)
+                    return finish(.failed, "lost sight of \(request.app) after \(choice.text)", initial: initial, latest: state,
+                                  as: .staleObservation)
                 }
                 if let met = matched(next, since: initial) {
                     outcome.readback = "goal_verified"
@@ -1182,7 +1226,7 @@ enum HandoffTool {
                     guard let settled = settle(next), matchesWindow(settled, windowID: targetWindow, process: targetProcess) else {
                         if RequestCancellation.requested { return cancelled() }
                         return finish(.failed, "lost sight of the original window while waiting for the last action",
-                                      initial: initial, latest: nil)
+                                      initial: initial, latest: nil, as: .staleObservation)
                     }
                     if RequestCancellation.requested { return cancelled() }
                     next = settled
@@ -1237,6 +1281,12 @@ extension ComputerUseToolDispatcher {
         let app = request.app
         let clock = ProcessInfo.processInfo
         let deadline = clock.systemUptime + min(request.timeBudget, BrowserCallBudget.activeRemaining ?? .infinity)
+        // Only a handoff that can reach the ranker warms it: a switch, a tab, a scroll and a named click
+        // are resolved without a model.
+        if request.toggle == nil, request.inference != .rules, request.scrollDirection == nil,
+           HandoffTool.tabIntent(request.goal) == nil, HandoffTool.explicitClickLabel(request.goal) == nil {
+            Referee.prewarmRanker()
+        }
         var refusal: ToolCallResult?
         func captureRefusal(_ result: ToolCallResult) -> Bool {
             guard (result.batchReceipt?.failureCode ?? result.failureCode)?.isActionRefusal == true else { return false }
@@ -1315,6 +1365,7 @@ extension ComputerUseToolDispatcher {
             }
             guard !result.isError, result.deliveryState == .verified || result.deliveryState == .notSent else { return result }
             let changed = result.deliveryState == .verified
+            ToolTelemetry.current?.noteHandoff(changed ? .verified : .alreadySatisfied)
             return ToolCallResult(content: [.text(changed ? "Verified switch state after one local action." :
                 "Already in the requested state. No input sent.")], isError: false, deliveryState: result.deliveryState,
                 handoffMetrics: ["rules": changed ? 1 : 0, "model": 0, "chooser": 0, "recipe": 0,
@@ -1336,14 +1387,14 @@ extension ComputerUseToolDispatcher {
                     guard fresh.count == 1, let target = fresh.first, !target.disabled, target.value == "off",
                           candidate.arguments["element_index"] as? String == String(target.index) else {
                         return HandoffTool.ActResult(ok: false, message: "Tab changed before dispatch.",
-                                                     delivery: .notSent, refused: true)
+                                                     delivery: .notSent, refused: true, stale: true)
                     }
                 }
                 if readFixtureState == nil, request.scrollDirection != nil {
                     let fresh = service.handoffScrollControls(app: app, windowID: window)
                     guard fresh.count == 1, let area = fresh.first,
                           candidate.arguments["element_index"] as? String == String(area.index) else {
-                        return .init(ok: false, message: "Scroll area changed.", delivery: .notSent, refused: true)
+                        return .init(ok: false, message: "Scroll area changed.", delivery: .notSent, refused: true, stale: true)
                     }
                 }
                 var args = candidate.arguments
@@ -1445,8 +1496,21 @@ extension ComputerUseToolDispatcher {
                                         read: { captureState(settleMs: 0) })
             }
         )
-        let outcome = HandoffTool.run(request, deps, deadline: deadline)
-        if let refusal { return refusal }
+        let shadow = readFixtureState == nil ? ShadowEvaluator.provider() : nil
+        let shadowKey = UUID().uuidString
+        let capture: (@Sendable ([String: Any], [String: Double], String?, [String]) -> Void)? = shadow == nil ? nil : { @Sendable body, scores, model, ids in
+            ShadowEvaluator.shared.capture(ShadowCapture(
+                body: body, primaryProbabilities: scores, primaryModel: model, optionIDs: ids,
+                capturedAt: ProcessInfo.processInfo.systemUptime, handoff: shadowKey))
+        }
+        let outcome = Referee.$shadowCapture.withValue(capture) { HandoffTool.run(request, deps, deadline: deadline) }
+        // The decision above is final. The replay cannot reach it.
+        if let shadow { ShadowEvaluator.shared.replayAfterHandoff(provider: shadow, handoff: shadowKey) }
+        if let refusal {
+            ToolTelemetry.current?.noteHandoff(.guardRefusal)
+            return refusal
+        }
+        ToolTelemetry.current?.noteHandoff(outcome.category)
         return ToolCallResult(
             content: [.text(outcome.reply(compact: LeanOutput.usesCompactReads))],
             isError: outcome.kind == .failed || outcome.kind == .cancelled,

@@ -87,7 +87,8 @@ final class TrajectoryLog: @unchecked Sendable {
     /// Records one top-level tool call that returned a result. Argument values for secure targets and
     /// secure lines in the result text are redacted; the screenshot bytes are never stored.
     func recordToolCall(name: String, arguments: [String: Any], result: ToolCallResult, startedAt: Date,
-                        admissionMs: Double? = nil, telemetry: [String: Double] = [:]) {
+                        admissionMs: Double? = nil, telemetry: [String: Double] = [:],
+                        summary: ToolTelemetry.Summary? = nil) {
         guard isEnabled else { return }
         let screenshotReturned = result.content.contains { $0.dictionary["type"] as? String == "image" }
         let primary = result.primaryText ?? ""
@@ -112,6 +113,7 @@ final class TrajectoryLog: @unchecked Sendable {
             startedAt: startedAt,
             admissionMs: admissionMs,
             telemetry: telemetry,
+            summary: summary,
             deliveryState: result.deliveryState,
             handoffMetrics: result.handoffMetrics,
             receipts: receipts,
@@ -125,7 +127,8 @@ final class TrajectoryLog: @unchecked Sendable {
 
     /// Records one top-level tool call that threw instead of returning a result.
     func recordFailedToolCall(name: String, arguments: [String: Any], error: Error, startedAt: Date,
-                              admissionMs: Double? = nil, telemetry: [String: Double] = [:]) {
+                              admissionMs: Double? = nil, telemetry: [String: Double] = [:],
+                              summary: ToolTelemetry.Summary? = nil) {
         guard isEnabled else { return }
         let isError = true
         let message = (error as? ComputerUseError)?.errorDescription
@@ -142,6 +145,7 @@ final class TrajectoryLog: @unchecked Sendable {
             startedAt: startedAt,
             admissionMs: admissionMs,
             telemetry: telemetry,
+            summary: summary,
             deliveryState: ToolCallResult.delivery(of: error),
             failureText: message,
             failureCode: Self.failureCode(error: error)
@@ -191,6 +195,7 @@ final class TrajectoryLog: @unchecked Sendable {
         admissionMs: Double? = nil,
         admissionTimedOut: Bool = false,
         telemetry: [String: Double] = [:],
+        summary: ToolTelemetry.Summary? = nil,
         deliveryState: DeliveryState,
         handoffMetrics: [String: Int]? = nil,
         receipts: Receipts? = nil,
@@ -220,6 +225,14 @@ final class TrajectoryLog: @unchecked Sendable {
             object["admission_ms"] = (admissionMs * 10).rounded() / 10
         }
         if admissionTimedOut { object["admission_timed_out"] = true }
+        // Numbers and closed labels only: where the call waited and which budget ended it.
+        if let summary {
+            if !summary.stages.isEmpty { object["stages"] = summary.stages }
+            object["timeout_origin"] = summary.timeoutOrigin
+            object["handoff_category"] = summary.handoffCategory
+        } else if admissionTimedOut {
+            object["timeout_origin"] = ToolTelemetry.TimeoutOrigin.queue.rawValue
+        }
         object["failure_code"] = failureCode?.rawValue
         object["delivery_state"] = deliveryState.rawValue
         if !telemetry.isEmpty { object["telemetry"] = telemetry }
@@ -513,11 +526,14 @@ final class TrajectoryLog: @unchecked Sendable {
         case timeout
         case cancelled
         case recipeVerification = "recipe_verification"
+        /// Input was delivered and a full readback shows a different value than requested.
+        case verificationFailed = "verification_failed"
         case toolError = "tool_error"
         case internalError = "internal_error"
     }
 
     static func failureCode(error: Error) -> FailureCode {
+        if error is WriteVerificationFailure { return .verificationFailed }
         guard let error = error as? ComputerUseError else {
             return (error is CancellationError || error is RequestCancellation.Cancelled) ? .cancelled : .internalError
         }

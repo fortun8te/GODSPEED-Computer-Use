@@ -356,14 +356,14 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: "type_text",
-            description: "Use to type literal text into the focused field; to set a field's whole value use set_value. Click the field first. replace: true selects the focused field's text first (search boxes, chat inputs set_value cannot write).",
+            description: "Insert text into the focused field; click it first. Existing text is kept. To replace a field use set_value. Takes no label. replace: true replaces the focused field's text and checks the readback; use it only where set_value fails (search box, chat input).",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [
                     "window_id": observedWindowIDProperty(),
                     "app": stringProperty(description: "App name or bundle identifier"),
                     "text": stringProperty(description: "Text to type"),
-                    "replace": ["type": "boolean", "description": "Select the focused field's existing text first, so the typed text replaces it"],
+                    "replace": ["type": "boolean", "description": "Replace the focused field's text and verify the whole value"],
                     "key_method": keyMethodProperty(),
                 ],
                 required: ["app", "text"]
@@ -386,7 +386,7 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: "set_value",
-            description: "Use to set a field's whole value and check that it reads back; not to add text at the cursor (use type_text). An empty value clears it. Give label (or element_index) and value.",
+            description: "Replace a field's whole value and check the readback; type_text only inserts. Pass label or element_index, and value (\"\" clears).",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [

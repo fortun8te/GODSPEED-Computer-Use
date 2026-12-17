@@ -151,9 +151,14 @@ public final class StdioMCPServer {
                         }
                     }
                 } catch {
-                    let reply = telemetry.reply(ToolCallResult.failureReply(error), startedAt: startedAt)
+                    if name == HandoffTool.name, telemetry.handoffCategory == nil {
+                        telemetry.noteHandoff(HandoffCategory(error: error))
+                    }
+                    if TrajectoryLog.failureCode(error: error) == .timeout { telemetry.noteTimeout(.host) }
+                    let reply = telemetry.reply(ToolCallResult.failureReply(error), startedAt: startedAt, admissionMs: admissionMs)
                     trajectory.recordFailedToolCall(name: name, arguments: arguments, error: error, startedAt: startedAt,
-                                                    admissionMs: admissionMs, telemetry: telemetry.snapshot())
+                                                    admissionMs: admissionMs, telemetry: telemetry.snapshot(),
+                                                    summary: telemetry.summary(admissionMs: admissionMs))
                     return try encodeJSONRPCResult(id: id, result: reply)
                 }
                 // Keep the full baseline locally. Only shorten the transport reply,
@@ -170,9 +175,13 @@ public final class StdioMCPServer {
                     }
                     memory.recordShown(app: app, text: state)
                 }
-                let response = telemetry.reply(reply, startedAt: startedAt)
+                if name == HandoffTool.name, telemetry.handoffCategory == nil {
+                    telemetry.noteHandoff(HandoffCategory(result: result))
+                }
+                let response = telemetry.reply(reply, startedAt: startedAt, admissionMs: admissionMs)
                 trajectory.recordToolCall(name: name, arguments: arguments, result: result, startedAt: startedAt,
-                                          admissionMs: admissionMs, telemetry: telemetry.snapshot())
+                                          admissionMs: admissionMs, telemetry: telemetry.snapshot(),
+                                          summary: telemetry.summary(admissionMs: admissionMs))
                 return try encodeJSONRPCResult(id: id, result: response)
             default:
                 // A notification (no id) gets no reply. A request without a usable method must still get one,
