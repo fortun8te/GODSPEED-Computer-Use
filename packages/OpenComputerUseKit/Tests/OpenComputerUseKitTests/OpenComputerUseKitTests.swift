@@ -479,6 +479,18 @@ final class OpenComputerUseKitTests: XCTestCase {
         )
     }
 
+    func testAppNameResolutionFastPathRequiresUniqueRegularDisplayName() {
+        func resolve(_ apps: [String]) -> String? {
+            AppDiscovery.uniqueRegularName(apps, matching: "Safari", regular: { $0 != "helper" }, name: {
+                XCTAssertNotEqual($0, "helper")
+                return $0
+            })
+        }
+        XCTAssertEqual(resolve(["helper", "sAFari", "Safari Preview"]), "sAFari")
+        XCTAssertNil(resolve(["Safari", "sAFari"]))
+        XCTAssertNil(resolve(["helper", "Safari Preview"]))
+    }
+
     func testAppNameResolutionPrefersRegularAppsAndDisplayNames() {
         let ranked = [
             AppDiscovery.ResolutionCandidate(name: "Safari", executableName: nil, isRegularApp: true),
@@ -2171,6 +2183,32 @@ final class OpenComputerUseKitTests: XCTestCase {
             let text = menuPressError(result, path: "File > New")?.localizedDescription ?? ""
             XCTAssertTrue(text.hasPrefix("Could not press File > New"), "\(result.rawValue): \(text)")
         }
+    }
+
+    func testSkyKeyWindowValidationTargetsOneWindowAndRejectsChangedOwners() {
+        let row: [String: Any] = [kCGWindowNumber as String: 321, kCGWindowOwnerPID as String: 1234]
+        for pid: pid_t in [1234, 1235] {
+            var calls = 0
+            let valid = liveWindowOwnedBy(windowID: 321, pid: pid) { option, id in
+                calls += 1
+                XCTAssertEqual(option, .optionIncludingWindow)
+                XCTAssertEqual(id, 321)
+                return [row]
+            }
+            XCTAssertEqual(valid, pid == 1234)
+            XCTAssertEqual(calls, 1)
+        }
+        var calls = 0
+        XCTAssertTrue(liveWindowOwnedBy(windowID: 321, pid: 1234) { option, id in
+            calls += 1
+            if calls == 1 { return [] }
+            XCTAssertEqual(option, .optionAll)
+            XCTAssertEqual(id, kCGNullWindowID)
+            return [row]
+        })
+        XCTAssertEqual(calls, 2)
+        XCTAssertFalse(liveWindowOwnedBy(windowID: 321, pid: 1234) { _,_ in [] })
+        XCTAssertFalse(liveWindowOwnedBy(windowID: 321, pid: 1234) { _,_ in [row,row] })
     }
 
     func testSkyKeyWindowValidationAllowsOffScreenWindowsOfTheSameOwner() {

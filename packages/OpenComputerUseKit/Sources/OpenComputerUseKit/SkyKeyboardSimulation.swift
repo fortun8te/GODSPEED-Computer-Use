@@ -118,10 +118,22 @@ func menuTitleMatches(_ requested: String, _ title: String?) -> Bool {
     return normalized(requested) == normalized(title)
 }
 
-/// Owner check for keyboard targets. Unlike `sky_click`, the window does not
-/// need to be on-screen: keyboard delivery is process-addressed, so a window on
-/// another Space or hidden app is a valid target as long as it still exists
-/// and belongs to the snapshot's process.
+/// Validate ownership at each dispatch. A window on another Space can be absent
+/// from the targeted query. A different owner must never trigger a second guess.
+func liveWindowOwnedBy(windowID: CGWindowID, pid: pid_t,
+                       lookup: (CGWindowListOption, CGWindowID) -> [[String: Any]] = { options, id in
+                           CGWindowListCopyWindowInfo(options, id) as? [[String: Any]] ?? []
+                       }) -> Bool {
+    guard windowID != kCGNullWindowID, pid > 0 else { return false }
+    let rows = lookup(.optionIncludingWindow, windowID)
+    if !rows.isEmpty {
+        guard rows.count == 1 else { return false }
+        return skyKeyWindowMatchesTarget(windowInfo: rows, windowID: windowID, pid: pid)
+    }
+    return skyKeyWindowMatchesTarget(windowInfo: lookup(.optionAll, kCGNullWindowID),
+                                     windowID: windowID, pid: pid)
+}
+
 func skyKeyWindowMatchesTarget(
     windowInfo: [[String: Any]],
     windowID: CGWindowID,
@@ -446,17 +458,7 @@ enum SkyKeyboardDispatcher {
             )
         }
 
-        // `.optionAll`, not `.optionIncludingWindow`: the latter omits windows
-        // that are off-screen (hidden app, minimized, or on another Space).
-        let windowInfo = CGWindowListCopyWindowInfo(
-            [.optionAll],
-            kCGNullWindowID
-        ) as? [[String: Any]] ?? []
-        guard skyKeyWindowMatchesTarget(
-            windowInfo: windowInfo,
-            windowID: target.windowID,
-            pid: target.pid
-        ) else {
+        guard liveWindowOwnedBy(windowID: target.windowID, pid: target.pid) else {
             throw ComputerUseError.stateUnavailable(
                 "sky_key target window no longer exists or is no longer owned by the target app. Run get_app_state again."
             )

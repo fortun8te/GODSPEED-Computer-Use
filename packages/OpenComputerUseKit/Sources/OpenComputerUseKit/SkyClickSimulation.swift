@@ -177,8 +177,7 @@ enum SkyClickDispatcher {
                 try spi.postToPid(event, pid: target.pid, delivery: delivery)
                 event.postToPid(target.pid)
             }, release: { event in
-                let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-                guard skyClickWindowMatchesTarget(windowInfo: windows, windowID: target.windowID, pid: target.pid) else { return }
+                guard liveWindowOwnedBy(windowID: target.windowID, pid: target.pid) else { return }
                 spi.releaseMouseToPid(event, pid: target.pid)
                 event.postToPid(target.pid)
             }, delayScale: InputTiming.skyClickDelayScale)
@@ -279,12 +278,7 @@ enum SkyClickDispatcher {
                 "sky_click target app is hidden. Unhide it first; sky_click does not change window visibility."
             )
         }
-        let windowInfo = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-        guard skyClickWindowMatchesTarget(
-            windowInfo: windowInfo,
-            windowID: target.windowID,
-            pid: target.pid
-        ) else {
+        guard liveWindowOwnedBy(windowID: target.windowID, pid: target.pid) else {
             throw ComputerUseError.stateUnavailable(
                 "sky_click target window no longer exists or is no longer owned by the target app. Run get_app_state again."
             )

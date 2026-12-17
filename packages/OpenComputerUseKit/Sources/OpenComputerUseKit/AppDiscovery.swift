@@ -214,7 +214,7 @@ enum AppDiscovery {
         if let bundleIdentifier = blockedBundleIdentifier(forQuery: query) {
             throw AppSafetyPolicy.permissionDenied(bundleIdentifier: bundleIdentifier)
         }
-        if applications == nil, let exact = singleRunningBundle(query) {
+        if applications == nil, let exact = exactRunningApp(query) {
             try ParallelNativeTarget.current?.validate(exact)
             return exact
         }
@@ -225,8 +225,29 @@ enum AppDiscovery {
         return app
     }
 
-    // Exact IDs are normally unique. Use the existing ordered resolver for
-    // names, guesses, and multiple instances so target selection stays consistent.
+    /// Only a unique top-ranked display name can bypass the ordered resolver.
+    /// Never sort or recover stale PIDs for unrelated apps on this path.
+    static func uniqueRegularName<T>(_ apps: [T], matching query: String,
+                                     regular: (T) -> Bool, name: (T) -> String) -> T? {
+        var match: T?
+        for app in apps where regular(app) && name(app).caseInsensitiveCompare(query) == .orderedSame {
+            guard match == nil else { return nil }
+            match = app
+        }
+        return match
+    }
+
+    private static func exactRunningApp(_ query: String) -> RunningAppDescriptor? {
+        if isBundleIdentifierQuery(query) { return singleRunningBundle(query) }
+        guard !query.isEmpty, let app = uniqueRegularName(
+            NSWorkspace.shared.runningApplications, matching: query,
+            regular: { $0.activationPolicy == .regular && !$0.isTerminated }, name: appName
+        ), !app.isTerminated, app.processIdentifier > 0,
+           !AppSafetyPolicy.isBlocked(bundleIdentifier: app.bundleIdentifier) else { return nil }
+        return RunningAppDescriptor(name: appName(app), bundleIdentifier: app.bundleIdentifier,
+                                    pid: app.processIdentifier, runningApplication: app)
+    }
+
     fileprivate static func singleRunningBundle(_ query: String) -> RunningAppDescriptor? {
         guard isBundleIdentifierQuery(query) else { return nil }
         let exact = NSRunningApplication.runningApplications(withBundleIdentifier: query)
@@ -242,7 +263,7 @@ enum AppDiscovery {
         if let bundleIdentifier = blockedBundleIdentifier(forQuery: normalizedQuery) {
             throw AppSafetyPolicy.permissionDenied(bundleIdentifier: bundleIdentifier)
         }
-        if let exact = singleRunningBundle(normalizedQuery) { return exact }
+        if let exact = exactRunningApp(normalizedQuery) { return exact }
         let running = runningApps()
 
         if let match = resolvedRunningApp(in: running, matching: normalizedQuery) {
