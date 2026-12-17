@@ -4,7 +4,7 @@ Keep cheap, exact accessibility and browser actions first. For a known window wi
 
 ## Reproduce the Mac checks
 
-Use a clean checkout of Steelman Labs Dexter at `4ae13201211fb2ac680aef82701916a2ed51f4e5`, the released Dexter-1 0.8B checkpoint at `145b45ae6225c1623f0da38c93705b7cb0a6a4c6` and the MLX environment for that checkout. The replay verifies the checkpoint SHA-256. No command below starts a desktop client. The locate test talks to the existing Godspeed helper on loopback with one SHA-256-pinned synthetic JPEG.
+Use Python 3.11 or newer and a clean checkout of Steelman Labs Dexter at `4ae13201211fb2ac680aef82701916a2ed51f4e5`, the released Dexter-1 0.8B checkpoint at `145b45ae6225c1623f0da38c93705b7cb0a6a4c6` and the MLX environment for that checkout. The replay verifies the checkpoint SHA-256. No command below starts a desktop client. The locate test talks to the existing Godspeed helper on loopback with one SHA-256-pinned synthetic JPEG.
 
 ```sh
 lab="$HOME/.ocu-referee/experiments/dexter-4ae1320"

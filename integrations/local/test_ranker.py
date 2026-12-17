@@ -36,6 +36,51 @@ class Ranking(unittest.TestCase):
                            cold_s=1,median_ms=70,bytes=100,sha256="0"*64,audit=10,audit_correct=10)
         self.router = serve.Router(self.stock,[self.report],self.report)
 
+    def test_idle_maintenance_preserves_newest_and_never_churns_active_models(self):
+        self.stock.models.update({"d1":1, "d1-4":2, "lfm":3, "other":4})
+        self.stock.last_used.update({"d1":100, "d1-4":114, "lfm":97})
+        self.router.recent = {b"expired":(5,{}), b"active":(7,{})}
+        self.router.compact(13, 114)
+        self.assertEqual(self.router.recent, {b"active":(7,{})})
+        self.assertEqual(set(self.stock.models), {"d1","d1-4","other"})
+        self.router.compact(20, 200)
+        self.assertEqual(self.router.recent, {})
+        self.assertEqual(set(self.stock.models), {"d1-4","other"})
+        self.router.compact(21, 201, standalone=True)
+        self.assertEqual(self.stock.models, {"other":4})
+        self.assertEqual(self.stock.last_used, {})
+        self.assertEqual(self.stock.clear_cache.call_count, 3)
+
+    def test_standalone_contract_and_admission(self):
+        import threading, http.client
+        from standalone import Backend, server
+        backend = Backend()
+        router = serve.Router(backend, [self.report], self.report)
+        httpd = server(router, 0)
+        self.addCleanup(httpd.server_close)
+        worker = threading.Thread(target=httpd.serve_forever, args=(.01,), daemon=True)
+        worker.start()
+        self.addCleanup(httpd.shutdown)
+        def request(path, data=None, headers=None):
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=2)
+            try:
+                conn.request("GET" if data is None else "POST", path, data, headers or {})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+        self.assertEqual(request("/health")[1]["loaded"], [])
+        self.assertEqual(request("/health", headers={"Host":"untrusted.invalid"})[0],404)
+        self.assertEqual(request("/decide","{}")[0],404)
+        self.assertEqual(request("/choose","x"*33000)[0],400)
+        self.assertEqual(request("/choose","{")[0],400)
+        self.assertEqual(request("/choose",json.dumps(dict(self.body, history="old")))[0],422)
+        guard = json.dumps(dict(self.body, screen="token=synthetic"))
+        with backend.lock:
+            self.assertEqual(request("/choose", guard)[0],503)
+        self.assertEqual(request("/choose",guard)[1]["best"],"none")
+        self.assertEqual(backend.models, {})
+
     def test_decision_is_grounded_and_complete(self):
         model = Mock()
         model.system_one.return_value = {"answers":{"c":{"probabilities":{"A":0.1,"B":0.85,"C":0.04,"none":0.01}}}}

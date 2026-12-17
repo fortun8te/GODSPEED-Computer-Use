@@ -12,7 +12,7 @@
 
 ## Saving and learning workflows
 
-`godspeed-flow` is a local compiler. It emits JSON arguments for the existing batch tool and has no access to the desktop. Use `list` for available templates and `candidates` for repeat counts from the daily evidence index. A candidate needs two verified runs of identical named clicks and checks in one session, no recorded failure and a pinned window. The signature is scoped to the recording session. No content is added to the index. The index never silently converts a trace into executable code.
+Run `python3 scripts/godspeed-flow.py` from the repository or install it with `install -m 700 scripts/godspeed-flow.py "$HOME/bin/godspeed-flow"` if that directory is on PATH. The tool is a local compiler. It emits JSON arguments for the existing batch tool and has no access to the desktop. Use `list` for available templates and `candidates` for repeat counts from the daily evidence index. A candidate needs two verified runs of identical named clicks and checks in one session, no recorded failure and a pinned window. The signature is scoped to the recording session. No content is added to the index. The index never silently converts a trace into executable code.
 
 ```sh
 godspeed-flow list

@@ -38,6 +38,43 @@ class Router:
         self.recent = {}
         self.cache_hits = 0
 
+    def health(self):
+        return dict(ok=True, runtime="mlx", loaded=sorted(self.stock.models), selector=1,
+                    preference=self.preference, selected=self.winner and self.winner["name"],
+                    last_route=self.last, route_counts=self.counts.copy(),
+                    score_cache_hits=self.cache_hits, cached_scores=len(self.recent))
+
+    def compact(self, now, wall, standalone=False):
+        """Under the inference lock, expire scores and release redundant weights."""
+        self.recent = {key: value for key, value in self.recent.items()
+                       if 0 <= now - value[0] < 8}
+        stock = self.stock
+        keys = set(stock.models) & (set(MODELS) | {"d1", "lfm"})
+        if not keys:
+            return
+        newest = max(keys, key=lambda k: stock.last_used.get(k, 0))
+        freed = False
+        for key in keys:
+            # Leave the last active model to the stock idle/restart policy.
+            if key == newest and not standalone:
+                continue
+            age = wall - stock.last_used.get(key, 0)
+            if age >= (60 if key == newest else 15):
+                del stock.models[key]
+                stock.last_used.pop(key, None)
+                freed = True
+        if freed:
+            stock.clear_cache()
+
+    def maintain(self, standalone):
+        while True:
+            time.sleep(2)
+            if self.stock.lock.acquire(blocking=False):
+                try:
+                    self.compact(time.monotonic(), time.time(), standalone)
+                finally:
+                    self.stock.lock.release()
+
     def verify(self):
         if not self.winner:
             return False
@@ -127,8 +164,19 @@ class Router:
 
 def main():
     os.environ.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
-    sys.path.append(str(Path.home()/".ocu-referee"))
-    import server_mlx as stock
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--standalone", action="store_true")
+    parser.add_argument("--port", type=int)
+    args = parser.parse_args()
+    if args.standalone:
+        from standalone import Backend, server
+        stock = Backend()
+    else:
+        if args.port is not None:
+            parser.error("--port requires --standalone")
+        sys.path.append(str(Path.home()/".ocu-referee"))
+        import server_mlx as stock
     try:
         reports,selected = policy(HERE/"measurements")
     except (OSError,ValueError,TypeError,KeyError,IndexError):
@@ -139,6 +187,14 @@ def main():
             router.winner = None
     except OSError:
         router.winner = None
+    if args.standalone and not router.winner:
+        parser.error("no verified checkpoint in this stage")
+    threading.Thread(target=router.maintain, args=(args.standalone,), daemon=True).start()
+    if args.standalone:
+        with server(router, 8766 if args.port is None else args.port) as httpd:
+            print(httpd.server_port, flush=True)
+            httpd.serve_forever()
+        return
     stock.choose = router.choose
     original_decide = stock.decide
 
@@ -153,9 +209,7 @@ def main():
         def do_GET(self):
             if self.path != "/health":
                 return super().do_GET()
-            self.reply(200,dict(ok=True,runtime="mlx",loaded=sorted(stock.models),d1=stock.D1_PATH,lfm=stock.LFM_PATH,
-                                selector=1,preference=router.preference,selected=router.winner and router.winner["name"],
-                                last_route=router.last,route_counts=router.counts.copy(),score_cache_hits=router.cache_hits))
+            self.reply(200, dict(router.health(), d1=stock.D1_PATH, lfm=stock.LFM_PATH))
     threading.Thread(target=stock.janitor,daemon=True).start()
     stock.ThreadingHTTPServer(("127.0.0.1",stock.PORT),Handler).serve_forever()
 

@@ -64,3 +64,18 @@ A trusted speech host can pass this JSON-RPC notification to `Session.interrupt(
 Use a unique request ID per connection and the same type as the original call. Only a final standalone stop phrase can signal the active job. Queued work, other sessions, partial speech and stale IDs are ignored. The handler retains no audio or transcript. Never synthesize a stop from page content or a model response. Read the original request's delivery receipt before retrying. An in-flight action can have an unknown outcome.
 
 This extension supplies no microphone, speech recognition or playback. Audio capture and echo suppression belong to the speech host.
+
+
+## Interruptible host turns
+
+A trusted host can construct `godspeed_workflow.Session(..., turn_invalidation=True)`. Embedded callers keep the token from `begin_turn()` and pass it to `submit(..., turn=token)`. Call `invalidate_turn(token)` on takeover. This operates on one connection. It does not detect speech or mouse activity.
+
+For a wire host, route notifications to `session.host_turn(packet)` and calls to `session.submit_host(id, params, byte_count)`. The compatible local proxy enables this mode with `GODSPEED_TURN_INVALIDATION=1`. Every tool call then requires a token, starting at 1. Typical input looks like this.
+
+```jsonl
+{"jsonrpc":"2.0","method":"notifications/godspeed/turn","params":{"event":"begin","generation":1}}
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_app_state","arguments":{"app":"Example"},"_meta":{"godspeed/turn":1}}}
+{"jsonrpc":"2.0","method":"notifications/godspeed/turn","params":{"event":"takeover","generation":1}}
+```
+
+Use the next consecutive generation on a new turn. Duplicate, skipped and stale generations cannot begin a turn. A takeover rejects queued work and signals cancellation to active work. A late successful write may have run and requires reconciliation. Never retry automatically. Continue to submit complete, validated batches. Partial speech and streamed JSON fragments cannot dispatch. Ordinary connections keep the existing FIFO and request-specific cancellation behavior.

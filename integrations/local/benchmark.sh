@@ -2,10 +2,15 @@
 # Runs each model once in forward order and once in reverse. No production service calls.
 set -euo pipefail
 cd "$(dirname "$0")"
-py="$HOME/.ocu-referee/candidates/lfm3-vl-2b-mlx4/venv/bin/python"
+py="${GODSPEED_MLX_PYTHON:-python3}"
 out="${1:?supply an empty output directory}"
 mkdir -p "$out"
-for name in d1-8 d1-4 gsd1-action gsd1-action d1-4 d1-8; do
+[[ -z "$(ls -A "$out")" ]] || { echo "Use an empty output directory" >&2; exit 2; }
+models=()
+while read -r name; do models+=("$name"); done < <("$py" -IB stage.py --available)
+(( ${#models[@]} )) || { echo "No local checkpoints" >&2; exit 2; }
+for ((i=${#models[@]}-1;i>=0;i--)); do models+=("${models[i]}"); done
+for name in "${models[@]}"; do
     suffix=a
     args=()
     if [[ -f "$out/$name-a.json" ]]; then suffix=b; args=(--reverse); fi
@@ -14,4 +19,4 @@ for name in d1-8 d1-4 gsd1-action gsd1-action d1-4 d1-8; do
     nice -n 10 "$py" -I -B measure.py "$name" ${args[@]+"${args[@]}"} >"$target.tmp"
     mv "$target.tmp" "$target"
 done
-"$py" -I -B select_model.py "$out"
+"$py" -I -B stage.py --report "$out"

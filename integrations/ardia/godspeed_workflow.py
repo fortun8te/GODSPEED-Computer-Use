@@ -3,6 +3,8 @@
 Native stages go through the same app-agent planner as standalone batches.
 Ardia alone owns the browser session. Only observations can establish completion.
 This module needs no desktop permissions and writes no user payloads to disk.
+A session may opt in to host turn invalidation (begin_turn/invalidate_turn);
+it is disabled by default and never replays invalidated work.
 """
 from collections import deque
 from contextlib import suppress
@@ -611,6 +613,7 @@ class Request:
     started: float = field(default_factory=time.monotonic)
     cancel: threading.Event = field(default_factory=threading.Event)
     browser_owner: str = field(default=None, repr=False)
+    turn: object = None
 
     def __post_init__(self):
         self.tool = self.params["name"]
@@ -1828,7 +1831,8 @@ class RetryGuard:
 
 class Session:
     """One bounded FIFO for dependent calls. Independent MCP connections remain concurrent."""
-    def __init__(self, process, adapter, emit, on_start=None, progress=None, on_end=None, before_native=None):
+    def __init__(self, process, adapter, emit, on_start=None, progress=None, on_end=None,
+                 before_native=None, turn_invalidation=False):
         self.channel = NativeChannel(process)
         self.adapter = adapter
         self.emit = emit
@@ -1842,6 +1846,9 @@ class Session:
         self._requests = {}
         self._replying = set()
         self._retry_guard = RetryGuard()
+        self._turn_invalidation = bool(turn_invalidation)
+        self._turn_generation = 0
+        self._turn_invalidated = False
         self._uncertain_reply_at = None
         self._active = None
         self._closing = False
@@ -1869,7 +1876,7 @@ class Session:
             with self._condition:
                 self._replying.discard(response["id"])
 
-    def submit(self, ident, params, size):
+    def submit(self, ident, params, size, turn=None):
         if type(ident) not in (int, str) or not isinstance(params, dict) or not isinstance(params.get("name"), str):
             return self._emit_reply({"jsonrpc":"2.0","id":None, "error":{"code":-32600,"message":"Invalid tool request."}})
         # Snapshot mutable caller data before queuing. Serialize outside the
@@ -1893,15 +1900,20 @@ class Session:
                 invalid = True
         with self._condition:
             duplicate = ident in self._requests or ident in self._replying
+            effective_turn = None
+            if self._turn_invalidation:
+                effective_turn = self._turn_generation if turn is None else turn
             if not duplicate:
                 if invalid:
                     rejection = refused("Invalid or oversized workflow payload.")
                 elif not isinstance(params.get("arguments", {}), dict):
                     rejection = refused("Tool arguments must be an object.")
+                elif self._turn_invalidation and not self._turn_is_current(effective_turn):
+                    rejection = refused("Turn invalidated before dispatch.")
                 elif self._closing or len(self._requests) >= MAX_QUEUE or self._bytes + size > MAX_BYTES:
                     rejection = refused("The workflow queue is full.")
                 else:
-                    job = Request(ident, params, size, started=started)
+                    job = Request(ident, params, size, started=started, turn=effective_turn)
                     if isinstance(owner, str) and job.tool in ("batch", "browser", "browser_batch"):
                         job.browser_owner = owner
                     self._requests[ident] = job
@@ -1921,6 +1933,106 @@ class Session:
             if not self._closing and (not self._pending or self._pending[-1] is not None):
                 self._pending.append(None)
                 self._condition.notify_all()
+
+    def _turn_is_current(self, generation):
+        return (type(generation) is int and generation == self._turn_generation
+                and not self._turn_invalidated)
+
+    def _stale_turn(self, job):
+        if not self._turn_invalidation or job.turn is None:
+            return False
+        with self._condition:
+            return not self._turn_is_current(job.turn)
+
+    def _sweep_stale_turn_locked(self):
+        rejected, kept = [], deque()
+        for item in self._pending:
+            if (item is not None and item.turn is not None
+                    and not self._turn_is_current(item.turn)):
+                item.cancel.set()
+                self._requests.pop(item.ident, None)
+                self._replying.add(item.ident)
+                self._bytes -= item.size
+                rejected.append(item)
+            elif item is None and kept and kept[-1] is None:
+                continue
+            else:
+                kept.append(item)
+        self._pending = kept
+        active = self._active
+        if (active is not None and active.turn is not None
+                and not self._turn_is_current(active.turn)):
+            active.cancel.set()
+        return rejected
+
+    def _emit_turn_rejections(self, rejected):
+        for job in rejected:
+            self._emit_reserved({"jsonrpc": "2.0", "id": job.ident,
+                                 "result": refused("Turn invalidated before dispatch.")})
+
+    def host_turn(self, packet):
+        """Apply an ordered host notification. Never infer a generation from user text."""
+        if (not self._turn_invalidation or not isinstance(packet, dict)
+                or set(packet) != {"jsonrpc", "method", "params"}
+                or packet["jsonrpc"] != "2.0" or packet["method"] != "notifications/godspeed/turn"):
+            return False
+        args = packet["params"]
+        if not isinstance(args, dict) or set(args) != {"event", "generation"}:
+            return False
+        token = args["generation"]
+        if type(token) is not int or not 1 <= token <= 2**53 - 1:
+            return False
+        if args["event"] == "takeover":
+            return self.invalidate_turn(token)
+        return args["event"] == "begin" and self.begin_turn(expected=token) == token
+
+    def submit_host(self, ident, params, size):
+        """Wire clients must tag every tool call when turn invalidation is enabled."""
+        meta = params.get("_meta") if isinstance(params, dict) else None
+        token = meta.get("godspeed/turn") if isinstance(meta, dict) else None
+        if type(token) is not int or token <= 0:
+            token = -1
+        return self.submit(ident, params, size, turn=token)
+
+    def begin_turn(self, *, expected=None):
+        """Begin the next host turn, superseding queued work from earlier turns.
+
+        Queued earlier-turn jobs are refused unsent and never dispatched. An
+        active earlier-turn job is cancelled; its delivery state stays with
+        the dispatch path. Returns the new generation for this session, or
+        the unchanged generation when turn invalidation is disabled or the
+        session is closing. Unlike turn_ended(), this enqueues no barrier.
+        """
+        with self._condition:
+            if not self._turn_invalidation or self._closing:
+                return self._turn_generation
+            if expected is not None and (type(expected) is not int or expected != self._turn_generation + 1):
+                return None
+            self._turn_generation += 1
+            self._turn_invalidated = False
+            generation = self._turn_generation
+            rejected = self._sweep_stale_turn_locked()
+        self._emit_turn_rejections(rejected)
+        return generation
+
+    def invalidate_turn(self, turn=None):
+        """Invalidate the current host turn of this session only.
+
+        Queued jobs of that turn are refused unsent and never dispatched;
+        an active job is cancelled without a synthetic delivery claim, so
+        possible dispatch keeps outcome_unknown. Returns True only when
+        this call newly invalidates the current turn.
+        """
+        with self._condition:
+            if not self._turn_invalidation or self._closing:
+                return False
+            target = self._turn_generation if turn is None else turn
+            if not self._turn_is_current(target):
+                return False
+            self._turn_invalidated = True
+            rejected = self._sweep_stale_turn_locked()
+        self._emit_turn_rejections(rejected)
+        return True
 
     def interrupt(self, packet):
         """A trusted host can stop its current request without waiting behind it."""
@@ -1972,6 +2084,8 @@ class Session:
         return True
 
     def _run(self, job):
+        if self._stale_turn(job):
+            return refused("Turn invalidated before dispatch.")
         if (self._uncertain_reply_at is not None and job.started <= self._uncertain_reply_at
                 and not self._observation_only(job)):
             return refused("An earlier action may have run without confirmation. Inspect the target before resubmitting.")
@@ -2052,11 +2166,19 @@ class Session:
                 continue
             try:
                 self.start(job)
-                result = self._retry_guard.run(job, self._run, self._observation_only(job))
+                if self._stale_turn(job):
+                    result = refused("Turn invalidated before dispatch.")
+                else:
+                    result = self._retry_guard.run(job, self._run, self._observation_only(job))
                 if not isinstance(result, dict):
                     raise TypeError("Bad route result")
             except Exception:
                 result = refused("The workflow stopped before a complete reply.", unknown=True)
+            # A backend may ignore cancellation or finish while the turn changes.
+            # Do not publish a late success as evidence for the replacement turn.
+            if self._stale_turn(job) and not result.get("isError"):
+                result = refused("Turn superseded. Inspect the target before continuing.",
+                                 unknown=not self._observation_only(job))
             response = {"jsonrpc":"2.0", "id":job.ident}
             if "_rpc_error" in result:
                 response["error"] = result["_rpc_error"]

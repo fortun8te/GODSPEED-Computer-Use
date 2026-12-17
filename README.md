@@ -9,6 +9,8 @@ Godspeed is an open-source Model Context Protocol (MCP) server for Mac app and C
   <a href="https://github.com/fortun8te/godspeed/releases/tag/v1.1.12"><strong>Download for Apple Silicon</strong></a>
   · <a href="docs/INSTALL.md">Setup guide</a>
   · <a href="docs/benchmarks.md">Benchmarks</a>
+  · <a href="docs/fast-paths.md">Local routing and workflows</a>
+  · <a href="docs/local-routing-results.md">Model comparisons</a>
   · <a href="CHANGELOG.md">Changelog</a>
 </p>
 

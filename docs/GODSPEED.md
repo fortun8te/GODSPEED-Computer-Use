@@ -6,6 +6,8 @@ The desktop implementation lives in `packages/OpenComputerUseKit`. See the [veri
 
 ## Local routing and repeat reads
 
+[Open the system map](system-map.html) in a browser to trace a request. See [local routing and workflows](fast-paths.md), [model comparisons](local-routing-results.md) and [observation capture](observation-capture.md) for measured results and data handling.
+
 [Evaluate a new intent provider](../scripts/skydive/README.md) using the offline comparison and release checklist. The optional switch phrase adapter adds “Switch on Grid”, “Set Grid to off” and “Schakel Raster in” to handoff. It requires the same typed checked or unchecked condition as the core route. The default installation uses core only.
 
 

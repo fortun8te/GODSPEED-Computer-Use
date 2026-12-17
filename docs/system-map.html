@@ -31,7 +31,7 @@
 <span class="sub">The calling agent supplies the goal, app and completion check. Its own inference may be remote.</span></div>
 <div class="arrow">↓</div>
 <div class="stage"><b>Background proxy &amp; session queue</b><span class="sub">Check permissions · preserve focus · validate plans · route by tool</span>
-<span class="sub">Cancellation or a final stop transcript can interrupt the active request.</span></div>
+<span class="sub">A host can stop the active request or invalidate a whole turn, including queued work.</span></div>
 <svg class="bridge" viewBox="0 0 700 27" preserveAspectRatio="none" aria-hidden="true"><path d="M350 0V12H210V26M350 12H565V26M206 21l4 5 4-5M561 21l4 5 4-5"/></svg>
 <div class="split">
 <div class="stage lane native">
@@ -39,7 +39,7 @@
 <section><b>Read the target window</b><span class="sub">App identity, window ID, accessibility roles and current values. OCR or local vision can help locate a missing control.</span></section>
 <section><b>Resolve the action</b><span class="sub">Exact labels and typed checks first. Two small classifiers can interpret switches. Verified recipes can replay bounded work.</span></section>
 <section><b>Rank only when needed</b><span class="sub">Eligible settings choices → D1 4-bit. Other choices and numeric control IDs → stock D1. Role-specific advice → GSD1.</span></section>
-<section><b>Check again before input</b><span class="sub">Target, risk, confidence, cancellation and remaining time. Unsafe or unclear → stop.</span></section>
+<section><b>Check again before input</b><span class="sub">Recheck the ranked window and controls, any image used, risk and deadline. Changed or unclear → stop.</span></section>
 </div>
 <div class="stage lane web">
 <header><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.3" ry="10"/><path d="M2 12h20M4 6.5h16M4 17.5h16"/></svg>Ardia browser</header>
@@ -51,7 +51,7 @@
 <svg class="bridge" viewBox="0 0 700 27" preserveAspectRatio="none" aria-hidden="true"><path d="M210 0V12H565V0M350 12V26M346 21l4 5 4-5"/></svg>
 <div class="stage result"><b>Check the result and return a receipt to the agent</b><span class="sub">Verified · acknowledged · not sent · outcome unknown</span><span class="sub">Uncertain delivery → inspect the target before retrying.</span></div>
 <div class="arrow">↓</div>
-<div class="stage store"><div class="tag">Local data only · daily at 10:20 Amsterdam</div><b>Proxy + Sky observations + driver traces + learning logs</b><span class="sub">Separate sources → content-free SQLite index → review queue. Only wrapped Sky sessions contribute. No automatic training or upload.</span></div>
+<div class="stage store"><div class="tag">Local evidence · metadata by default</div><b>Proxy + Sky observations + driver traces + learning logs</b><span class="sub">Separate sources → content-free SQLite index → review queue. Only wrapped Sky sessions contribute. No automatic training or upload.</span></div>
 <div class="trace"><label for="path">Trace a request</label><select id="path"><option value="">All routes</option><option value="switch">Activate a switch</option><option value="rank">Find display settings</option><option value="web">Fill a browser form</option><option value="stop">Stop a running task</option></select></div>
 <output id="example" aria-live="polite">A model can recommend an action. Godspeed checks whether it can send it and what happened afterward.</output>
 <details open><summary>How the alternatives differ</summary>
@@ -61,6 +61,7 @@
 <strong><a href="https://github.com/trycua/cua">Cua</a></strong><span>Desktop drivers and sandboxed virtual desktops.</span><span>Cross-platform execution and reproducible evaluation.</span>
 <strong><a href="https://github.com/walidboulanouar/freefall">Freefall</a></strong><span>Voice and screen clients with a separate planner.</span><span>Live interruption and configurable providers.</span>
 <strong><a href="https://github.com/kenveroworks/benson">Benson</a></strong><span>Local speech, privacy filters and model tiers.</span><span>Voice-first Mac interaction. Planner cost depends on provider.</span>
+<strong><a href="https://github.com/bigai-nlco/Doppio">Doppio</a></strong><span>Separate speech, decision and reasoning services.</span><span>Interactive steering with cancellation of stale turns.</span>
 <strong><a href="https://github.com/Steelman-Labs/dexter">Dexter-1</a></strong><span>Predicts pointer actions from frames and mouse history.</span><span>Visual gestures. Its normal client moves the real pointer.</span>
 </div></details>
 </main>

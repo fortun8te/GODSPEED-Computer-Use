@@ -24,7 +24,7 @@ jobs:
       - name: Verify compact replies, cursor identity and idle exit
         env:
           GODSPEED_WINDOW_ACTIVITY_PREVIEW: ${{ runner.temp }}/godspeed-window-activity.png
-        run: swift test --filter 'CompactVerifiedReplyTests|CursorRequestEnvironmentTests|CursorPreferencesTests|CursorDragPresentationTests|CursorWindowActivityTests|CursorGlideShapeTests|CursorWindowAnchorTests|CursorTargetGeometryTests|CursorDeliveryTests/testGestureBoundariesRetainMovesForTheirOwnClient|CursorDeliveryTests/testReset|HandoffToolTests|LifecycleTests|LockedUseDispatchTests|testEveryToolDescriptionSaysWhenToUseItAndBatchShowsAWaitStep'
+        run: swift test --filter 'CompactVerifiedReplyTests|CursorRequestEnvironmentTests|CursorPreferencesTests|CursorDragPresentationTests|CursorWindowActivityTests|CursorGlideShapeTests|CursorWindowAnchorTests|CursorTargetGeometryTests|CursorDeliveryTests/testGestureBoundariesRetainMovesForTheirOwnClient|CursorDeliveryTests/testReset|HandoffToolTests|RankedObservationTests|LifecycleTests|LockedUseDispatchTests|testEveryToolDescriptionSaysWhenToUseItAndBatchShowsAWaitStep'
       - name: Preserve native window activity preview
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -49,7 +49,7 @@ jobs:
         with:
           node-version: '24'
       - name: Verify the JavaScript API
-        run: node --test scripts/node-repl/open-computer-use-repl.test.mjs scripts/node-repl/page-api.test.mjs scripts/node-repl/page-precise.test.mjs scripts/node-repl/native-precise.test.mjs scripts/node-repl/precise-actions.test.mjs
+        run: node --test scripts/tests/godspeed-sky.test.mjs scripts/node-repl/open-computer-use-repl.test.mjs scripts/node-repl/page-api.test.mjs scripts/node-repl/page-precise.test.mjs scripts/node-repl/native-precise.test.mjs scripts/node-repl/precise-actions.test.mjs
       - name: Build and verify the pinned Chrome workspace
         env:
           GODSPEED_CHROME_WORKSPACE_DIR: ${{ runner.temp }}/godspeed-chrome-workspace

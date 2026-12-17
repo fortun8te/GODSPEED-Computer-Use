@@ -129,6 +129,8 @@ enum Referee {
         // Helpers that do not report their loaded models are asked as before.
         guard let loaded = status["loaded"] as? [String] else { return true }
         if loaded.contains("d1") { return true }
+        // Do not load a second multi-gigabyte scorer just for an optional hint.
+        if status["selector"] != nil, !loaded.isEmpty { return false }
         warm(now)
         return false
     }
@@ -255,7 +257,7 @@ enum Referee {
                            chooserContext: context)
         }
         guard let object = reply else {
-            if wait == chooseTimeout { HelperAutoStarter.shared.helperUnreachable(baseURL) }
+            if wait > 0, !RequestCancellation.requested { HelperAutoStarter.shared.helperUnreachable(baseURL) }
             return nil
         }
         return chooseProbabilities(object, options: options)
@@ -495,7 +497,7 @@ enum HelperHTTP {
 /// Starts the local helper service in the background when a helper call finds it down, so later calls
 /// get it. The call that found it down is not held up: it skips its hint or fallback.
 ///
-/// Guards: only for a loopback URL, only when the launcher exists, only once per process, and at most one
+/// Guards: only for a loopback URL, only when the launcher exists, one live child at a time, and at most one
 /// health check a minute while the helper stays down. The master model-helper switch also disables
 /// health probes and launches, including the default handoff helper. The helper unloads its
 /// models after 10 idle minutes; nothing here keeps it running.
@@ -613,16 +615,14 @@ final class HelperAutoStarter: @unchecked Sendable {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = output
-        if restartLocalScorer {
-            process.terminationHandler = { [weak self] _ in
-                self?.resetLaunch()
-            }
+        process.terminationHandler = { [weak self] _ in
+            self?.resetLaunch()
         }
         do {
             // Not waited for: the helper keeps running after this call, and after this agent exits.
             try process.run()
         } catch {
-            if restartLocalScorer { resetLaunch() }
+            resetLaunch()
             try? output.write(contentsOf: Data("helper auto-start failed: \(error)\n".utf8))
         }
     }

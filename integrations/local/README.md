@@ -6,21 +6,30 @@ The classifier in `SwitchClassifier.swift` runs before helper ranking. Its vocab
 
 ## Reproduce the comparison
 
-This integration uses the existing Mac MLX virtual environment, stock service and local checkpoints under `~/.ocu-referee`. It does not install dependencies or download weights. Run the lightweight tests on any machine with Python 3.10+.
+The standalone path runs without the private stock service. It exposes loopback `/health` and `/choose` only. Unsupported requests receive HTTP 422. For the full integration, use an existing compatible `server_mlx.py` as described below. The repo does not redistribute that service, its vision and decision endpoints, or model weights.
+
+Run the lightweight Python tests with Python 3.10+. For MLX, use an Apple silicon Mac. The tested environment used Python 3.14, mlx-vlm 0.7.12 and mlx 0.32.4. Review the [pinned checkpoint and license](https://huggingface.co/LiquidAI/d1-2B-MLX-4bit/tree/afeb4a3141bf4040cbc312d0ccc14eac719024c5) before downloading. From the repository root with an activated virtual environment, run the following commands. The download is a separate setup step. Scoring uses local files.
 
 ```sh
 python3 -I integrations/local/test_ranker.py
 swift test -j 4 --filter 'SwitchClassifierTests|LocalCommandTests|IntentProviderTests'
+python3 -m pip install mlx-vlm==0.7.12 mlx==0.32.4 huggingface_hub
+hf download LiquidAI/d1-2B-MLX-4bit --revision afeb4a3141bf4040cbc312d0ccc14eac719024c5 \
+  --local-dir "$HOME/.ocu-referee/candidates/d1-2B-mlx4"
 work=$(mktemp -d)
 integrations/local/benchmark.sh "$work/measurements" > "$work/report.json"
 cat "$work/report.json"
+stage=$(python3 -IB integrations/local/stage.py "$work/measurements")
+python3 -IB "$stage/serve.py" --standalone --port 8766
 ```
 
-The benchmark runs the three models sequentially and repeats in reverse order, reversing case order too. Each new process hashes the model, loads it and warms it with one synthetic example. Cold time excludes hashing and Python imports. Per-case time includes packing and scoring, excludes HTTP and UI time, and can vary with other workloads. The benchmark uses only fictional prompts. The same fixture and scorer digest must match every measurement. Do not mix output directories.
+Set `OPEN_COMPUTER_USE_HANDOFF_URL=http://127.0.0.1:8766` in an isolated driver process with local helpers enabled to use this endpoint. Keep other services on their own ports. Use `GODSPEED_MLX_PYTHON` to choose another benchmark interpreter. Only the public 4-bit checkpoint is required for this example.
+
+The benchmark runs the available registered models sequentially and repeats in reverse order, reversing case order too. Each new process hashes the model, loads it and warms it with one synthetic example. Cold time excludes hashing and Python imports. Per-case time includes packing and scoring, excludes HTTP and UI time, and can vary with other workloads. The benchmark uses only fictional prompts. The same fixture and scorer digest must match every measurement. Do not mix output directories.
 
 The selector requires zero wrong actions after vetoes, at least 80% correct on eligible unblocked positive development requests, at least 90% on the audit subset, cold time under three seconds and median time below 500 ms. Among qualified models, prefer more correct Swift replays, then development coverage, fewer wrong actions before the final veto, smaller weights and lower latency. Two passes count the same tasks twice. The bank includes 42 authored cases and 18 cases made with the actual Swift candidate builder and accessibility view formatter. Selection excludes out-of-scope cases. These are engineering checks, not independent evidence of real-world accuracy.
 
-The mixed navigation filter applies only to first-step text rankings with a scroll option, an ordinary forward button and a numbered window excerpt. It narrows an explicit, single-topic request to one matching pane when possible. The model still gets a “none” option. The adapter restores every original ID in its reply, giving removed candidates zero probability. Numeric grounding IDs keep their stock path. The service verifies the selected fingerprint on startup and checks file identities before each eligible use. The original and selected models can both stay warm until idle cleanup. Inspect aggregate route counts at `/health`.
+The mixed navigation filter applies only to first-step text rankings with a scroll option, an ordinary forward button and a numbered window excerpt. It narrows an explicit, single-topic request to one matching pane when possible. The model still gets a “none” option. The adapter restores every original ID in its reply, giving removed candidates zero probability. Numeric grounding IDs keep their stock path. The service verifies the selected fingerprint on startup and checks file identities before each eligible use. A maintenance pass tries the inference lock every two seconds. It drops expired scores and releases redundant weights after 15 idle seconds. The stock service owns final idle cleanup. Standalone drops its last model after 60 idle seconds. Releasing references does not guarantee immediate GPU memory reclamation. Inspect aggregate route counts at `/health`.
 
 To review a changed Swift candidate builder, export to a scratch file and inspect the diff before updating the fixtures. A changed bank requires fresh measurements.
 
@@ -33,7 +42,7 @@ The optional `challenge.py` compares a local model directory on the original cho
 
 The guard rejects common negations, duplicate matching targets, missing topic coverage and recognizable secrets before choice inference. Secret detection also protects the decision endpoint. It is partial and does not cover image contents, OCR, grounding or arbitrary credential formats. A refusal never becomes permission to try a more powerful model.
 
-## Stage and verify
+## Full service integration
 
 `python3 -I integrations/local/stage.py "$work/measurements"` checks checkpoint fingerprints and prints a fresh directory containing the reviewed adapter and evidence. Keep the existing launcher as a backup. Point its isolated Python entry point to that directory's `serve.py` and retain the existing launchd service and idle cleanup. Reload only while idle. The original `server_mlx.py` must stay in place. Restoring the previous launcher and reloading the service rolls back selection.
 

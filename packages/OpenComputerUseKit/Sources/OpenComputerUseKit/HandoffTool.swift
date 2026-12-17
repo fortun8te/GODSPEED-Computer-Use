@@ -773,6 +773,7 @@ enum HandoffTool {
         var replay: (String) -> Replay?
         var now: () -> TimeInterval
         var allowsModelChoices = true
+        var revalidateRanking: ((String) -> Bool)? = nil
         var controls: (String) -> [Control] = HandoffTool.parseControls
         /// After an acknowledged action with unchanged readback, observe briefly before
         /// offering another action. This hook is read-only and never asks a model.
@@ -1106,6 +1107,15 @@ enum HandoffTool {
                 guard hasTime() else {
                     return finish(.budget, "the time budget elapsed before the next action was sent", initial: initial, latest: state)
                 }
+                if exact == nil, let verify = deps.revalidateRanking {
+                    let current = verify(state)
+                    if RequestCancellation.requested { return cancelled() }
+                    guard current, hasTime(), deps.controls(state) == controls else {
+                        ToolTelemetry.current?.add("ranking_stale")
+                        return finish(.escalate, "The ranked observation changed or expired. Inspect the window before continuing.",
+                                      initial: initial, latest: state)
+                    }
+                }
                 tried.insert(choice.key)
                 if exact == nil { modelActions += 1 } else { ruleActions += 1 }
                 let result = deps.act(choice, state)
@@ -1310,6 +1320,7 @@ extension ComputerUseToolDispatcher {
                 handoffMetrics: ["rules": changed ? 1 : 0, "model": 0, "chooser": 0, "recipe": 0,
                                  "verified": changed ? 1 : 0, "already_satisfied": changed ? 0 : 1])
         }
+        var ranked: RankedObservation?
         let deps = HandoffTool.Dependencies(
             readState: { captureState(settleMs: LeanDefaults.batchSettleMs) },
             act: { [self] candidate, state in
@@ -1358,24 +1369,31 @@ extension ComputerUseToolDispatcher {
                 )
             },
             choose: { [self] goal, doneWhen, history, screen, options in
+                ranked = nil
                 guard let helper = Referee.handoffURL else { return nil }
-                let picture = Referee.picture(url: helper, state: screen.state, remaining: deadline - clock.systemUptime, thin: screen.thin) {
+                // One deadline for ranking and optional visual disambiguation.
+                var observation = RankedObservation(now: clock.systemUptime, deadline: deadline,
+                                                    maximum: Referee.chooseTimeout)
+                func remaining() -> TimeInterval { observation.remaining(at: clock.systemUptime) }
+                let picture = Referee.picture(url: helper, state: screen.state, remaining: remaining(), thin: screen.thin) {
                     localDecisionImage(app: app, state: screen.state)
                 }
-                let scores = Referee.choose(goal: goal, doneWhen: doneWhen, history: history, screen: screen.text,
-                                            options: options, imageBase64: picture, remaining: deadline - clock.systemUptime)
-                // A reasonably populated tree can still omit the visual cue that distinguishes two controls.
-                // Retry once with the same grounded candidates and a fresh, bound window image.
-                guard picture == nil, !(screen.thin ?? RefereeView.isThin(screen.state)), let scores,
+                guard remaining() > 0, let scores = Referee.choose(
+                    goal: goal, doneWhen: doneWhen, history: history, screen: screen.text,
+                    options: options, imageBase64: picture, remaining: remaining()) else { return nil }
+                observation.recordImage(picture)
+                ranked = observation
+                guard picture == nil, !(screen.thin ?? RefereeView.isThin(screen.state)),
                       HandoffTool.needsVisualTieBreak(scores, optionIDs: options.map(\.id)),
-                      deadline - clock.systemUptime >= 2, !RequestCancellation.requested,
+                      remaining() >= 1.2,
                       let retryPicture = Referee.picture(url: helper, state: screen.state,
-                                                         remaining: deadline - clock.systemUptime, allowRichTree: true,
+                                                         remaining: remaining(), allowRichTree: true,
                                                          capture: { localDecisionImage(app: app, state: screen.state) })
                 else { return scores }
+                observation.recordImage(retryPicture)
+                ranked = observation
                 return Referee.choose(goal: goal, doneWhen: doneWhen, history: history, screen: screen.text,
-                                      options: options, imageBase64: retryPicture, remaining: deadline - clock.systemUptime)
-                    ?? scores
+                                      options: options, imageBase64: retryPicture, remaining: remaining()) ?? scores
             },
             check: { state in
                 let fields = fieldObservation.flatMap { $0.state == state ? $0.fields : nil }
@@ -1413,6 +1431,13 @@ extension ComputerUseToolDispatcher {
             },
             now: { clock.systemUptime },
             allowsModelChoices: Referee.handoffURL != nil,
+            revalidateRanking: { [self] state in
+                guard let observation = ranked else { return false }
+                ranked = nil
+                return observation.accepts(state, now: { clock.systemUptime },
+                    read: { captureState(settleMs: 0) },
+                    capture: { localDecisionImage(app: app, state: state) })
+            },
             controls: controlsFor,
             settleState: { previous in
                 HandoffTool.settledState(after: previous, deadline: deadline, now: { clock.systemUptime },

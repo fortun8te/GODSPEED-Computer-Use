@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Recheck ranked observations before input, reject expired predictions, and support per-session cancellation of superseded turns.
+- Select local action models from replay results, serve a standalone scorer on loopback and release unused model weights.
+- Default observation capture to metadata, count model and rule actions separately, and surface repeated verified workflows for local review.
+- Keep the animated pointer inside clipped controls and share bounded OCR work within a request. Dexter remains an offline replay experiment.
+
 - Add reviewed local intent providers, per-client shadow and rollback modes, a versioned offline test format, and a read-only upstream comparison command.
 
 - Handle English and Dutch on/off requests for named native switches with a matching checked or unchecked condition. Read back the live control and skip input when it is already correct.

@@ -108,6 +108,8 @@ for line in sys.stdin:
         receipt.update(stop="step_failure",not_run=count-1, steps=[{"n":1,"status":"failed","delivery_state":"outcome_unknown"}],
             recovery={"action":"inspect_before_retry","step":1})
     delivery="outcome_unknown" if (root/"partial").exists() else "acknowledged"
+    if (root/"verified").exists() and receipt["completion"] == "verified":
+        delivery="verified"
     print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{
        "isError":False,"content":[{"type":"text","text":"native receipt"}],
        "_meta":{"godspeed/batch":receipt,"godspeed/delivery_state":delivery}}}),flush=True)
@@ -130,7 +132,8 @@ class InstalledProxyWorkflows(unittest.TestCase):
         self.process = subprocess.Popen(
             [sys.executable, "-c", LOADER, str(PROXY), str(self.root)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
-            env={**env, "GODSPEED_OBSERVATIONS":"1" if self._testMethodName=="test_browser_metadata_capture" else "0",
+            env={**env, "GODSPEED_TURN_INVALIDATION":"1" if self._testMethodName=="test_turn_protocol" else "0",
+                 "GODSPEED_OBSERVATIONS":"1" if self._testMethodName in {"test_browser_metadata_capture","test_verified_metadata_index"} else "0",
                  "GODSPEED_OBSERVATIONS_DIR":str(self.root/"observations"), "OPEN_COMPUTER_USE_MODEL_HELPERS":
                  "1" if self._testMethodName == "test_demand_driven_helper" else "0"},
         )
@@ -152,6 +155,47 @@ class InstalledProxyWorkflows(unittest.TestCase):
     def reply(self):
         self.assertTrue(self.reader.select(5), "proxy did not reply")
         return json.loads(self.process.stdout.readline())
+
+    def test_turn_protocol(self):
+        def wire(method, params, **extra):
+            message = dict(jsonrpc="2.0", method=method, params=params, **extra)
+            self.process.stdin.write((json.dumps(message)+"\n").encode())
+            self.process.stdin.flush()
+        def turn(n, event):
+            wire("notifications/godspeed/turn", dict(generation=n, event=event))
+        def call(ident, token):
+            wire("tools/call", {"name":"browser", "arguments":{"action":"read"},
+                                "_meta":{"godspeed/turn":token}}, id=ident)
+            return self.reply()["result"]
+        turn(1, "begin")
+        self.assertTrue(call(1, None)["isError"])
+        turn(1, "takeover")
+        self.assertTrue(call(2, 1)["isError"])
+        turn(2, "begin")
+        self.assertTrue(call(3, 1)["isError"])
+        self.assertFalse(call(4, 2)["isError"])
+        self.assertEqual((self.root/"browser-actions").read_text().splitlines(), ["read"])
+
+    def test_verified_metadata_index(self):
+        import sqlite3
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        self.addCleanup(sys.path.pop, 0)
+        from observation_index import build
+        (self.root/"release").touch()
+        (self.root/"verified").touch()
+        args = {"app":"Private Fixture", "pin_window":True, "done_when":{"text":"Private target"},
+                "steps":[{"tool":"click","label":"Private pane"},{"tool":"click","label":"Private section"}]}
+        for n in (1, 2):
+            self.send(n, "batch", args)
+            self.assertEqual(self.reply()["result"]["_meta"]["godspeed/delivery_state"], "verified")
+        raw = next((self.root/"observations").glob("*.jsonl")).read_text()
+        self.assertNotIn("Private", raw)
+        self.assertTrue(all(json.loads(line)["content_mode"] == "metadata_only" for line in raw.splitlines()))
+        summary = build(self.root)
+        self.assertEqual((summary["review_candidates"],summary["workflow_candidates"]), (2,1))
+        db = sqlite3.connect(self.root/"dataset/evidence.sqlite")
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT repeats FROM workflow_candidates").fetchone(), (2,))
 
     def test_browser_metadata_capture(self):
         self.send(1, "browser_batch", {"steps":[{"action":"open","url":"https://example.test/private-path"}]})

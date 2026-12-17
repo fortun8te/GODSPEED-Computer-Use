@@ -2,6 +2,12 @@
 
 Never store screenshots, raw arguments, clipboard data or editable-field values.
 An acknowledgement and a changed observation are not task-success labels.
+
+Configuration: ``ObservationCapture(directory, max_bytes, directory_max_bytes,
+metadata_only=None, max_tracked_apps=128)``. ``metadata_only=None`` reads
+``GODSPEED_CAPTURE_METADATA_ONLY`` (only ``0``/``false``/``no``/``off`` opt into filtered text) once at construction. Metadata-only records keep
+digests, role counts, receipts and ``navigation_key`` but never store
+visible text or raw click labels.
 """
 import collections
 import datetime
@@ -20,17 +26,54 @@ ROLES = frozenset({"button", "text", "text field", "text area", "secure text fie
 _KEYS = sorted(ROLES, key=len, reverse=True)
 _NODE = re.compile(r"^(\s*)\d+\s+(.*)$")
 _EDITABLE = re.compile(r"^(?:secure\s+)?(?:text field|text area|search field|combo box|editable text)\b", re.I)
-_SECURE = re.compile(r"\b(password|passcode|wachtwoord|secure text|one.time.code|verification code|otp)\b", re.I)
-_SECRET = re.compile(r"(?i)(?:\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[a-z0-9_\-]{8,}|\b(?:bearer\s+)[a-z0-9._\-]+|\b(?:api[_ -]?key|access[_ -]?token|password|passcode)\s*[:=]\s*\S+)")
+_SECURE = re.compile(r"\b(password|passcode|passphrase|wachtwoord|secure text|one.time.code|verification code|otp|totp|2fa|mfa|two.factor|authenticator|cvv|cvc|pin|iban|credit card|social security)\b", re.I)
+_SECRET = re.compile(r"(?i)(?:\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[a-z0-9_\-]{8,}|\b(?:bearer\s+)[a-z0-9._\-]+|\beyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN[^-]*PRIVATE KEY-----|\b(?:api[_ -]?key|access[_ -]?token|auth[_ -]?token|password|passwd|passcode|passphrase|secret|credential|private[_ -]?key|pin|cvv|cvc|otp|one-time code)\s*[:=]\s*\S+)")
+_METADATA_ENV = "GODSPEED_CAPTURE_METADATA_ONLY"
+_TEXT_OPT_IN = frozenset({"0", "false", "no", "off"})
+_DEFAULT_MAX_TRACKED_APPS = 128
+_MAX_TRACKED_APPS_LIMIT = 10000
+_MAX_STATE_CHARS = 2_000_000
+_MAX_STATE_LINES = 20000
+_MAX_DIGEST_BYTES = 1_048_576
+_MAX_LABEL_SCAN_CHARS = 4096
+_MAX_INPUT_SCAN_DEPTH = 10
+_MAX_INPUT_SCAN_ITEMS = 1000
+_TYPING_TOOLS = frozenset({"type_text", "write", "input", "enter_text", "type"})
+_KEY_TOOLS = frozenset({"press_key", "key", "press", "keypress", "hotkey", "shortcut", "key_press", "send_key"})
+_SET_TOOLS = frozenset({"set_value", "set"})
+_CONTAINER_TOOLS = frozenset({"batch", "handoff", "fill", "fill_form", "form", "parallel_batches", "browser_batch"})
+_TYPING_TEXT_KEYS = ("text", "content", "value", "input", "string", "message", "body")
+_SET_VALUE_KEYS = ("value", "text", "content", "new_value", "newValue", "to")
+_KEY_ARG_KEYS = ("key", "keys", "shortcut", "combo", "hotkey", "combination", "keystroke", "press", "keypress", "key_combo", "key_combination")
+_GENERIC_TEXT_KEYS = ("text", "content", "value", "values", "input", "string", "message", "body", "new_value", "newValue", "fields")
+_BROWSER_TYPING_ACTIONS = frozenset({"paste", "type", "fill_field", "fill", "fill_form", "set_value", "input", "write", "insert_text", "send_keys"})
+_SYMBOL_REPLACEMENTS = (("⌘", "cmd+"), ("⌃", "ctrl+"), ("⌥", "alt+"), ("⇧", "shift+"))
+
+
+def handoff_counts(value):
+    """Fixed schema shared by capture and indexing. Missing counts remain unknown."""
+    keys = ("rules", "model", "chooser", "recipe")
+    if (isinstance(value, dict) and all(type(value.get(k)) is int and
+            0 <= value[k] <= (1 if k == "recipe" else 120) for k in keys)):
+        return {k: value[k] for k in keys}
+    return None
 
 
 class ObservationCapture:
-    def __init__(self, directory=None, max_bytes=20 * 1024 * 1024, directory_max_bytes=2 * 1024 * 1024 * 1024):
+    def __init__(self, directory=None, max_bytes=20 * 1024 * 1024, directory_max_bytes=2 * 1024 * 1024 * 1024, *, metadata_only=None, max_tracked_apps=_DEFAULT_MAX_TRACKED_APPS):
         self.directory = Path(directory or (Path.home() / ".godspeed" / "observations"))
         self.session = str(uuid.uuid4())
         self.key = secrets.token_bytes(32)
         self.max_bytes = max_bytes
         self.directory_max_bytes = directory_max_bytes
+        if metadata_only is None:
+            metadata_only = str(os.environ.get(_METADATA_ENV, "")).strip().lower() not in _TEXT_OPT_IN
+        self.metadata_only = bool(metadata_only)
+        try:
+            tracked = int(max_tracked_apps)
+        except (TypeError, ValueError):
+            tracked = _DEFAULT_MAX_TRACKED_APPS
+        self.max_tracked_apps = max(1, min(tracked, _MAX_TRACKED_APPS_LIMIT))
         self.sequence = 0
         self.states = {}
         self.actions = {}
@@ -38,8 +81,24 @@ class ObservationCapture:
         self.directory_full = False
         self.lock = threading.Lock()
 
+    def _touch(self, container, key):
+        if key in container:
+            container[key] = container.pop(key)
+
+    def _store(self, container, key, value):
+        if key in container:
+            del container[key]
+        elif len(container) >= self.max_tracked_apps:
+            oldest = next(iter(container), None)
+            if oldest is not None:
+                container.pop(oldest, None)
+        container[key] = value
+
     def digest(self, text):
-        return hmac.new(self.key, str(text).encode("utf-8", "replace"), hashlib.sha256).hexdigest()[:24]
+        data = str(text).encode("utf-8", "replace")
+        if len(data) > _MAX_DIGEST_BYTES:
+            data = data[:524288] + b"\x00" + str(len(data)).encode() + b"\x00" + data[-131072:]
+        return hmac.new(self.key, data, hashlib.sha256).hexdigest()[:24]
 
     @staticmethod
     def state_text(response):
@@ -56,7 +115,11 @@ class ObservationCapture:
     @staticmethod
     def roles(text):
         counts = collections.Counter()
-        for line in text.splitlines():
+        if len(text) > _MAX_STATE_CHARS:
+            text = text[:_MAX_STATE_CHARS]
+        for number, line in enumerate(text.splitlines()):
+            if number >= _MAX_STATE_LINES:
+                break
             line = re.sub(r"^\s*\d+\s+", "", line, count=1).lower()
             for role in _KEYS:
                 if line == role or line.startswith(role + " ") or line.startswith(role + ","):
@@ -66,44 +129,151 @@ class ObservationCapture:
 
     def remember_inputs(self, tool, args):
         """Stop content recording after input so later echoes are not retained."""
-        if tool == "clipboard":
+        if not isinstance(args, dict):
+            return
+        self._remember_args(tool, args, 0, [_MAX_INPUT_SCAN_ITEMS])
+
+    def _remember_args(self, tool, args, depth, budget):
+        if depth > _MAX_INPUT_SCAN_DEPTH or budget[0] <= 0:
+            return
+        name = tool.lower() if isinstance(tool, str) else ""
+        if name == "clipboard":
             self.content_suspended = True
-        if tool == "press_key" and isinstance(args.get("key"), str):
-            key = args["key"].lower()
-            if len(key) == 1 or key in {"cmd+v", "ctrl+v"}:
+            return
+        if name == "browser":
+            action = args.get("action")
+            action = action.lower() if isinstance(action, str) else ""
+            if action in _BROWSER_TYPING_ACTIONS:
+                # Typing or pasting through the browser can echo into any
+                # later window, so suspend even if the payload field is
+                # named in an unexpected way.
                 self.content_suspended = True
-        if tool == "browser" and args.get("action") in {"paste", "type", "fill_field", "key"}:
-            if args.get("action") == "paste":
-                self.content_suspended = True
-            if args.get("action") == "key" and isinstance(args.get("key"), str):
-                key = args["key"].lower()
-                if len(key) == 1 or key in {"cmd+v", "ctrl+v"}:
+            if action == "key":
+                self._remember_keys(args, depth, budget)
+            self._remember_containers(args, depth, budget)
+            return
+        if name in _KEY_TOOLS:
+            self._remember_keys(args, depth, budget)
+            self._remember_named(args, _TYPING_TEXT_KEYS, depth, budget)
+            self._remember_containers(args, depth, budget)
+            return
+        if name in _TYPING_TOOLS:
+            self._remember_named(args, _TYPING_TEXT_KEYS, depth, budget)
+            self._remember_containers(args, depth, budget)
+            return
+        if name in _SET_TOOLS or name == "fill":
+            self._remember_named(args, _SET_VALUE_KEYS, depth, budget)
+            self._remember_containers(args, depth, budget)
+            return
+        if name in _CONTAINER_TOOLS or name not in TOOLS:
+            # Containers nest further inputs. Unrecognized tools fail
+            # closed on text-bearing fields. Known read and click tools
+            # keep their label arguments usable for navigation keys.
+            # Check text under done_when is never scanned as input.
+            self._remember_named(args, _GENERIC_TEXT_KEYS, depth, budget)
+            self._remember_keys(args, depth, budget)
+            self._remember_containers(args, depth, budget)
+            return
+        self._remember_containers(args, depth, budget)
+
+    def _remember_named(self, args, keys, depth, budget):
+        for key in keys:
+            if key in args:
+                self._scan_value(args[key], depth + 1, budget)
+
+    def _remember_containers(self, args, depth, budget):
+        for key in ("values", "fields"):
+            if key in args:
+                self._scan_value(args[key], depth + 1, budget)
+        steps = args.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if budget[0] <= 0:
+                    return
+                budget[0] -= 1
+                if isinstance(step, dict):
+                    self._remember_args(step.get("tool", ""), step, depth + 1, budget)
+                elif isinstance(step, str) and step:
                     self.content_suspended = True
-            self._remember(args.get("text"))
-        if tool == "type_text":
-            self._remember(args.get("text"))
-        if tool == "set_value":
-            self._remember(args.get("value"))
-        if tool in {"batch", "handoff", "fill"}:
-            for value in (args.get("values"), args.get("fields")):
-                if isinstance(value, dict):
-                    for item in value.values(): self._remember(item)
-            for step in (args.get("steps") or []):
-                if isinstance(step, dict): self.remember_inputs(step.get("tool", ""), step)
+
+    def _remember_keys(self, args, depth, budget):
+        for key in _KEY_ARG_KEYS:
+            if key in args:
+                self._scan_keys(args[key], depth + 1, budget)
+
+    def _scan_keys(self, value, depth, budget):
+        if budget[0] <= 0 or depth > _MAX_INPUT_SCAN_DEPTH:
+            return
+        if isinstance(value, str):
+            if self._key_types_text(value):
+                self.content_suspended = True
+        elif isinstance(value, dict):
+            for item in value.values():
+                budget[0] -= 1
+                if budget[0] <= 0:
+                    return
+                self._scan_keys(item, depth + 1, budget)
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            for item in value:
+                budget[0] -= 1
+                if budget[0] <= 0:
+                    return
+                self._scan_keys(item, depth + 1, budget)
+
+    @staticmethod
+    def _key_types_text(spec):
+        if not isinstance(spec, str) or not spec:
+            return False
+        if len(spec) == 1:
+            return spec == " " or spec.isprintable()
+        text = spec.strip().lower()
+        if not text or text == "paste":
+            return text == "paste"
+        for symbol, word in _SYMBOL_REPLACEMENTS:
+            text = text.replace(symbol, word)
+        text = re.sub(r"\s+", "", text)
+        tokens = [token for token in re.split(r"[+\-]", text) if token]
+        if not tokens:
+            return False
+        last = tokens[-1]
+        return len(last) == 1 and last.isprintable()
+
+    def _scan_value(self, value, depth, budget):
+        if budget[0] <= 0 or depth > _MAX_INPUT_SCAN_DEPTH:
+            return
+        if isinstance(value, str):
+            if value:
+                # Echoes can be transformed, split across controls, or
+                # later sent as messages. Stop recording text for this
+                # connection after any supplied input.
+                self.content_suspended = True
+        elif isinstance(value, dict):
+            for item in value.values():
+                budget[0] -= 1
+                if budget[0] <= 0:
+                    return
+                self._scan_value(item, depth + 1, budget)
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            for item in value:
+                budget[0] -= 1
+                if budget[0] <= 0:
+                    return
+                self._scan_value(item, depth + 1, budget)
 
     def _remember(self, value):
-        if isinstance(value, str) and value:
-            # Echoes can be transformed, split across controls, or later sent as messages.
-            # Stop recording text for this connection after any supplied input.
-            self.content_suspended = True
+        self._scan_value(value, 0, [_MAX_INPUT_SCAN_ITEMS])
 
     def filtered_state(self, state):
         # Secure windows may have values in unexpected descendants: omit all content.
-        if self.content_suspended or _SECURE.search(state):
+        if self.metadata_only or self.content_suspended:
+            return None
+        if len(state) > _MAX_STATE_CHARS or _SECURE.search(state):
             return None
         output = []
         skipped_indent = None
-        for line in state.splitlines():
+        for line_number, line in enumerate(state.splitlines()):
+            if line_number >= _MAX_STATE_LINES:
+                break
             match = _NODE.match(line)
             if match:
                 indent = len(match.group(1).expandtabs(4))
@@ -123,10 +293,18 @@ class ObservationCapture:
         text = "\n".join(output)
         return _SECRET.sub("[sensitive value redacted]", text)[:16000]
 
-    def safe_label(self, value):
-        if not isinstance(value, str) or self.content_suspended or _SECURE.search(value):
+    def _label_text(self, value):
+        if not isinstance(value, str) or self.content_suspended:
             return None
-        return _SECRET.sub("[sensitive value redacted]", value)[:200]
+        text = value[:_MAX_LABEL_SCAN_CHARS]
+        if _SECURE.search(text):
+            return None
+        return _SECRET.sub("[sensitive value redacted]", text)[:200]
+
+    def safe_label(self, value):
+        if self.metadata_only:
+            return None
+        return self._label_text(value)
 
     def record(self, tool, args, response, duration_ms, *, browser=False, validated=False):
         try:
@@ -157,7 +335,8 @@ class ObservationCapture:
                    "tool": tool, "app_session_key": app_key,
                    "duration_ms": max(0, round(duration_ms, 1)),
                    "response": "error" if error else "acknowledged",
-                   "task_verification": "not_checked", "content_mode": "filtered_visible_text"}
+                   "task_verification": "not_checked",
+                   "content_mode": "metadata_only" if self.metadata_only else "filtered_visible_text"}
             meta = result.get("_meta")
             meta = meta if isinstance(meta, dict) else {}
             delivery = meta.get("godspeed/delivery_state")
@@ -180,6 +359,10 @@ class ObservationCapture:
                 self._append(row)
                 return
             row["route"] = "native"
+            if tool == "handoff":
+                counts = handoff_counts(meta.get("godspeed/handoff"))
+                if counts is not None:
+                    row["handoff_counts"] = counts
             if validated is True and not error and args.get("done_when") and not meta.get("godspeed/error_code"):
                 batch = meta.get("godspeed/batch")
                 handoff = meta.get("godspeed/handoff")
@@ -202,27 +385,34 @@ class ObservationCapture:
                 row["check_requested"] = bool(args.get("done_when"))
                 if tool == "batch" and isinstance(args.get("steps"), list):
                     steps = []
+                    labels_ok = []
                     for step in args["steps"][:100]:
                         if not isinstance(step, dict): continue
                         value = step.get("tool")
                         action = value if isinstance(value, str) and value in TOOLS else "other"
                         summary = {"tool": action, "execution": "unknown"}
                         if action == "click":
-                            label = self.safe_label(step.get("label"))
-                            if label is not None: summary["target_label"] = label
+                            label = self._label_text(step.get("label"))
+                            labels_ok.append(bool(label))
+                            if label is not None and not self.metadata_only:
+                                summary["target_label"] = label
                         steps.append(summary)
                     if (args.get("pin_window") is True and app_key and 2 <= len(steps) <= 40
                             and len(steps)==len(args["steps"]) and args.get("done_when")
                             and not self.content_suspended and not args.get("remember")
-                            and all(step["tool"]=="click" and step.get("target_label") for step in steps)
+                            and all(step["tool"]=="click" for step in steps) and all(labels_ok)
                             and all(set(step)<= {"tool","label"} for step in args["steps"])):
                         # Session-keyed only. Never persist completion text or infer authority to replay.
+                        # Digests stay available in metadata-only mode; raw labels do not.
                         row["navigation_key"]=self.digest(json.dumps(
                             [app_key,args["steps"],args["done_when"]],sort_keys=True))
                     row["requested_steps"] = steps
             if tool in {"click", "set_value", "type_text", "press_key", "press_menu", "scroll", "select_text", "drag", "batch", "handoff", "perform_secondary_action"} and app_key:
-                row["prior_observation"] = self.states.get(app_key, {}).get("sequence")
-                self.actions[app_key] = {"sequence": self.sequence, "state": self.states.get(app_key, {}).get("digest")}
+                state_row = self.states.get(app_key)
+                row["prior_observation"] = state_row.get("sequence") if state_row else None
+                if state_row is not None:
+                    self._touch(self.states, app_key)
+                self._store(self.actions, app_key, {"sequence": self.sequence, "state": state_row.get("digest") if state_row else None})
             state = self.state_text(response) if tool == "get_app_state" and not error else None
             if state is not None and app_key:
                 digest = self.digest(state)
@@ -236,7 +426,7 @@ class ObservationCapture:
                 if action:
                     row["after_action"] = action["sequence"]
                     row["view_changed"] = None if action["state"] is None else digest != action["state"]
-                self.states[app_key] = {"sequence": self.sequence, "digest": digest}
+                self._store(self.states, app_key, {"sequence": self.sequence, "digest": digest})
             self._append(row)
 
     def _append(self, row):

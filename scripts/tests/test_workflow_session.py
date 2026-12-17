@@ -957,6 +957,272 @@ class SessionShutdown(unittest.TestCase):
         self.prepare.assert_not_called()
 
 
+class TurnInvalidationTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock, patch
+        self.packets, self.sent = [], []
+        self.adapter = Mock()
+        self.adapter.close_session.return_value = True
+        with patch.object(runtime.threading, "Thread"), patch.object(runtime.os, "set_blocking"):
+            self.session = runtime.Session(Mock(), self.adapter, self.packets.append,
+                                           turn_invalidation=True)
+        self.session._worker.is_alive.return_value = False
+        def call(job, params=None, **kwargs):
+            self.sent.append(job.ident)
+            return {"isError": False, "content": []}
+        self.session.channel.call = call
+
+    def _emit_until(self, last_id):
+        def emit(packet):
+            self.packets.append(packet)
+            if packet["id"] == last_id:
+                self.session._stop_accepting()
+        self.session.emit = emit
+
+    def _result(self, ident):
+        return next(p["result"] for p in self.packets if p["id"] == ident)
+
+    def _assert_turn_refusal(self, ident):
+        result = self._result(ident)
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["_meta"]["godspeed/delivery_state"], "not_sent")
+        self.assertIn("Turn invalidated", result["content"][0]["text"])
+
+    def test_host_protocol_requires_ordered_notifications_and_tagged_calls(self):
+        def event(n, kind="begin", **kw):
+            return self.session.host_turn({"jsonrpc":"2.0", "method":"notifications/godspeed/turn",
+                                           "params":{"event":kind,"generation":n}, **kw})
+        def send(ident, n):
+            params = {"name":"query", "arguments":{}, "_meta":{"godspeed/turn":n}}
+            self.session.submit_host(ident, params, 40)
+        for n in (False, True, 0, 1.0, "1", 2):
+            self.assertFalse(event(n))
+        self.assertFalse(event(1, id=1))
+        send(1, 0)
+        self.assertTrue(event(1))
+        send(2, None)
+        send(3, 1)
+        self.assertFalse(event(1))
+        self.assertTrue(event(1, "takeover"))
+        self.assertTrue(event(2))
+        self.assertFalse(event(1, "takeover"))
+        send(4, 1)
+        for ident in range(1, 5):
+            self._assert_turn_refusal(ident)
+        send(5, 2)
+        self.assertEqual(list(self.session._requests), [5])
+
+    def test_superseded_backend_success_never_reaches_capture(self):
+        token = self.session.begin_turn()
+        self.session.submit(1, {"name":"click", "arguments":{}}, 20, turn=token)
+        def late(job):
+            self.session.begin_turn()
+            return {"isError":False, "content":[{"type":"text","text":"old state"}]}
+        self.session._run = late
+        captured = []
+        self.session.end = lambda job, reply: captured.append(reply)
+        self._emit_until(1)
+        self.session._serve()
+        self.assertEqual(self._result(1)["_meta"]["godspeed/delivery_state"], "outcome_unknown")
+        self.assertNotIn("old state", str(captured))
+
+    def test_disabled_session_ignores_turn_tokens_and_preserves_fifo(self):
+        from unittest.mock import Mock, patch
+        packets, sent = [], []
+        adapter = Mock()
+        with patch.object(runtime.threading, "Thread"), patch.object(runtime.os, "set_blocking"):
+            session = runtime.Session(Mock(), adapter, packets.append)
+        session._worker.is_alive.return_value = False
+        def call(job, params=None, **kwargs):
+            sent.append(job.ident)
+            return {"isError": False, "content": []}
+        session.channel.call = call
+        def emit(packet):
+            packets.append(packet)
+            if packet["id"] == 2:
+                session._stop_accepting()
+        session.emit = emit
+        self.assertEqual(session.begin_turn(), 0)
+        self.assertFalse(session.invalidate_turn())
+        self.assertFalse(session.invalidate_turn(1))
+        session.submit(1, {"name": "click"}, 40, turn=999)
+        session.submit(2, {"name": "query"}, 40, turn="stale")
+        self.assertIsNone(session._requests[1].turn)
+        self.assertIsNone(session._requests[2].turn)
+        session._serve()
+        self.assertEqual(sent, [1, 2])
+        self.assertEqual([p["id"] for p in packets], [1, 2])
+        self.assertFalse(packets[0]["result"]["isError"])
+
+    def test_begin_turn_supersedes_queued_work_without_dispatch_or_replay(self):
+        session = self.session
+        first = session.begin_turn()
+        self.assertEqual(first, 1)
+        session.submit(1, {"name": "click"}, 40, turn=first)
+        session.submit(2, {"name": "query"}, 40, turn=first)
+        self.assertEqual(session._bytes, 80)
+        second = session.begin_turn()
+        self.assertEqual(second, 2)
+        self.assertEqual([p["id"] for p in self.packets], [1, 2])
+        self._assert_turn_refusal(1)
+        self._assert_turn_refusal(2)
+        self.assertEqual(self.sent, [])
+        self.assertFalse(session._requests)
+        self.assertFalse(session._pending)
+        self.assertEqual(session._bytes, 0)
+        self._emit_until(3)
+        session.submit(3, {"name": "click"}, 40, turn=second)
+        session._serve()
+        self.assertEqual(self.sent, [3])
+        self.assertEqual([p["id"] for p in self.packets], [1, 2, 3])
+        self.assertFalse(self._result(3)["isError"])
+
+    def test_invalidate_rejects_queued_and_late_until_next_turn(self):
+        session = self.session
+        first = session.begin_turn()
+        session.submit(1, {"name": "click"}, 40, turn=first)
+        session.submit(2, {"name": "click"}, 40)
+        self.assertEqual(session._requests[2].turn, first)
+        self.assertTrue(session.invalidate_turn(first))
+        self.assertEqual([p["id"] for p in self.packets], [1, 2])
+        self._assert_turn_refusal(1)
+        self.assertFalse(session.invalidate_turn())
+        self.assertFalse(session.invalidate_turn(first))
+        session.submit(3, {"name": "click"}, 40, turn=first)
+        session.submit(4, {"name": "click"}, 40)
+        session.submit(5, {"name": "click"}, 40, turn=first + 9)
+        session.submit(6, {"name": "click"}, 40, turn=True)
+        for ident in (3, 4, 5, 6):
+            self._assert_turn_refusal(ident)
+        self.assertFalse(session._requests)
+        self.assertEqual(session._bytes, 0)
+        self.assertEqual(self.sent, [])
+        second = session.begin_turn()
+        self._emit_until(7)
+        session.submit(7, {"name": "click"}, 40, turn=second)
+        session._serve()
+        self.assertEqual(self.sent, [7])
+        self.assertFalse(self._result(7)["isError"])
+
+    def test_unknown_generation_invalidate_is_a_noop(self):
+        session = self.session
+        first = session.begin_turn()
+        session.submit(1, {"name": "click"}, 40, turn=first)
+        for bad in (first + 1, 0, "1", True, 1.0, object()):
+            with self.subTest(bad=bad):
+                self.assertFalse(session.invalidate_turn(bad))
+        self.assertEqual(list(session._requests), [1])
+        self.assertEqual(self.packets, [])
+        self.assertTrue(session.invalidate_turn())
+        self._assert_turn_refusal(1)
+
+    def test_active_job_before_dispatch_refuses_unsent_and_never_calls_native(self):
+        session = self.session
+        first = session.begin_turn()
+        session.submit(1, {"name": "click"}, 40, turn=first)
+        job = session._requests[1]
+        session._active = job
+        session._pending.popleft()
+        session.begin_turn()
+        self.assertTrue(job.cancel.is_set())
+        self.assertEqual(self.packets, [])
+        reply = session._run(job)
+        self.assertTrue(reply["isError"])
+        self.assertEqual(reply["_meta"]["godspeed/delivery_state"], "not_sent")
+        self.assertIn("Turn invalidated", reply["content"][0]["text"])
+        self.assertEqual(self.sent, [])
+
+    def test_active_job_after_possible_dispatch_never_claims_unsent(self):
+        session = self.session
+        first = session.begin_turn()
+        cancelled = []
+        def call(job, params=None, **kwargs):
+            self.sent.append(job.ident)
+            if job.ident != 1:
+                return {"isError": False, "content": []}
+            self.assertTrue(session.invalidate_turn())
+            cancelled.append(job.cancel.is_set())
+            return runtime.refused("No acknowledgement.", unknown=True)
+        session.channel.call = call
+        def emit(packet):
+            self.packets.append(packet)
+            if packet["id"] == 1:
+                second = session.begin_turn()
+                session.submit(3, {"name": "query"}, 40, turn=second)
+            elif packet["id"] == 3:
+                session._stop_accepting()
+        session.emit = emit
+        session.submit(1, {"name": "click"}, 40, turn=first)
+        session.submit(2, {"name": "click"}, 40, turn=first)
+        session._serve()
+        self.assertEqual(cancelled, [True])
+        self.assertEqual(self.sent, [1, 3])
+        self.assertEqual([p["id"] for p in self.packets], [2, 1, 3])
+        self._assert_turn_refusal(2)
+        active = self._result(1)
+        self.assertEqual(active["_meta"]["godspeed/delivery_state"], "outcome_unknown")
+        self.assertEqual(active["_meta"]["godspeed/safe_retry"], "reconcile_first")
+        self.assertFalse(self._result(3)["isError"])
+
+    def test_invalidation_is_scoped_to_one_session(self):
+        from unittest.mock import Mock, patch
+        packets2, sent2 = [], []
+        adapter2 = Mock()
+        with patch.object(runtime.threading, "Thread"), patch.object(runtime.os, "set_blocking"):
+            other = runtime.Session(Mock(), adapter2, packets2.append, turn_invalidation=True)
+        other._worker.is_alive.return_value = False
+        def call2(job, params=None, **kwargs):
+            sent2.append(job.ident)
+            return {"isError": False, "content": []}
+        other.channel.call = call2
+        def emit2(packet):
+            packets2.append(packet)
+            if packet["id"] == 2:
+                other._stop_accepting()
+        other.emit = emit2
+        mine = self.session.begin_turn()
+        theirs = other.begin_turn()
+        self.assertEqual((mine, theirs), (1, 1))
+        self.session.submit(1, {"name": "click"}, 40, turn=mine)
+        other.submit(1, {"name": "click"}, 40, turn=theirs)
+        self.assertTrue(self.session.invalidate_turn(mine))
+        self.assertEqual([p["id"] for p in self.packets], [1])
+        self.assertEqual(packets2, [])
+        self.assertEqual(list(other._requests), [1])
+        other.submit(2, {"name": "query"}, 40, turn=theirs)
+        other._serve()
+        self.assertEqual(sent2, [1, 2])
+        self.assertEqual(self.sent, [])
+
+    def test_interrupt_and_cancel_keep_existing_semantics_when_enabled(self):
+        session = self.session
+        first = session.begin_turn()
+        session.submit(1, {"name": "click"}, 40, turn=first)
+        session.submit(2, {"name": "click"}, 40, turn=first)
+        active = session._pending.popleft()
+        session._active = active
+        packet = {"jsonrpc": "2.0", "method": "notifications/godspeed/interrupt",
+                  "params": {"requestId": 1, "transcript": "Stop nu!", "final": True}}
+        self.assertTrue(session.interrupt(packet))
+        self.assertTrue(active.cancel.is_set())
+        self.assertEqual(list(session._requests), [1, 2])
+        self.assertEqual(self.packets, [])
+        self.assertTrue(session.cancel(2))
+        self.assertEqual([p["id"] for p in self.packets], [2])
+        self.assertEqual(self._result(2)["_meta"]["godspeed/delivery_state"], "not_sent")
+        self.assertIn("Cancelled before starting", self._result(2)["content"][0]["text"])
+
+    def test_closing_session_ignores_turn_changes(self):
+        session = self.session
+        first = session.begin_turn()
+        session.submit(1, {"name": "click"}, 40, turn=first)
+        session._stop_accepting()
+        self.assertEqual(self.packets, [])
+        self.assertEqual(session.begin_turn(), first)
+        self.assertFalse(session.invalidate_turn())
+        self.assertEqual(self.packets, [])
+
+
 class NativeWriteBoundary(unittest.TestCase):
     def setUp(self):
         from unittest.mock import Mock, patch
