@@ -1,0 +1,35 @@
+# Godspeed 2048 bench (same shape as the Skydive vs Freefall post)
+
+Protocol matched: one 2048 board, 30 seconds, score and key timing.
+Godspeed drove a local page in its own background Ardia tab through the
+installed MCP proxy (`browser_batch`, key steps, tab-targeted). A small
+depth-2 expectimax heuristic in the harness chose moves; the page reported
+every applied move to a local server with timestamps, so score and gaps are
+measured at the page, not claimed by the driver.
+
+## Result (17 Dec 2026, installed 2.2.3)
+
+| Measure | Godspeed (this bench) | Skydive (post) | Freefall (post) |
+|---|---:|---:|---:|
+| Score at 30 s | 1,388 | 3,552 | 1,556 |
+| Moves applied in window | 151 | — | — |
+| Median gap between moves | 161 ms | 34 ms | 9 ms |
+| Time in pauses ≥ 0.5 s | 4.73 s | 11.3 s | 23.4 s |
+| Time to key 162 | not reached | 16.6 s | 29.4 s |
+
+## Honest limits
+
+- One call per key measured about 330 ms end to end, so keys were streamed
+  in chunks of 20 (the per-call step cap). Chunk overhead, not key delivery,
+  dominates the gaps.
+- The precomputed key stream desyncs if a move is a no-op in the page, so
+  some handed-over keys after a desync did nothing. 151 moves applied is
+  the verified count.
+- The move heuristic is far weaker than either competitor's planner. This
+  bench measures Godspeed's delivery path, not a championship 2048 player.
+- First attempted runs also found two real bench faults, fixed in the
+  harness: keys sent with no focused element never reached the page, and
+  each isolated browser call needs its own tab targeting.
+
+Reproduce: `python3 scripts/bench-2048.py` (needs the installed proxy and
+Ardia; it opens and closes its own background tab).
