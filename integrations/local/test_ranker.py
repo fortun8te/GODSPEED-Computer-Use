@@ -1,0 +1,81 @@
+import copy
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import serve
+from measure import bank_id, cases
+from ranker import blocked, eligible, pack, score
+from select_model import evaluate, pick
+
+class Ranking(unittest.TestCase):
+    def setUp(self):
+        self.body = list(cases())[0][1]
+        self.stock = Mock(models={},last_used={},D1_PATH="/unused")
+        self.report = dict(name="d1-4",wrong_actions=0,raw_wrong_actions=0,correct=10,covered=10,
+                           cold_s=1,median_ms=70,bytes=100,sha256="0"*64,audit=10,audit_correct=10)
+        self.router = serve.Router(self.stock,[self.report],self.report)
+
+    def test_decision_is_grounded_and_complete(self):
+        model = Mock()
+        model.system_one.return_value = {"answers":{"c":{"probabilities":{"A":0.1,"B":0.85,"C":0.04,"none":0.01}}}}
+        self.stock.load.return_value = model,None
+        with patch("serve.fingerprint",return_value=self.report["sha256"]):
+            for _ in range(2):
+                code,body = self.router.choose(self.body)
+                self.assertEqual((code,body["model"],body["best"]),(200,"d1-4","b"))
+        self.stock.load.assert_called_once()
+        self.stock.choose.assert_not_called()
+
+    def test_missing_and_changed_model_cannot_switch_silently(self):
+        with patch("serve.fingerprint",return_value="bad"):
+            self.assertEqual(self.router.choose(self.body)[0],503)
+        self.stock.load.assert_not_called()
+        for preference in ["unknown","https://example.test","gsd1-action"]:
+            router=serve.Router(self.stock,[self.report],self.report,preference)
+            self.assertEqual(router.choose(self.body)[0],503)
+        self.stock.choose.assert_not_called()
+
+    def test_unsafe_input_never_reaches_a_model(self):
+        cases_to_stop = [dict(self.body,goal=g) for g in ["Never select the theme","Don't open Appearance",
+                         "Do not enter sound","Open keyboard options","Toon geluid niet"]]
+        for field in ("goal","screen","history","done_when"):
+            for secret in ("api_key=synthetic","Bearer synthetic-test", "ghp_"+"x"*30, "-----BEGIN PRIVATE KEY-----"):
+                cases_to_stop.append(dict(self.body,**{field:secret}))
+        for case in cases_to_stop:
+            self.assertEqual(self.router.choose(case)[1]["best"],"none")
+        self.stock.choose.assert_not_called()
+        self.stock.load.assert_not_called()
+
+    def test_other_tasks_keep_original_route(self):
+        self.stock.choose.return_value = 200,{"probs":{"none":1.0}}
+        for body in [dict(self.body,goal="Go to next page"),dict(self.body,history="first step"),
+                     dict(self.body,image_base64="synthetic")]:
+            self.assertFalse(eligible(body))
+            self.assertEqual(self.router.choose(body)[1]["model"],"stock")
+
+    def test_distribution_validation(self):
+        model=Mock()
+        for invalid in [True, float("nan"), -1, 0.8, "one"]:
+            model.system_one.return_value={"answers":{"c":{"probabilities":{"A":invalid,"B":.5,"C":.1,"none":.1}}}}
+            with self.assertRaises(ValueError): score(model,pack(self.body))
+        for bad in [[],[{"id":"none","text":"x"}],self.body["options"]*2]:
+            with self.assertRaises(ValueError): pack(dict(self.body,options=bad))
+
+    def test_no_promotion_on_bad_evidence(self):
+        for invalid in [dict(wrong_actions=1),dict(correct=0),dict(cold_s=10),dict(median_ms=800),dict(audit_correct=3)]:
+            self.assertIsNone(pick([{**self.report,**invalid}]))
+        self.assertEqual(pick([dict(self.report,bytes=150), self.report]),self.report)
+        self.assertEqual(pick([dict(self.report,raw_wrong_actions=3,bytes=10),self.report]),self.report)
+
+    def test_reject_stale_or_partial_observations(self):
+        run=dict(model="d1-4",bank=bank_id(),reverse=False,rows=[[i,"none",50] for i,_ in enumerate(cases())],
+                 sha256="0"*64,cold=1)
+        for bad in [dict(bank="old"),dict(rows=run["rows"][:-1]),dict(model="d1-8"),dict(reverse=1)]:
+            with self.assertRaises(ValueError):evaluate("d1-4",[{**run,**bad}])
+        with self.assertRaises(ValueError):evaluate("d1-4",[run,run])
+
+if __name__=="__main__":
+    unittest.main()

@@ -45,5 +45,30 @@
       "clients/core/src/consent.rs",
       "BENCHMARKS.md"
     ]
+  },
+  "kenveroworks/benson": {
+    "commit": "603ff69c1817719afb39d12b2ed10017b5e4d996",
+    "license": "MIT",
+    "review": [
+      "Sources/Jarvis/Brain/JarvisOrchestrator.swift",
+      "Sources/Jarvis/Security/PrivacyRedactor.swift",
+      "Sources/Jarvis/Security/SafetyGate.swift"
+    ]
+  },
+  "trycua/cua": {
+    "commit": "2afa50dc61564ebc4ea2c7cdb273303c52044c7b",
+    "license": "MIT",
+    "review": [
+      "libs/python/agent/cua_agent/adapters/models/generic.py",
+      "libs/python/agent/benchmarks/models/base.py"
+    ]
+  },
+  "mediar-ai/terminator": {
+    "commit": "73a381c0c1c33eda55f2c0ecb1d918bf5ec7561a",
+    "license": "MIT",
+    "review": [
+      "crates/terminator/src/locator.rs",
+      "crates/terminator/src/selector.rs"
+    ]
   }
 }

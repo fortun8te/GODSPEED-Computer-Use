@@ -110,7 +110,12 @@ enum HandoffTool {
             }
         }
         var doneWhen = try DoneCheck.parse(arguments["done_when"])
-        let toggle = try ToggleIntent.parse(goal: goal, checks: doneWhen)
+        var toggle = try ToggleIntent.parse(goal: goal, checks: doneWhen)
+        if toggle == nil, command == nil, mode != .off, inference != .rules, ModelHelperPolicy.isEnabled,
+           let prediction = SwitchClassifier.propose(goal, checks: doneWhen) {
+            ToolTelemetry.current?.add(mode == .enabled ? "switch_classifier" : "switch_classifier_shadow")
+            if mode == .enabled { toggle = try ToggleIntent.validate(prediction, checks: doneWhen) }
+        }
         if toggle != nil && ["values", "expected_values", "document_path", "line_ending"].contains(where: { arguments[$0] != nil }) {
             throw ComputerUseError.notSent("A switch request cannot include text edits.")
         }

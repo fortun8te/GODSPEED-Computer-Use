@@ -15,6 +15,10 @@ With `intent_mode` enabled, a native handoff also recognizes “Could you select
 {"app":"Example","window_id":12,"goal":"Scroll down","done_when":{"text":"Shipping details"},"inference":"rules"}
 ```
 
+When the exact parsers decline, enabled intent mode can classify a short switch request such as “Could you activate Grid?” or “Graag Raster uitschakelen”. A multinomial naive Bayes model and cosine centroids must agree. Both are fitted once from built-in examples. The checked label must occur exactly once and the requested state must agree with the separate control check. Neither classifier receives the screen. The global helper switch and rules mode disable this path. Shadow records a numeric counter only.
+
+The optional [local model selector](../integrations/local/README.md) runs in the Mac helper and selects a measured checkpoint for a limited class of navigation requests.
+
 Choose the least evidence the handoff needs. The `inference` argument can tighten the saved `handoff_inference` setting. The process environment can override the file through `OPEN_COMPUTER_USE_HANDOFF_INFERENCE`. The global model helper switch still wins.
 
 | Mode | Allowed for this handoff |
