@@ -81,3 +81,17 @@ Skydive's marks from the post: 3,552 points, key 162 at 16.6 s, median gap
 driver and no task-specific training: the gain came from a better general
 planner in the harness seat and from replanning every 5 keys instead of
 streaming a stale precomputed sequence.
+
+## Variance and load (later runs, same day)
+
+Repeated runs of the same winning configuration ranged from 2,284 to 4,972.
+The spread comes from call latency under machine load: at load average
+151 the time spent in pauses of half a second or more reached 11.5 s of the
+30 s window, while the median gap stayed 24-41 ms. The 5,000 line was
+reached within measurement noise (4,972) under normal load and not brushed
+past under load, so this bench reports a range, not a single number. The
+solver variants that looked better offline full-game (pessimistic spawns,
+depth-3 first move) scored worse in the live window because planning pauses
+cost more moves than the deeper search bought; they were not kept. A
+tab-pin dedupe was also reverted: the per-step pin is a correctness guard
+against steps that switch tabs, and removing it would be a quality cut.

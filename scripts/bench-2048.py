@@ -133,10 +133,12 @@ KEY={'left':'ArrowLeft','up':'ArrowUp','right':'ArrowRight','down':'ArrowDown'}
 # then replan from the fresh board. Timer runs from the first applied move.
 import random as _random
 _rng=_random.Random(999)
+
 def _spawn_model(b):
     e=[(r,c) for r in range(4) for c in range(4) if b[r][c]==0]
     if not e: return False
     r,c=_rng.choice(e); b[r][c]=2; return True
+
 def plan_chunk(board, n=5):
     sim=[row[:] for row in board]; seq=[]
     for _ in range(n):
