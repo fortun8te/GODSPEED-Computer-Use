@@ -142,7 +142,7 @@ adapter._run = run
 steps = [{"action": "open", "url": "http://localhost/"}] + [{"action": "click", "label": "Apply"}] * 118
 steps.append({"action": "wait_for", "text": "Saved"})
 args = {"compact": True, "steps": steps}
-assert adapter.handle_batch(args)["isError"], "the MCP limit must still apply"
+assert adapter.handle_batch({"steps": steps + [{"action": "click", "label": "Apply"}]})["isError"], "the MCP limit must still apply"
 if mode == "invalid":
     steps[-1] = {"action": "nonsense"}
 elif mode == "limit":

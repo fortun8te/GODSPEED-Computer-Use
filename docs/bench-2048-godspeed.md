@@ -33,3 +33,13 @@ measured at the page, not claimed by the driver.
 
 Reproduce: `python3 scripts/bench-2048.py` (needs the installed proxy and
 Ardia; it opens and closes its own background tab).
+
+## After the cap fix (same day)
+
+The interactive batch cap rose from 20 to 120 steps. Rerun: 240 keys handed
+over in 4 calls instead of 20, score 1,396 at 30 s, 152 moves applied, but
+the median gap stayed 163 ms. So the cap removed call round trips, yet
+Ardia's per-press processing (about 130 ms per key inside one batch) is the
+remaining bottleneck, not Godspeed's call overhead. Closing the rest of the
+gap to the 9-34 ms streamed runs would need direct CDP key dispatch, which
+the signed-in Ardia path does not offer.

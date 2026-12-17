@@ -2,6 +2,8 @@
 
 ## 2.2.3
 
+- Raise the interactive Ardia batch cap from 20 to 120 steps, matching the replay transport that already streams long plans as JSON lines with a per-line budget. The 2048 bench measured about 330 ms of call overhead per extra action under the old cap. Mixed plans get the same consecutive-browser limit.
+
 - Verify replaced text exactly. `type_text` with `replace: true` and the typed fallback of `set_value` read the field before the write and compare the whole live value afterwards. A field that kept its old text fails with `verification_failed` instead of reporting success. Replies carry `godspeed/write` with separate `delivered` and `verified` fields, lengths and process-keyed digests, never the text. A plain `type_text` into a field that already held text says the old text was kept.
 - Add an opt-in pre-warm for the local ranker (`GET /warm?models=ranker`, `OPEN_COMPUTER_USE_HANDOFF_PREWARM=1`). A request that arrives during the warm-up waits up to 2.5 s for it instead of receiving "busy". Idle eviction is unchanged.
 - Report where a call waited: `godspeed/stages` (queue, model load, inference, settle, verify) and `godspeed/timeout_origin` on driver, proxy and Ardia results, in trajectory rows and in the local evidence index and report. An index built before this change still reads.

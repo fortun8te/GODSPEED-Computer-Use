@@ -18,7 +18,7 @@ python3 integrations/ardia/godspeed_ardia.py --args-file job.json
 
 Each invocation opens its own background session and closes that session before exit. Even when the file omits `extended`, start with `open` and use named targets. Tab IDs and element references belong to the session that produced them. Start separate invocations for independent jobs. The command writes the JSON receipt to stdout. Exit status 1 reports a browser or cleanup failure. Exit status 2 reports unreadable or invalid JSON input. An interruption can leave some steps applied, so check the outcome before replaying.
 
-A saved replay can have up to 120 steps, including checks. The command validates all steps before sending input, runs them in one browser batch, and stops on the first failure. Place `wait_for` checks at progress points to make a stopped run easier to inspect. An interactive batch that shares its connection's session has a 20-step limit.
+A saved replay can have up to 120 steps, including checks. The command validates all steps before sending input, runs them in one browser batch, and stops on the first failure. Place `wait_for` checks at progress points to make a stopped run easier to inspect. An interactive batch that shares its connection's session has the same 120-step limit; past 20 steps the adapter streams the plan as JSON lines with a per-line time budget.
 
 Local callers can read `structuredContent.status` directly. It reports `completed`, `stopped`, `not_sent`, `outcome_unknown`, or `interrupted`. With a usable receipt, `completed_steps` counts fully completed recipe steps and `passed_checks` lists the 1-based positions of completed `wait_for` steps. A confirmed stop includes `failed_step` and the count of following `not_started_steps`. A command within the failed step may already have run. The separate `cleanup_confirmed` flag records whether Ardia acknowledged session cleanup.
 
@@ -54,7 +54,7 @@ The optional host integration lives in [godspeed_workflow.py](godspeed_workflow.
 
 To inspect a workflow, call batch with a single inspect_plan object containing the proposed app, steps, and checks. The host checks browser command shape, reference lifetime and any explicit tab IDs. The native planner validates the Mac stages without input. Older drivers without plan inspection cannot run a mixed plan by accident. Receiving an inspection result does not grant authorization. The live target can still disappear or change between inspection and execution.
 
-A mixed plan can contain up to 40 expanded actions with up to 20 consecutive browser commands including final browser checks. Use window_id from a current connection's Mac read to keep the Mac stages bound. Use pin_window, templates, resume tokens or parallel admission with their dedicated native modes. A mixed plan refuses incompatible options before any input. The ordered stages do not roll back earlier actions.
+A mixed plan can contain up to 40 expanded actions with up to 120 consecutive browser commands including final browser checks. Use window_id from a current connection's Mac read to keep the Mac stages bound. Use pin_window, templates, resume tokens or parallel admission with their dedicated native modes. A mixed plan refuses incompatible options before any input. The ordered stages do not roll back earlier actions.
 
 ### Interpreting results
 

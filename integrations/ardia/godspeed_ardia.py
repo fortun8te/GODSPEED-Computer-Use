@@ -25,7 +25,10 @@ def _new_session_id():
 
 
 SESSION = _new_session_id()
-BROWSER_BATCH_MAX_STEPS = 20
+# Interactive and replay batches share the 120-step transport: long batches already
+# stream as JSON lines with a per-line time budget (see handle_batch), so the old
+# 20-step interactive cap only forced ~330 ms of call overhead per extra action.
+BROWSER_BATCH_MAX_STEPS = 120
 LOCAL_REPLAY_MAX_STEPS = 120
 _ready = {"at": None, "ok": False}  # None: never checked (monotonic can start near 0)
 _opened = {"any": False}
@@ -1353,8 +1356,9 @@ def _dispatch_batch(args, *, validate_only, local_replay, cancelled, pending_ope
         prior_cleanup = _opened["any"]
         if any(action in {"open","go","navigate","new_tab","open_tab"} for _, action in owners):
             _opened["any"] = True
-        if planned_steps > BROWSER_BATCH_MAX_STEPS:
-            # Use Ardia's JSON-lines input for longer plans. This keeps argument size
+        if planned_steps > 20:
+            # Use Ardia's JSON-lines input for longer plans. The 20-step switch is
+            # about argv size, not permission: both modes share the 120-step cap. This keeps argument size
             # independent of the number and length of fields and preserves one ordered batch.
             code, raw = _run(batch, timeout=budget + len(lines), stdin="\n".join(lines) + "\n")
         else:

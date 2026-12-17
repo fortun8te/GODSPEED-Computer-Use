@@ -18,7 +18,7 @@ import threading
 import time
 
 MAX_STEPS = 40
-MAX_BROWSER_STEPS = 20
+MAX_BROWSER_STEPS = 120
 MAX_QUEUE = 32
 MAX_BYTES = 32 * 1024 * 1024
 DELIVERY = {"not_sent", "acknowledged", "outcome_unknown", "verified"}
@@ -600,7 +600,7 @@ def timeout_for(name, arguments):
     # Mirror the adapter's CLI budget and allow time for process startup,
     # receipt decoding and the isolated driver's 20-second cleanup limit.
     driver = max(36, 12 + seconds)
-    if len(steps) > MAX_BROWSER_STEPS:
+    if len(steps) > 20:  # adapter switches to JSON-lines transport past 20 steps
         driver += commands
     return max(120, driver + (33 if extended else 12))
 
@@ -1298,7 +1298,7 @@ class Workflow:
                 stage.count = len(stage.steps)
                 stage.checks = len(checks)
                 if stage.count + stage.checks > MAX_BROWSER_STEPS:
-                    raise ValueError("At most 20 consecutive Ardia operations including final checks.")
+                    raise ValueError(f"At most {MAX_BROWSER_STEPS} consecutive Ardia operations including final checks.")
                 stage.arguments = {"steps":stage.steps + checks}
                 if "compact" in plan:
                     stage.arguments["compact"] = plan["compact"]

@@ -31,6 +31,16 @@ class BrowserRuntime(unittest.TestCase):
 
         self.api._run = run
 
+    def test_interactive_batch_accepts_more_than_twenty_steps(self):
+        # The old 20-step interactive cap forced a call round trip (about 330 ms
+        # measured) per extra action. Interactive batches now share the replay
+        # path's 120-step transport, streamed as JSON lines past 20 steps.
+        steps = [{"action": "key", "key": "ArrowLeft", "tab_id": 2}] * 21
+        reply = self.api.handle_batch({"steps": steps})
+        self.assertFalse(reply["isError"], reply)
+        self.assertEqual(len(self.executions), 1)
+        self.assertEqual(self.executions[0][:3], ["batch", "--bail", "--json"])
+
     def test_ambiguous_open_stops_before_load_wait_and_keeps_cleanup_armed(self):
         for raw in [
             '{"success":false,"data":{"tabId":"t2"}}',

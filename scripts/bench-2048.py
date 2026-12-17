@@ -140,7 +140,7 @@ for _ in range(400):
 print('precomputed keys:', len(seq))
 t0=time.time(); DUR=30.0; idx=0
 while idx < len(seq) and time.time()-t0 < DUR:
-    chunk=seq[idx:idx+20]; idx+=len(chunk)
+    chunk=seq[idx:idx+120]; idx+=len(chunk)
     r=browser([on_tab({"action":"key","key":KEY[d]}) for d in chunk])
     if r.get('result',{}).get('isError'): print('chunk error:', json.dumps(r)[:300]); break
 print('chunks done, keys handed to Godspeed:', idx, 'elapsed', round(time.time()-t0,2))
