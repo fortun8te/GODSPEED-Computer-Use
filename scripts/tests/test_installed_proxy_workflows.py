@@ -130,7 +130,8 @@ class InstalledProxyWorkflows(unittest.TestCase):
         self.process = subprocess.Popen(
             [sys.executable, "-c", LOADER, str(PROXY), str(self.root)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
-            env={**env, "GODSPEED_OBSERVATIONS":"0", "OPEN_COMPUTER_USE_MODEL_HELPERS":
+            env={**env, "GODSPEED_OBSERVATIONS":"1" if self._testMethodName=="test_browser_metadata_capture" else "0",
+                 "GODSPEED_OBSERVATIONS_DIR":str(self.root/"observations"), "OPEN_COMPUTER_USE_MODEL_HELPERS":
                  "1" if self._testMethodName == "test_demand_driven_helper" else "0"},
         )
         self.addCleanup(self.stop)
@@ -151,6 +152,21 @@ class InstalledProxyWorkflows(unittest.TestCase):
     def reply(self):
         self.assertTrue(self.reader.select(5), "proxy did not reply")
         return json.loads(self.process.stdout.readline())
+
+    def test_browser_metadata_capture(self):
+        self.send(1, "browser_batch", {"steps":[{"action":"open","url":"https://example.test/private-path"}]})
+        self.assertEqual(self.reply()["id"],1)
+        deadline=time.monotonic()+2
+        while time.monotonic()<deadline:
+            files=list((self.root/"observations").glob("*.jsonl"))
+            if files and files[0].stat().st_size: break
+            time.sleep(.01)
+        self.assertEqual(len(files),1)
+        raw=files[0].read_text()
+        self.assertNotIn("private-path",raw)
+        row=json.loads(raw)
+        self.assertEqual((row["route"],row["tool"],row["step_count"]),("ardia","browser_batch",1))
+        self.assertEqual(row["task_verification"],"not_checked")
 
     def test_browser_call_cannot_overtake_native_then_browser_workflow(self):
         self.send(1, "batch", {"steps":[{"tool":"query","app":"Finder","text":"Fixture"},{"tool":"browser","action":"open","url":"https://example.test"}]})

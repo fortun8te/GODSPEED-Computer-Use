@@ -70,5 +70,38 @@
       "crates/terminator/src/locator.rs",
       "crates/terminator/src/selector.rs"
     ]
+  },
+  "Valen-Team/open-skydive": {
+    "commit": "b70d13755dcd4d556966efe91600653bdf8cc5e4",
+    "license": "Apache-2.0",
+    "review": [
+      "desktop/vision.mjs",
+      "desktop/dual-brain.mjs"
+    ]
+  },
+  "nafisfaysal/OpenSkydive": {
+    "commit": "19fe5746dcef0e3807832d751f99ca3d62f86625",
+    "license": "MIT",
+    "review": [
+      "Sources/OpenSkydive/Agent.swift",
+      "Sources/OpenSkydive/Screen.swift"
+    ]
+  },
+  "Steelman-Labs/open-skydive": {
+    "commit": "abb3c50525afcb234c7387a5ac45c18e8ad8f332",
+    "license": "Apache-2.0",
+    "review": [
+      "src/open_skydive/agent/plan.py",
+      "src/open_skydive/agent/stream.py"
+    ]
+  },
+  "Steelman-Labs/dexter": {
+    "commit": "4ae13201211fb2ac680aef82701916a2ed51f4e5",
+    "license": "Apache-2.0",
+    "review": [
+      "src/server/dexter_server/mlx_runner.py",
+      "src/client/dexter_client/actions.py",
+      "tests/interfaces/test_protocol.py"
+    ]
   }
 }

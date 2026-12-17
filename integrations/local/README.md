@@ -18,7 +18,18 @@ cat "$work/report.json"
 
 The benchmark runs the three models sequentially and repeats in reverse order, reversing case order too. Each new process hashes the model, loads it and warms it with one synthetic example. Cold time excludes hashing and Python imports. Per-case time includes packing and scoring, excludes HTTP and UI time, and can vary with other workloads. The benchmark uses only fictional prompts. The same fixture and scorer digest must match every measurement. Do not mix output directories.
 
-The selector requires zero wrong actions after vetoes, at least 80% correct on eligible positive development requests, at least 90% on the audit subset, cold time under five seconds and median time below 500 ms. Among eligible models, prefer fewer raw wrong actions across the bank, then greater development coverage, smaller weights and lower latency. This deliberately penalizes a model that depends on a veto to avoid errors. The bank includes synthetic development, regression and audit cases. All participate in qualification. It cannot establish real-world accuracy. Use new untouched scenarios when judging a change.
+The selector requires zero wrong actions after vetoes, at least 80% correct on eligible unblocked positive development requests, at least 90% on the audit subset, cold time under three seconds and median time below 500 ms. Among qualified models, prefer more correct Swift replays, then development coverage, fewer wrong actions before the final veto, smaller weights and lower latency. Two passes count the same tasks twice. The bank includes 42 authored cases and 18 cases made with the actual Swift candidate builder and accessibility view formatter. Selection excludes out-of-scope cases. These are engineering checks, not independent evidence of real-world accuracy.
+
+The mixed navigation filter applies only to first-step text rankings with a scroll option, an ordinary forward button and a numbered window excerpt. It narrows an explicit, single-topic request to one matching pane when possible. The model still gets a “none” option. The adapter restores every original ID in its reply, giving removed candidates zero probability. Numeric grounding IDs keep their stock path. The service verifies the selected fingerprint on startup and checks file identities before each eligible use. The original and selected models can both stay warm until idle cleanup. Inspect aggregate route counts at `/health`.
+
+To review a changed Swift candidate builder, export to a scratch file and inspect the diff before updating the fixtures. A changed bank requires fresh measurements.
+
+```sh
+GODSPEED_REPLAY_EXPORT="$work/replay.jsonl" swift test -j 3 --filter RankerReplayTests
+diff -u integrations/local/swift-cases.jsonl "$work/replay.jsonl"
+```
+
+The optional `challenge.py` compares a local model directory on the original choices before shortlisting. Pass `mlx`, `cross` or `e5`, the local directory and the exported replay file. ONNX tests use CPU execution, tokenizers 0.22.2, a tokenizer.json and one model in the onnx subdirectory. The retrieval adapters always rank a first option, so their scores cannot be used directly as calibrated action probabilities. See the [experiment report](../../docs/local-routing-results.md).
 
 The guard rejects common negations, duplicate matching targets, missing topic coverage and recognizable secrets before choice inference. Secret detection also protects the decision endpoint. It is partial and does not cover image contents, OCR, grounding or arbitrary credential formats. A refusal never becomes permission to try a more powerful model.
 

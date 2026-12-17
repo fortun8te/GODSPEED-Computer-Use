@@ -15,7 +15,7 @@ import threading
 import uuid
 from pathlib import Path
 
-TOOLS = frozenset({"get_app_state", "query", "click", "batch", "handoff", "browser", "press_key", "press_menu", "set_value", "type_text", "scroll", "select_text", "drag", "wait_for", "open", "list_apps", "perform_secondary_action"})
+TOOLS = frozenset({"browser_batch", "parallel_batches", "get_app_state", "query", "click", "batch", "handoff", "browser", "press_key", "press_menu", "set_value", "type_text", "scroll", "select_text", "drag", "wait_for", "open", "list_apps", "perform_secondary_action"})
 ROLES = frozenset({"button", "text", "text field", "text area", "secure text field", "toggle button", "check box", "radio button", "menu button", "menu", "menu item", "scroll area", "table", "row", "column", "list", "image", "slider", "pop up button", "standard window", "window", "group", "unknown", "link", "combo box", "tab group"})
 _KEYS = sorted(ROLES, key=len, reverse=True)
 _NODE = re.compile(r"^(\s*)\d+\s+(.*)$")
@@ -88,7 +88,7 @@ class ObservationCapture:
             for value in (args.get("values"), args.get("fields")):
                 if isinstance(value, dict):
                     for item in value.values(): self._remember(item)
-            for step in args.get("steps", []):
+            for step in (args.get("steps") or []):
                 if isinstance(step, dict): self.remember_inputs(step.get("tool", ""), step)
 
     def _remember(self, value):
@@ -128,17 +128,18 @@ class ObservationCapture:
             return None
         return _SECRET.sub("[sensitive value redacted]", value)[:200]
 
-    def record(self, tool, args, response, duration_ms):
+    def record(self, tool, args, response, duration_ms, *, browser=False, validated=False):
         try:
-            self._record(tool, args, response, duration_ms)
+            self._record(tool, args, response, duration_ms, browser, validated)
         except Exception:
             # Recording must never change or delay an action's outcome.
             return False
         return True
 
-    def _record(self, tool, args, response, duration_ms):
+    def _record(self, tool, args, response, duration_ms, browser, validated):
         args = args if isinstance(args, dict) else {}
         response = response if isinstance(response, dict) else {}
+        browser = browser or tool in ("browser", "browser_batch")
         original_tool = tool
         tool = tool if tool in TOOLS else "other"
         app = args.get("app") if isinstance(args.get("app"), str) else None
@@ -146,6 +147,9 @@ class ObservationCapture:
         result = response.get("result") if isinstance(response.get("result"), dict) else {}
         error = bool(response.get("error") or result.get("isError"))
         with self.lock:
+            # A browser or template can echo input into any later window.
+            if browser or tool == "parallel_batches" or args.get("templates") or args.get("values"):
+                self.content_suspended = True
             self.remember_inputs(original_tool, args)
             self.sequence += 1
             row = {"schema": 1, "session": self.session, "sequence": self.sequence,
@@ -154,6 +158,38 @@ class ObservationCapture:
                    "duration_ms": max(0, round(duration_ms, 1)),
                    "response": "error" if error else "acknowledged",
                    "task_verification": "not_checked", "content_mode": "filtered_visible_text"}
+            meta = result.get("_meta")
+            meta = meta if isinstance(meta, dict) else {}
+            delivery = meta.get("godspeed/delivery_state")
+            if delivery in ("verified", "acknowledged", "not_sent", "outcome_unknown"):
+                row["delivery"] = delivery
+            if browser:
+                row["content_mode"] = "metadata_only"
+                row["route"] = "mixed" if tool == "batch" else "ardia"
+                steps = args.get("steps")
+                row["step_count"] = len(steps) if isinstance(steps,list) else 0
+                data = result.get("structuredContent")
+                if isinstance(data,dict):
+                    for key in ("planned_steps","completed_steps"):
+                        if type(data.get(key)) is int and 0 <= data[key] <= 120:
+                            row[key] = data[key]
+                    if type(data.get("cleanup_confirmed")) is bool:
+                        row["cleanup_confirmed"] = data["cleanup_confirmed"]
+                    if validated is True and not error and isinstance(data.get("passed_checks"),list):
+                        row["passed_check_count"] = len(data["passed_checks"])
+                self._append(row)
+                return
+            row["route"] = "native"
+            if validated is True and not error and args.get("done_when") and not meta.get("godspeed/error_code"):
+                batch = meta.get("godspeed/batch")
+                handoff = meta.get("godspeed/handoff")
+                if tool == "batch" and isinstance(batch,dict) and batch.get("completion") == "verified" and delivery == "verified":
+                    row["task_verification"] = "receipt_verified"
+                if tool == "handoff" and isinstance(handoff,dict):
+                    if delivery == "verified" and handoff.get("verified") == 1:
+                        row["task_verification"] = "receipt_verified"
+                    elif delivery == "not_sent" and handoff.get("already_satisfied") == 1:
+                        row["task_verification"] = "already_satisfied"
             if tool in {"click", "query", "set_value", "select_text", "scroll", "perform_secondary_action"}:
                 row["target_method"] = next((key for key in ("ref", "label", "element_index", "x") if key in args), "unspecified")
                 if isinstance(args.get("label"), str):

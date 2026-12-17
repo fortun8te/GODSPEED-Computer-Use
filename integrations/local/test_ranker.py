@@ -11,8 +11,26 @@ from ranker import blocked, eligible, pack, score
 from select_model import evaluate, pick
 
 class Ranking(unittest.TestCase):
+    def test_numeric_ax_indices_preserved(self):
+        body=dict(self.body,goal='Click "Settings"',options=[{"id":"42","text":"Settings"},{"id":"91","text":"Setting"}])
+        self.stock.choose.return_value=200,{"probs":{"42":.95,"91":.01,"none":.04}}
+        self.assertEqual(self.router.choose(body)[1]["probs"]["42"],.95)
+        self.stock.choose.assert_called_once_with(body)
+        self.assertEqual(self.router.choose(dict(body,screen="token=synthetic"))[1]["model"],"guard")
+        self.assertEqual(self.router.counts,{"stock":1,"abstain":1})
+        self.assertEqual(self.router.choose(dict(body,options=[body["options"][0]]*2))[0],400)
+
+    def test_scroll_does_not_exclude_a_navigation_job(self):
+        self.assertTrue(eligible(list(cases())[0][1]))
+
+    def test_missing_files_are_isolated(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            self.assertEqual(serve.policy(Path(folder)),([],None))
+
     def setUp(self):
         self.body = list(cases())[0][1]
+        self.body["options"] = self.body["options"][:3]
         self.stock = Mock(models={},last_used={},D1_PATH="/unused")
         self.report = dict(name="d1-4",wrong_actions=0,raw_wrong_actions=0,correct=10,covered=10,
                            cold_s=1,median_ms=70,bytes=100,sha256="0"*64,audit=10,audit_correct=10)
@@ -22,7 +40,7 @@ class Ranking(unittest.TestCase):
         model = Mock()
         model.system_one.return_value = {"answers":{"c":{"probabilities":{"A":0.1,"B":0.85,"C":0.04,"none":0.01}}}}
         self.stock.load.return_value = model,None
-        with patch("serve.fingerprint",return_value=self.report["sha256"]):
+        with patch.object(self.router,"identity",return_value=[]), patch("serve.fingerprint",return_value=self.report["sha256"]):
             for _ in range(2):
                 code,body = self.router.choose(self.body)
                 self.assertEqual((code,body["model"],body["best"]),(200,"d1-4","b"))
@@ -30,12 +48,12 @@ class Ranking(unittest.TestCase):
         self.stock.choose.assert_not_called()
 
     def test_missing_and_changed_model_cannot_switch_silently(self):
-        with patch("serve.fingerprint",return_value="bad"):
-            self.assertEqual(self.router.choose(self.body)[0],503)
+        with patch.object(self.router,"identity",return_value=[]), patch("serve.fingerprint",return_value="bad"):
+            self.assertEqual(self.router.choose(self.body)[0],409)
         self.stock.load.assert_not_called()
         for preference in ["unknown","https://example.test","gsd1-action"]:
             router=serve.Router(self.stock,[self.report],self.report,preference)
-            self.assertEqual(router.choose(self.body)[0],503)
+            self.assertEqual(router.choose(self.body)[0],422)
         self.stock.choose.assert_not_called()
 
     def test_unsafe_input_never_reaches_a_model(self):
@@ -65,7 +83,7 @@ class Ranking(unittest.TestCase):
             with self.assertRaises(ValueError): pack(dict(self.body,options=bad))
 
     def test_no_promotion_on_bad_evidence(self):
-        for invalid in [dict(wrong_actions=1),dict(correct=0),dict(cold_s=10),dict(median_ms=800),dict(audit_correct=3)]:
+        for invalid in [dict(covered=0),dict(audit=0),dict(wrong_actions=1),dict(correct=0),dict(cold_s=10),dict(median_ms=800),dict(audit_correct=3)]:
             self.assertIsNone(pick([{**self.report,**invalid}]))
         self.assertEqual(pick([dict(self.report,bytes=150), self.report]),self.report)
         self.assertEqual(pick([dict(self.report,raw_wrong_actions=3,bytes=10),self.report]),self.report)

@@ -69,18 +69,18 @@ def decide(probs):
 
 # These vetoes run before any MLX inference. They never add an option.
 NEGATION = re.compile(r"\b(?:not|don['’]?t|never|neither|except|unless|without|avoid|niet|geen|nooit|behalve|zonder|no)\b",re.I)
-SECRET = re.compile(r"(?i)\b(?:sk[-_](?:proj-)?[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|AKIA[A-Z0-9]{16}|Bearer\s+\S{8,}|(?:password|passwd|api[_ -]?key|token|wachtwoord)\s*[:=]\s*\S+)|-----BEGIN [A-Z ]*PRIVATE KEY-----")
+SECRET = re.compile(r"(?i)\b(?:sk[-_](?:proj-)?[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|AKIA[A-Z0-9]{16}|Bearer\s+\S{8,}|(?:password|passwd|api[_ -]?key|token|wachtwoord)\s*(?:[:=]|\bis\b)\s*\S+)|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 # Independent coverage test for common missing targets, including short lexical variants.
 DOMAINS = (
-    "keyboard keys toetsenbord shortcuts",
+    "keyboard keys toetsenbord shortcuts toetsenbordinstellingen",
     "display displays screen monitor beeldscherm beeldschermen scherm brightness helderheid resolution scaling",
     "appearance theme themes dark uiterlijk thema",
     "volume audio speaker speakers sound geluid",
     "battery power energie batterij",
     "storage disk opslag schijf",
     "printers printer scanners",
-    "language region taal regio",
-    "mouse muis",
+    "language region regional taal regio",
+    "mouse muis muisinstellingen",
     "notification notifications alerts meldingen",
 )
 GROUPS = tuple(set(line.split()) for line in DOMAINS)
@@ -101,6 +101,8 @@ def blocked(body):
             targets.append(words(match[1]))
     if not targets:
         return False
+    if len({frozenset(t) for t in targets}) != len(targets):
+        return True
     tokens = words(goal)
     matches = [group for group in GROUPS if tokens & group]
     if matches and not any(t & group for group in matches for t in targets):
@@ -114,8 +116,35 @@ def blocked(body):
 def eligible(body):
     return (not body.get("history") and not body.get("image_base64") and
             any(words(body["goal"]) & group for group in GROUPS) and
-            all(re.fullmatch(r'click "[^"]+"',o["text"]) for o in body["options"]))
+            any(o["text"].startswith('click "') for o in body["options"]) and
+            all(o["text"]=="scroll down" or re.fullmatch(r'click "[^"]+"',o["text"]) for o in body["options"]))
 
 
 def abstain(ids):
     return {**dict.fromkeys(ids,0.0),"none":1.0}
+
+
+def shortlist(body):
+    """For mixed navigation lists, rank a single visible pane against 'none'.
+
+    Restrict only explicit, single-topic navigation. Never turn a help article,
+    unrelated scroll or generic forward button into a substitute pane.
+    """
+    if not body.get("screen","").startswith("Window:") or not eligible(body) or not any(o["text"]=="scroll down" for o in body["options"]):
+        return body
+    if not any(o["text"] in ('click "Next"', 'click "Open"', 'click "Apply"') for o in body["options"]):
+        return body
+    goal=words(body["goal"])
+    topics=[g for g in GROUPS if goal & g]
+    if len(topics)!=1 or not goal & {"show","visit","find","open","go","settings","preferences",
+                                    "toon","zoek","instellingen","ga","laat"}:
+        return None
+    if goal & {"then","and","or","if","except","en","of","dan","als","daarna","delete","send",
+               "reset","apply","buy","remove","enable","disable","turn","toggle","install","cancel"}:
+        return None
+    matches=[]
+    for option in body["options"]:
+        label=option["text"][7:-1] if option["text"].startswith('click "') else ""
+        if label.casefold() in topics[0] and label.casefold().rstrip("s") in {t.rstrip("s") for t in goal}:
+            matches.append(option)
+    return dict(body,options=matches) if len(matches)==1 else None

@@ -9,7 +9,7 @@ from ranker import MODELS, ROOT, blocked, eligible
 def evaluate(name, runs):
     bank = list(cases())
     seen, signatures, times, cold = set(),set(),[],[]
-    audit = success = 0
+    audit = success = swift = swift_correct = 0
     errors = raw_errors = correct = covered = 0
     for run in runs:
         if run["bank"] != bank_id():
@@ -29,31 +29,36 @@ def evaluate(name, runs):
             split,body,expected = bank[i]
             if answer not in {o["id"] for o in body["options"]} | {"none"}:
                 raise ValueError("bad answer")
+            if not eligible(body):
+                continue
             raw_errors += answer != "none" and answer != expected
             if blocked(body):
                 answer = "none"
             if answer != "none" and answer != expected:
                 errors += 1
+            if split == "swift":
+                swift += 1
+                swift_correct += answer == expected
             if split == "audit":
                 audit += 1
                 success += answer == expected
-            if eligible(body) and split == "dev" and expected != "none":
+            if not blocked(body) and split == "dev" and expected != "none":
                 times.append(ms)
                 covered += 1
                 correct += answer == expected
     if len(seen)!=2 or len(signatures)!=1 or not covered or not all(type(t) in (float,int) and math.isfinite(t) and t>0 for t in cold):
         raise ValueError("unmatched runs")
     return dict(name=name,sha256=signatures.pop(),raw_wrong_actions=raw_errors,wrong_actions=errors,
-                audit=audit,audit_correct=success,correct=correct,covered=covered,median_ms=statistics.median(times),
+                swift=swift,swift_correct=swift_correct,audit=audit,audit_correct=success,correct=correct,covered=covered,median_ms=statistics.median(times),
                 cold_s=max(cold),bytes=(ROOT/MODELS[name]/"model.safetensors").stat().st_size)
 
 
 def pick(reports):
-    candidates = [r for r in reports if not r["wrong_actions"] and r["correct"] >= .8*r["covered"]
-                  and r["audit_correct"]>=.90*r["audit"] and r["cold_s"]<5 and r["median_ms"]<500]
+    candidates = [r for r in reports if r["covered"]>0 and r["audit"]>0 and not r["wrong_actions"] and r["correct"] >= .8*r["covered"]
+                  and r["audit_correct"]>=.90*r["audit"] and r["cold_s"]<3 and r["median_ms"]<500]
     if not candidates:
         return None
-    return min(candidates,key=lambda r:(r["raw_wrong_actions"],-r["correct"]/r["covered"],r["bytes"],r["median_ms"],r["name"]))
+    return min(candidates,key=lambda r:(-r.get("swift_correct",0),-r["correct"]/r["covered"],r["raw_wrong_actions"],r["bytes"],r["median_ms"],r["name"]))
 
 
 if __name__=="__main__":

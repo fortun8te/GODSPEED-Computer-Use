@@ -4,10 +4,14 @@ The first integration point is native intent recognition. An adapter sees the go
 
 ## Check for changes
 
-Run `python3 -I scripts/skydive/check.py upstream` to compare eight public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
+Run `python3 -I scripts/skydive/check.py upstream` to compare twelve public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
 
 | Source | What to review |
 | --- | --- |
+| [Valen](https://github.com/Valen-Team/open-skydive) | Review how a click is bound to an observation and how approval expires. |
+| [Nafis](https://github.com/nafisfaysal/OpenSkydive) | Verify local worker revisions, OCR disagreement and cancellation. |
+| [Steelman](https://github.com/Steelman-Labs/open-skydive) | Review plan revisions, stale frame handling and human takeover. |
+| [Dexter](https://github.com/Steelman-Labs/dexter) | Isolated input simulation only. Its standard actor controls a real pointer and its example port conflicts with the local helper. |
 | [Benson](https://github.com/kenveroworks/benson/tree/603ff69c1817719afb39d12b2ed10017b5e4d996) | Separate voice from planning, route by evidence type and detect sensitive material before inference. |
 | [Cua](https://github.com/trycua/cua/tree/2afa50dc61564ebc4ea2c7cdb273303c52044c7b) | Keep model loading lazy and adapters separate from control execution. |
 | [Terminator](https://github.com/mediar-ai/terminator/tree/73a381c0c1c33eda55f2c0ecb1d918bf5ec7561a) | Check identity, existence, visibility and enabled state separately. |

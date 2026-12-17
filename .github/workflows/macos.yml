@@ -38,7 +38,8 @@ jobs:
         run: |
           python3 -I scripts/skydive/test_check.py
           python3 -I integrations/local/test_ranker.py
-          swift test --skip-build --filter 'IntentProviderTests|LocalRoutingTests|LocalReuseTests|SwitchClassifierTests|LocalCommandTests'
+          GODSPEED_REPLAY_EXPORT="$RUNNER_TEMP/ranker.jsonl" swift test --skip-build --filter 'IntentProviderTests|LocalRoutingTests|LocalReuseTests|SwitchClassifierTests|LocalCommandTests|RankerReplayTests'
+          cmp "$RUNNER_TEMP/ranker.jsonl" integrations/local/swift-cases.jsonl
           python3 -I scripts/skydive/check.py export | python3 -I scripts/skydive/example.py > "$RUNNER_TEMP/intent-example.jsonl"
           python3 -I scripts/skydive/check.py evaluate "$RUNNER_TEMP/intent-example.jsonl"
       - name: Verify the local training tools

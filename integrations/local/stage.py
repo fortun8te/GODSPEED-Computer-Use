@@ -18,7 +18,7 @@ def stage(folder):
         if fingerprint(ROOT/MODELS[report["name"]]) != report["sha256"]:
             raise ValueError("checkpoint differs from measurement")
     target=Path(tempfile.mkdtemp(prefix="ranker-",dir=ROOT.parent))
-    for name in ("serve.py","ranker.py","select_model.py","measure.py","cases.json","check_live.py"):
+    for name in ("serve.py","ranker.py","select_model.py","measure.py","cases.json","swift-cases.jsonl","check_live.py"):
         shutil.copyfile(HERE/name,target/name)
     out=target/"measurements"
     out.mkdir()
