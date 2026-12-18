@@ -35,6 +35,18 @@ class RetryGuardTests(unittest.TestCase):
         guard.run(job,fail,False)
         self.assertEqual(len(calls),3)
 
+    def test_success_without_failure_history_skips_retry_clock(self):
+        guard = runtime.RetryGuard()
+        success = {"isError": False}
+        reads = runtime.Request(1, {"name": "query", "arguments": {}}, 20)
+        writes = runtime.Request(2, {"name": "click", "arguments": {}}, 20)
+
+        def clock():
+            self.fail("No failure history to age")
+
+        self.assertIs(guard.run(reads, lambda job: success, True, clock), success)
+        self.assertIs(guard.run(writes, lambda job: success, False, clock), success)
+
     def test_no_suppression_of_success_or_changed_target(self):
         guard=runtime.RetryGuard()
         job=runtime.Request(1,{"name":"click","arguments":{"window_id":2}},100)

@@ -1828,8 +1828,9 @@ class RetryGuard:
         return hashlib.blake2b(raw,key=self.key,digest_size=16).digest()
 
     def run(self, job, dispatch, read, clock=time.monotonic):
-        now=clock()
-        self.attempts={k:v for k,v in self.attempts.items() if now-v[1]<30}
+        if self.attempts:
+            now=clock()
+            self.attempts={k:v for k,v in self.attempts.items() if now-v[1]<30}
         if read:
             reply=dispatch(job)
             if (job.tool in ("query","get_app_state","browser") and isinstance(reply,dict)
