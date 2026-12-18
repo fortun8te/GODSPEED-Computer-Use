@@ -1456,6 +1456,30 @@ class TurnCutInLatency(unittest.TestCase):
         self.assertFalse(self.reply("new")["isError"])
         self.assertEqual(self.sent, ["active", "new"])
 
+    def test_takeover_during_end_does_not_publish_stale_step_result(self):
+        session = self.session
+
+        def backend(job, params=None, **kwargs):
+            self.sent.append(job.ident)
+            return {"isError": False, "content": [{"type": "text", "text": "old page state"}],
+                    "_meta": {"godspeed/delivery_state": "acknowledged"}}
+
+        def end(job, response):
+            session.invalidate_turn(job.turn)
+
+        session.channel.call = backend
+        session.end = end
+        for tool, delivery in (("query", "not_sent"), ("click", "outcome_unknown")):
+            with self.subTest(tool=tool):
+                turn = session.begin_turn()
+                session.submit(tool, {"name": tool, "arguments": {}}, 40, turn=turn)
+                result = self.reply(tool)
+                self.assertTrue(result["isError"])
+                self.assertIn("Turn superseded", result["content"][0]["text"])
+                self.assertNotIn("old page state", json.dumps(result))
+                self.assertEqual(result["_meta"]["godspeed/delivery_state"], delivery)
+        self.assertEqual(self.sent, ["query", "click"])
+
     def test_takeover_is_not_delayed_by_a_slow_output_stream(self):
         # The worker may be writing a large reply. Cancelling the active job
         # must not wait for that write or for the refusals' own output.

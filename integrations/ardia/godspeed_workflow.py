@@ -2217,6 +2217,15 @@ class Session:
             with suppress(Exception):
                 self.end(job, response)
             with self._condition:
+                # Reserve the reply while holding the same lock as turn takeover.
+                # The end hook can give the host time to start a replacement turn.
+                if (self._turn_invalidation and job.turn is not None
+                        and not self._turn_is_current(job.turn) and not result.get("isError")):
+                    result = refused("Turn superseded. Inspect the target before continuing.",
+                                     unknown=not self._observation_only(job))
+                    with suppress(Exception):
+                        _add_queue_time(result, dequeued - job.started)
+                    response = {"jsonrpc":"2.0", "id":job.ident, "result":result}
                 uncertain_stop = self._uncertain_delivery(result) and not self._observation_only(job)
                 self._active = None
                 self._requests.pop(job.ident, None)
