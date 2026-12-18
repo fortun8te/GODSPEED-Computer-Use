@@ -35,6 +35,18 @@ class RetryGuardTests(unittest.TestCase):
         guard.run(job,fail,False)
         self.assertEqual(len(calls),3)
 
+    def test_success_without_failure_history_skips_retry_clock(self):
+        guard = runtime.RetryGuard()
+        success = {"isError": False}
+        reads = runtime.Request(1, {"name": "query", "arguments": {}}, 20)
+        writes = runtime.Request(2, {"name": "click", "arguments": {}}, 20)
+
+        def clock():
+            self.fail("No failure history to age")
+
+        self.assertIs(guard.run(reads, lambda job: success, True, clock), success)
+        self.assertIs(guard.run(writes, lambda job: success, False, clock), success)
+
     def test_no_suppression_of_success_or_changed_target(self):
         guard=runtime.RetryGuard()
         job=runtime.Request(1,{"name":"click","arguments":{"window_id":2}},100)
@@ -1456,34 +1468,72 @@ class TurnCutInLatency(unittest.TestCase):
         self.assertFalse(self.reply("new")["isError"])
         self.assertEqual(self.sent, ["active", "new"])
 
+    def test_takeover_during_end_does_not_publish_stale_step_result(self):
+        session = self.session
+
+        def backend(job, params=None, **kwargs):
+            self.sent.append(job.ident)
+            return {"isError": False, "content": [{"type": "text", "text": "old page state"}],
+                    "_meta": {"godspeed/delivery_state": "acknowledged"}}
+
+        def end(job, response):
+            session.invalidate_turn(job.turn)
+
+        session.channel.call = backend
+        session.end = end
+        for tool, delivery in (("query", "not_sent"), ("click", "outcome_unknown")):
+            with self.subTest(tool=tool):
+                turn = session.begin_turn()
+                session.submit(tool, {"name": tool, "arguments": {}}, 40, turn=turn)
+                result = self.reply(tool)
+                self.assertTrue(result["isError"])
+                self.assertIn("Turn superseded", result["content"][0]["text"])
+                self.assertNotIn("old page state", json.dumps(result))
+                self.assertEqual(result["_meta"]["godspeed/delivery_state"], delivery)
+        self.assertEqual(self.sent, ["query", "click"])
+
     def test_takeover_is_not_delayed_by_a_slow_output_stream(self):
         # The worker may be writing a large reply. Cancelling the active job
         # must not wait for that write or for the refusals' own output.
         session = self.session
-        slow = threading.Event()
+        output_blocked, release_output = threading.Event(), threading.Event()
         emit = session.emit
+
         def throttled(packet):
-            if slow.is_set():
-                time.sleep(.02)
+            if packet["id"] == 0:
+                output_blocked.set()
+                if not release_output.wait(5):
+                    raise TimeoutError("test did not release blocked output")
             emit(packet)
+
         session.emit = throttled
         first = session.begin_turn()
         session.submit("active", {"name":"click","arguments":{}}, 40, turn=first)
         self.assertTrue(self.entered.wait(2))
         for n in range(self.QUEUED):
             session.submit(n, {"name":"click","arguments":{}}, 40, turn=first)
-        slow.set()
         began = time.monotonic()
         sweep = threading.Thread(target=session.invalidate_turn, args=(first,))
         sweep.start()
-        deadline = time.monotonic() + 1
-        while not self.cancelled_at and time.monotonic() < deadline:
-            time.sleep(.001)
-        self.assertLess(self.cancelled_at[0] - began, .1)
-        sweep.join(3)
-        slow.clear()
-        self.assertEqual(len([n for n in range(self.QUEUED) if n in self.packets]), self.QUEUED)
+        try:
+            self.assertTrue(output_blocked.wait(2), "takeover did not reach blocked output")
+            deadline = began + .1
+            while not self.cancelled_at and time.monotonic() < deadline:
+                time.sleep(.001)
+            self.assertTrue(self.cancelled_at, "active job was not cancelled with output blocked")
+            self.assertLess(self.cancelled_at[0] - began, .1)
+            with self.lock:
+                self.assertNotIn(0, self.packets)
+        finally:
+            release_output.set()
+            sweep.join(3)
+        self.assertFalse(sweep.is_alive(), "queued refusals did not drain after output resumed")
+        for n in range(self.QUEUED):
+            result = self.reply(n)
+            self.assertTrue(result["isError"])
+            self.assertEqual(result["_meta"]["godspeed/delivery_state"], "not_sent")
         self.reply("active")
+        self.assertEqual(self.sent, ["active"])
 
 
 class NativeWriteBoundary(unittest.TestCase):
