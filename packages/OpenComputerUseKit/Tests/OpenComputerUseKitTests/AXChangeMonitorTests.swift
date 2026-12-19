@@ -313,3 +313,29 @@ final class AXChangeMonitorTests: XCTestCase {
         XCTAssertEqual(AXChangeMonitor.reason(for: "AXSomethingElse"), "other")
     }
 }
+
+extension AXChangeMonitorTests {
+    func testOnlySheetsAndDialogWindowsAdvanceTheSurfaceCount() {
+        let (monitor, source, _) = makeMonitor()
+        XCTAssertNil(monitor.surfaceGeneration(42), "An untracked app has no surface count")
+        monitor.track(42)
+        let start = monitor.surfaceGeneration(42)
+        XCTAssertEqual(start, 0)
+        source.emit(42, kAXValueChangedNotification)
+        source.emit(42, kAXFocusedUIElementChangedNotification)
+        source.emit(42, AXChangeMonitor.minorWindowCreated)
+        XCTAssertEqual(monitor.surfaceGeneration(42), start, "Typing, focus moves and completion lists are not new surfaces")
+        XCTAssertEqual(monitor.snapshot(42)?.reason, "window", "A minor window still marks the app dirty")
+        source.emit(42, kAXSheetCreatedNotification)
+        XCTAssertEqual(monitor.surfaceGeneration(42), 1)
+        source.emit(42, kAXWindowCreatedNotification)
+        XCTAssertEqual(monitor.surfaceGeneration(42), 2)
+    }
+
+    func testRefusedObserverHasNoSurfaceCount() {
+        let (monitor, source, _) = makeMonitor()
+        source.refuses = true
+        monitor.track(42)
+        XCTAssertNil(monitor.surfaceGeneration(42), "Without an observer the guard must not claim nothing appeared")
+    }
+}

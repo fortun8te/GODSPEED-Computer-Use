@@ -1307,6 +1307,8 @@ extension ComputerUseToolDispatcher {
         /// effect reads run, and checked before element steps once they stop.
         var boundIdentity: BatchEffects.WindowIdentity?
         var goneReported = Set<Int>()
+        // The last input step and the app's sheet and dialog count before it ran (PreInputGuard).
+        var surfaceBaseline: PreInputGuard.Baseline?
         var pendingLastEffect: (app: String, before: String, position: Int, line: Int, tool: String, target: String)?
         var failedNumber = 0
         var calculatorEqualsBefore: String?
@@ -1451,6 +1453,12 @@ extension ComputerUseToolDispatcher {
                 }
             }
             OperationJournal.markBatchStep(number)
+            // A wait or read in the plan means the caller expected the window to change, so a sheet
+            // that appears before it is not a surprise for the steps after it.
+            if plannedStep.tool == "browser" || plannedStep.tool == BatchTool.waitName
+                || BatchTool.readOnlyTools.contains(plannedStep.tool) {
+                surfaceBaseline = nil
+            }
             if plannedStep.tool == BatchTool.waitName {
                 let step = plannedStep
                 lastAttemptedStep = step
@@ -1652,6 +1660,18 @@ extension ComputerUseToolDispatcher {
             }
 
             if stopIfCancelled() || stopIfOutOfTime(before: offset) { break }
+            let guardPid = isMutating ? stepApp.flatMap(BatchTool.runningPid) : nil
+            if let baseline = surfaceBaseline, PreInputGuard.shouldStop(
+                after: baseline, nextPid: guardPid, nextIsInput: isMutating,
+                current: guardPid.flatMap { AXChangeMonitor.shared.surfaceGeneration($0) }) {
+                lines.append(PreInputGuard.stopLine(app: stepApp ?? "the app", afterStep: baseline.number,
+                                                    description: baseline.description, notRun: remainingNumbers(from: offset)))
+                TimingLog.count("batch.surface_stop", 1)
+                ToolTelemetry.current?.add("surface_stops")
+                stoppedForTime = true
+                receipt.stop = .windowChanged
+                break
+            }
             lastAttemptedStep = step
             if step.tool != "browser", let app = step.arguments["app"] as? String, !app.isEmpty {
                 lastApp = app
@@ -1714,6 +1734,13 @@ extension ComputerUseToolDispatcher {
             // Observe the app before a mutating step, so its notifications are not missed.
             let actionPid = isMutating ? stepApp.flatMap(BatchTool.runningPid) : nil
             let actionGeneration = actionPid.map { AXChangeMonitor.shared.track($0) }
+            surfaceBaseline = actionPid.flatMap { pid in
+                AXChangeMonitor.shared.surfaceGeneration(pid).map {
+                    PreInputGuard.Baseline(number: number, description: BatchTool.describe(step), pid: pid, tool: step.tool,
+                                           opensSurface: PreInputGuard.mayOpenSurface(tool: step.tool, arguments: step.arguments),
+                                           surfaceGeneration: $0)
+                }
+            }
             // Preparing a private baseline or resolving an app can consume the
             // remaining budget. Recheck immediately before native dispatch too;
             // BrowserCallBudget is not enforced by every native action route.

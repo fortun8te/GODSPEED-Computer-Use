@@ -43,6 +43,17 @@ final class AXChangeMonitor: @unchecked Sendable {
         kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
         kAXTitleChangedNotification, kAXMenuOpenedNotification, kAXSheetCreatedNotification,
     ]
+    /// What the real source reports for a created window that is not a dialog or document window
+    /// (a tooltip, completion list or popover). It still marks the app dirty, but it is not a new surface.
+    static let minorWindowCreated = "GodspeedMinorWindowCreated"
+    /// Created-window subroles that can take keyboard input away from the window a batch was typing into.
+    static let surfaceSubroles: Set<String> = [kAXDialogSubrole, kAXSystemDialogSubrole, kAXStandardWindowSubrole]
+
+    /// Whether a notification means a sheet, dialog or new document window appeared.
+    static func opensSurface(_ name: String) -> Bool {
+        name == kAXSheetCreatedNotification || name == kAXWindowCreatedNotification
+    }
+
     /// An action should be followed by a notification within this long, or the app counts as silent.
     static let actionGraceSeconds: TimeInterval = 2
     /// An app with no tracking activity for this long loses its observer.
@@ -57,6 +68,8 @@ final class AXChangeMonitor: @unchecked Sendable {
         var lastActivity: TimeInterval
         /// Bumped by every notification. A read started at generation N saw everything before N.
         var generation: UInt64
+        /// Bumped only when a sheet, dialog or document window appears.
+        var surfaceGeneration: UInt64 = 0
         /// Generation of the first notification since the last clean read, if any.
         var dirtySince: UInt64?
         var reason: String?
@@ -113,6 +126,15 @@ final class AXChangeMonitor: @unchecked Sendable {
     /// Current generation for `pid`; 0 when the app is not tracked.
     func generation(_ pid: pid_t) -> UInt64 {
         locked { apps in apps[pid]?.generation ?? 0 }
+    }
+
+    /// How many sheets, dialogs and document windows `pid` has reported so far, or nil when
+    /// nothing is watching it. Comparing two values says whether one appeared in between.
+    func surfaceGeneration(_ pid: pid_t) -> UInt64? {
+        locked { apps in
+            guard let app = apps[pid], app.subscription != nil else { return nil }
+            return app.surfaceGeneration
+        }
     }
 
     /// Drops apps idle past `idleSeconds`. Every access sweeps, so no timer thread is needed.
@@ -268,6 +290,7 @@ final class AXChangeMonitor: @unchecked Sendable {
         let count: Int? = locked { apps in
             guard apps[pid]?.identity == identity else { return nil }
             apps[pid]!.generation = takeGenerationLocked()
+            if Self.opensSurface(name) { apps[pid]!.surfaceGeneration &+= 1 }
             if apps[pid]!.dirtySince == nil { apps[pid]!.dirtySince = apps[pid]!.generation }
             apps[pid]!.reason = Self.reason(for: name)
             apps[pid]!.notifications += 1
@@ -285,7 +308,8 @@ final class AXChangeMonitor: @unchecked Sendable {
         case kAXFocusedUIElementChangedNotification: return "focus"
         case kAXValueChangedNotification: return "value"
         case kAXUIElementDestroyedNotification: return "destroyed"
-        case kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification:
+        case kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
+             minorWindowCreated:
             return "window"
         case kAXTitleChangedNotification: return "title"
         case kAXMenuOpenedNotification: return "menu"
@@ -327,9 +351,21 @@ private final class HandlerBox {
     }
 }
 
-private let axObserverCallback: AXObserverCallback = { _, _, notification, refcon in
+private let axObserverCallback: AXObserverCallback = { _, element, notification, refcon in
     guard let refcon else { return }
-    Unmanaged<HandlerBox>.fromOpaque(refcon).takeUnretainedValue().handler(notification as String)
+    var name = notification as String
+    if name == kAXWindowCreatedNotification {
+        // Classify here, where the created window is known. A short timeout keeps a busy app
+        // from holding the shared observer thread. An unreadable subrole is not counted as a surface.
+        AXUIElementSetMessagingTimeout(element, 0.05)
+        var value: CFTypeRef?
+        let subrole = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value) == .success
+            ? value as? String : nil
+        if subrole.map({ AXChangeMonitor.surfaceSubroles.contains($0) }) != true {
+            name = AXChangeMonitor.minorWindowCreated
+        }
+    }
+    Unmanaged<HandlerBox>.fromOpaque(refcon).takeUnretainedValue().handler(name)
 }
 
 private final class ObserverSubscription: AXChangeMonitor.Subscription, @unchecked Sendable {
