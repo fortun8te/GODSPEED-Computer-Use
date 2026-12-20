@@ -8,16 +8,46 @@ enum KeyboardLayoutLookup {
     typealias Key = (keyCode: CGKeyCode, shift: Bool)
 
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var cached: (at: Date, map: [Character: Key])?
+    nonisolated(unsafe) private static var cached: (at: Date, generation: UInt64, map: [Character: Key])?
+    /// Bumped by input-source change notifications, so a layout switch is seen on the next key instead of
+    /// after the cache ages out. Adapted from Cua Driver (MIT, `input_source.rs` generation).
+    nonisolated(unsafe) private static var generation: UInt64 = 0
+    nonisolated(unsafe) private static var observing = false
+    static let maximumAge: TimeInterval = 30
 
     /// The key (and whether shift is needed) that types `character` now, or nil when the layout cannot be read.
     static func key(for character: Character) -> Key? {
         table()?[character]
     }
 
+    /// A cached table is reusable only for the layout generation it was read under. Without change
+    /// notifications the age limit is the only bound, as before.
+    static func cacheIsFresh(cachedAt: Date, cachedGeneration: UInt64, now: Date,
+                             generation: UInt64, maximumAge: TimeInterval = maximumAge) -> Bool {
+        cachedGeneration == generation && now.timeIntervalSince(cachedAt) < maximumAge
+    }
+
+    /// Main thread only: distributed notifications arrive on the main run loop.
+    private static func observeLayoutChanges() {
+        lock.lock()
+        let already = observing
+        observing = true
+        lock.unlock()
+        guard !already else { return }
+        let center = DistributedNotificationCenter.default()
+        for name in [kTISNotifySelectedKeyboardInputSourceChanged, kTISNotifyEnabledKeyboardInputSourcesChanged]
+            .compactMap({ $0 as String? }) {
+            center.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { _ in
+                lock.lock(); generation &+= 1; lock.unlock()
+            }
+        }
+    }
+
     private static func table() -> [Character: Key]? {
         lock.lock()
-        if let cached, Date().timeIntervalSince(cached.at) < 30 {
+        let current = generation
+        if let cached, cacheIsFresh(cachedAt: cached.at, cachedGeneration: cached.generation,
+                                    now: Date(), generation: current) {
             lock.unlock()
             return cached.map
         }
@@ -26,18 +56,21 @@ enum KeyboardLayoutLookup {
         // if the main thread is busy, the caller falls back to the US positions.
         var built: [Character: Key]?
         if Thread.isMainThread {
+            observeLayoutChanges()
             built = build()
         } else {
             let done = DispatchSemaphore(value: 0)
             let box = Box()
             DispatchQueue.main.async {
+                observeLayoutChanges()
                 box.map = build()
                 done.signal()
             }
             if done.wait(timeout: .now() + 0.3) == .success { built = box.map }
         }
         guard let built, !built.isEmpty else { return nil }
-        lock.lock(); cached = (Date(), built); lock.unlock()
+        // Keyed by the generation seen before reading, so a switch during the read forces a re-read.
+        lock.lock(); cached = (Date(), current, built); lock.unlock()
         return built
     }
 
