@@ -27,11 +27,11 @@ def github(path):
     """GET one GitHub API path. Uses the gh CLI when present, else anonymous HTTPS."""
     if shutil.which('gh'):
         r = subprocess.run(['gh', 'api', path], capture_output=True, text=True, timeout=30)
-        if r.returncode:
-            if '"status":"404"' in r.stdout.replace(' ', '') or 'Not Found' in r.stdout + r.stderr:
-                return None
-            raise RuntimeError('gh api failed')
-        return json.loads(r.stdout)
+        if not r.returncode:
+            return json.loads(r.stdout)
+        if '"status":"404"' in r.stdout.replace(' ', '') or 'Not Found' in r.stdout + r.stderr:
+            return None
+        # gh can lack its keychain login inside a sandboxed job; public reads still work anonymously.
     request = urllib.request.Request('https://api.github.com/' + path,
                                      headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'godspeed-vendor-check'})
     try:
