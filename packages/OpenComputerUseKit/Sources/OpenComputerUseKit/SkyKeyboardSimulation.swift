@@ -307,8 +307,8 @@ enum SkyKeyboardDispatcher {
         spi: SkyLightSPI = .shared
     ) throws {
         let delivery = NativeInputDelivery()
-        try deliver(to: target, spi: spi, delivery: delivery) {
-            try InputSimulation.typeText(text, pid: target.pid, authenticated: true, delivery: delivery)
+        try deliver(to: target, spi: spi, delivery: delivery) { recipient in
+            try InputSimulation.typeText(text, pid: recipient, authenticated: true, delivery: delivery)
         }
     }
 
@@ -318,11 +318,11 @@ enum SkyKeyboardDispatcher {
         try deliverKeypadGroups(keys) { group, precededByKey in
             try delivery.check()
             if precededByKey { Thread.sleep(forTimeInterval: 0.04) }
-            try deliver(to: target, spi: .shared, delivery: delivery) {
+            try deliver(to: target, spi: .shared, delivery: delivery) { recipient in
                 for (offset, key) in group.enumerated() {
                     try delivery.check()
                     if offset > 0 { Thread.sleep(forTimeInterval: 0.04) }
-                    try InputSimulation.typeText(String(key), pid: target.pid, authenticated: true, delivery: delivery)
+                    try InputSimulation.typeText(String(key), pid: recipient, authenticated: true, delivery: delivery)
                 }
             }
         }
@@ -350,15 +350,16 @@ enum SkyKeyboardDispatcher {
         let parsed = try KeyPressParser.parse(key)
         let delivery = NativeInputDelivery()
         var reportedDisabled = false
-        try deliver(to: target, spi: spi, delivery: delivery) {
-            if allowMenuEquivalent, let equivalent = skyMenuKeyEquivalent(for: parsed),
+        try deliver(to: target, spi: spi, delivery: delivery) { recipient in
+            // A panel's keys belong to the panel service; never trade them for an app menu item.
+            if allowMenuEquivalent, recipient == target.pid, let equivalent = skyMenuKeyEquivalent(for: parsed),
                let found = menuItem(matching: equivalent, pid: target.pid) {
                 reportedDisabled = found.reportedDisabled
                 try pressMenuItem(found, key: key, delivery: delivery)
                 return
             }
 
-            try InputSimulation.pressKey(key, pid: target.pid, authenticated: true, delivery: delivery)
+            try InputSimulation.pressKey(key, pid: recipient, authenticated: true, delivery: delivery)
         }
         return reportedDisabled
     }
@@ -414,7 +415,7 @@ enum SkyKeyboardDispatcher {
         to target: SkyKeyboardTarget,
         spi: SkyLightSPI,
         delivery: NativeInputDelivery,
-        _ body: () throws -> Void
+        _ body: (pid_t) throws -> Void
     ) throws {
         do {
             try deliverSequence(to: target, spi: spi, delivery: delivery, body)
@@ -427,7 +428,7 @@ enum SkyKeyboardDispatcher {
         to target: SkyKeyboardTarget,
         spi: SkyLightSPI,
         delivery: NativeInputDelivery,
-        _ body: () throws -> Void
+        _ body: (pid_t) throws -> Void
     ) throws {
         try delivery.check()
         try requireUsableComputerUseSession()
@@ -445,13 +446,23 @@ enum SkyKeyboardDispatcher {
         try delivery.check()
         try validate(target: target)
         try delivery.check()
+        // Resolved once per call. `send` rechecks that the panel is still focused
+        // right before the keys go out, so a panel that closed sends nothing.
+        let panelRoute = OpenSavePanelRoute.find(target: target, spi: spi)
+        func send() throws {
+            guard let panelRoute else { return try body(target.pid) }
+            guard panelRoute.holds(pid: target.pid, spi: spi) else {
+                throw ComputerUseError.notSent("The Open or Save panel closed before the key was sent, so nothing was sent.")
+            }
+            try body(panelRoute.recipient)
+        }
 
         guard let foreground = try? ForegroundApplication.pid() else {
             throw ComputerUseError.notSent("Cannot determine the current foreground application.")
         }
         if foreground == target.pid {
             teardownFocusSessionLocked()
-            try body()
+            try send()
             return
         }
 
@@ -470,7 +481,7 @@ enum SkyKeyboardDispatcher {
             do {
                 try delivery.check()
                 let deliverStart = TimingLog.now()
-                try body()
+                try send()
                 TimingLog.log("sky_key.deliver_reused", since: deliverStart)
             } catch {
                 teardownFocusSessionLocked()
@@ -502,7 +513,7 @@ enum SkyKeyboardDispatcher {
             TimingLog.log("sky_key.key_window", since: keyStart)
             let deliverStart = TimingLog.now()
             try delivery.check()
-            try body()
+            try send()
             TimingLog.log("sky_key.deliver", since: deliverStart)
         } catch {
             try? spi.endSyntheticTargetFocus(focusContext)
