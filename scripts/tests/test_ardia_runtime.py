@@ -31,6 +31,43 @@ class BrowserRuntime(unittest.TestCase):
 
         self.api._run = run
 
+    def test_peek_never_borrows_a_personal_tab_or_returns_a_changed_target(self):
+        peek = {"action":"peek", "urls":["https://example.test/items"]}
+        owned = {"tabId":"t2", "targetId":"owned", "openedBySession":True, "active":True}
+        for inventory in [[], [dict(owned, openedBySession=False)], [dict(owned, active=False)],
+                          [owned, dict(owned, tabId="t3", targetId="foreign", openedBySession=False)]]:
+            self.api._session_tabs = lambda: self.api._owned_rows(inventory)
+            result = self.api.handle(peek)
+            self.assertTrue(result["isError"])
+            self.assertEqual(result["_meta"]["godspeed/delivery_state"], "not_sent")
+            self.assertEqual(self.executions, [])
+        inventories = iter([[owned], [dict(owned, targetId="recycled")]])
+        self.api._session_tabs = lambda: self.api._owned_rows(next(inventories))
+        result = self.api.handle(peek)
+        self.assertTrue(result["isError"])
+        self.assertNotIn("OK", str(result))
+        click = {"action":"click","index":1}
+        self.assertTrue(self.api.handle(click)["isError"])
+        self.assertTrue(self.api.handle_batch({"steps":[click]})["isError"])
+        self.assertEqual(self.executions, [["read-urls", "https://example.test/items"]])
+        self.api._session_tabs = lambda: self.api._owned_rows([owned])
+        self.assertFalse(self.api.handle(peek)["isError"])
+
+    def test_visibility_options_never_reach_single_or_batched_browser_commands(self):
+        for bad in [{"action":"type","text":"--show"},
+                    {"action":"fill_field","label":"Name","text":"--show=true"},
+                    {"action":"click","label":"  --here  "},
+                    {"action":"go","url":"--new-tab"},
+                    {"action":"read","find":"--session"},
+                    {"action":"select","index":1,"option":"--cdp=1"},
+                    {"action":"upload","index":1,"files":["--show"]}]:
+            self.assertTrue(self.api.handle(bad)["isError"], bad)
+            reply = self.api.handle_batch({"steps":[{"action":"click","index":1},bad]})
+            self.assertTrue(reply["isError"], bad)
+            self.assertEqual(reply["structuredContent"]["completed_steps"], 0)
+        self.assertEqual(self.executions, [])
+        self.assertFalse(self.api.handle({"action":"type","text":"Explain --show in prose"})["isError"])
+
     def test_interactive_batch_accepts_more_than_twenty_steps(self):
         # The old 20-step interactive cap forced a call round trip (about 330 ms
         # measured) per extra action. Interactive batches now share the replay
@@ -2052,7 +2089,8 @@ class CliEnvironment(unittest.TestCase):
     def test_background_cli_never_inherits_show_or_retarget_variables(self):
         unsafe = {"AGENT_BROWSER_SHOW_TAB": "1", "ARDIA_PORT": "1", "ARDIA_WS": "x", "ARDIA_CDP_URL": "x",
                   "AGENT_BROWSER_CDP": "x", "ARDIA_DATA_DIR": "x", "ARDIA_SESSION": "x",
-                  "AGENT_BROWSER_SESSION": "x"}
+                  "AGENT_BROWSER_SESSION": "x", "AGENT_BROWSER_NAMESPACE": "x",
+                  "AGENT_BROWSER_WS": "x", "AGENT_BROWSER_PORT": "1"}
         spec = importlib.util.spec_from_file_location("adapter_env", ADAPTER)
         api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(api)

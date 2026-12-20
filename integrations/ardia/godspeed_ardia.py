@@ -475,7 +475,8 @@ def _wait_budget(argv):
 # selects, the others would point the adapter at a different browser or session. A background job
 # must never inherit them from whatever shell started the proxy.
 _UNSAFE_ENV = frozenset({"AGENT_BROWSER_SHOW_TAB", "ARDIA_PORT", "ARDIA_WS", "ARDIA_CDP_URL",
-                         "AGENT_BROWSER_CDP", "ARDIA_DATA_DIR", "ARDIA_SESSION", "AGENT_BROWSER_SESSION"})
+                         "AGENT_BROWSER_CDP", "ARDIA_DATA_DIR", "ARDIA_SESSION", "AGENT_BROWSER_SESSION",
+                         "AGENT_BROWSER_NAMESPACE", "AGENT_BROWSER_WS", "AGENT_BROWSER_PORT"})
 
 
 def _cli_env():
@@ -623,6 +624,17 @@ _TARGET_FIELDS = {
 }
 
 
+# Ardia handles these options globally, including inside a batch. Reject
+# entire option-shaped values before any earlier step can send input.
+_SESSION_OPTIONS = frozenset({"--show", "--here", "--new-tab", "--session", "--namespace",
+                              "--port", "--cdp", "--ws", "--pin-tab", "--no-pin-tab",
+                              "--profile", "--cdp-session", "--target"})
+
+
+def _session_option(value):
+    return value.strip().partition("=")[0] in _SESSION_OPTIONS
+
+
 def _arguments_valid(args):
     """Reject ambiguous targets, invalid waits and non-finite numeric coercions before any action."""
     if not isinstance(args, dict) or not isinstance(args.get("action"), str):
@@ -643,7 +655,7 @@ def _arguments_valid(args):
             return False
     for name in ("text", "label", "url", "ref", "to_ref", "key", "direction", "option", "find", "find_exact",
                  "condition", "url_contains", "state", "mouse_button", "role"):
-        if name in args and (not isinstance(args[name], str) or "\0" in args[name]):
+        if name in args and (not isinstance(args[name], str) or "\0" in args[name] or _session_option(args[name])):
             return False
     if action == "fill_field" and args.get("replace") is False:
         return False
@@ -668,7 +680,8 @@ def _arguments_valid(args):
         return False
     for name in ("urls", "files", "modifiers"):
         if name in args and (not isinstance(args[name], list) or not all(
-                isinstance(value, str) and value.strip() and "\0" not in value for value in args[name])):
+                isinstance(value, str) and value.strip() and "\0" not in value and not _session_option(value)
+                for value in args[name])):
             return False
     if "timeout" in args:
         value = args["timeout"]
@@ -695,12 +708,11 @@ def _arguments_valid(args):
     return True
 
 
-def validate_document_order(steps):
+def validate_document_order(steps, *, needs_target=False):
     """Validate tab lifetimes and return the final explicitly selected tab, if known."""
     selected = None
     changed = set()
     closed = set()
-    needs_target = False
     for index, step in enumerate(steps, 1):
         if not isinstance(step, dict):
             raise ValueError(f"Step {index} is not an object.")
@@ -717,7 +729,7 @@ def validate_document_order(steps):
             selected = tab
             needs_target = False
         elif needs_target and action not in ("tabs", "peek") and not (action=="close_tab" and tab is not None):
-            raise ValueError(f"Step {index} needs a new or explicitly selected tab after close.")
+            raise ValueError(f"Step {index} needs a new or explicitly selected tab after close or a lost selection.")
         if (selected in changed or None in changed) and {"ref", "index", "to_ref", "to_index"} & step.keys():
             raise ValueError(f"Step {index} uses an element ref after navigation. Use a named target or read the new page first.")
         if action in {"open","new_tab","open_tab","go","navigate","back","forward","reload"}:
@@ -923,6 +935,7 @@ def tool_definition():
         **{k: {"type": "boolean"} for k in ("interactive", "full", "if_changed", "include_link_urls", "replace", "compact")},
         **{k: {"type": "array", "items": {"type": "string"}} for k in ("urls", "files", "modifiers")},
     }
+    properties["urls"]["description"] = "Peek reads up to six addresses from the selected owned tab. Open that site in this session first."
     properties["timeout"]["description"] = "Wait duration in seconds, up to 30. Values above 100 are milliseconds. With open or go, waits for load unless state is specified."
     properties["role"] = {"type": "string", "description": "Use with label to target an exact accessible name and role, for example button."}
     properties["ref"]["description"] = "Exact ref from read, including frame refs such as f1e7. Use instead of index."
@@ -1317,6 +1330,11 @@ def _dispatch_batch(args, *, validate_only, local_replay, cancelled, pending_ope
     with _session_turn() as stopped:
         if stopped:
             return refuse(stopped + " before browser dispatch.")
+        if _opened.get("lost_selection") and not (validate_only and pending_open):
+            try:
+                validate_document_order(steps, needs_target=True)
+            except ValueError as error:
+                return refuse(str(error))
         close_binding = {}
         # Bind an implicit close of the starting document before any input.
         # A tab created within this batch has no inventory ID yet.
@@ -1479,6 +1497,9 @@ def _dispatch_one(args, steps):
                 return _not_sent(str(error))
             tabs = "\n".join(f"{row['tabId']}{' (selected)' if row.get('active') else ''}" for row in rows)
             return _receipt({"isError": False, "content": [{"type": "text", "text": (tabs or "No owned tabs.") + "\n[via Ardia]"}]}, "not_sent")
+        if (_opened.get("lost_selection") and "tab_id" not in args
+                and action not in {"open", "new_tab", "open_tab", "peek"}):
+            return _not_sent("The previous tab changed during peek. Select an owned tab first.")
         if action == "close_tab" and "tab_id" not in args:
             # Close by identity even if the active tab changes after lookup.
             selected = _selected_tab_id()
@@ -1511,6 +1532,7 @@ def _dispatch_one(args, steps):
                     message = "Could not confirm the selected tab. No follow-up input was sent. List owned tabs."
                     return _receipt({"isError":True, "content":[{"type":"text","text":message}]},
                                     "outcome_unknown")
+                _opened.pop("lost_selection", None)
                 if action == "use_tab":
                     return _receipt({"isError":False, "content":[{"type":"text",
                                      "text":f"Selected owned tab {command[1]}. [via Ardia]"}]}, "verified")
@@ -1602,12 +1624,16 @@ def _handle(args, steps):
     content, failed, texts = [], False, []
     # Location and full-text lookups can issue separate CLI reads. Never
     # concatenate observations when the selected tab changes between them.
-    compound_read = (a in _READ_ACTIONS and len(steps) > 1) or (
+    # read-urls otherwise silently adopts the user's active tab in a fresh
+    # session. Require ownership on both sides of this single command too.
+    compound_read = a == "peek" or (a in _READ_ACTIONS and len(steps) > 1) or (
         a == "read" and args.get("find") and not args.get("interactive"))
     origin = args.get("tab_id")
     if compound_read and origin is None:
         origin = _selected_tab_id()
         if origin is None:
+            if a == "peek":
+                return _not_sent("Open the site in this session before using peek.")
             return _not_sent("Select one owned tab before a multi-command read.")
     prior_cleanup = _opened["any"]
     steps = _offscreen_open(steps)
@@ -1617,6 +1643,8 @@ def _handle(args, steps):
             texts.append("Lost the new tab before the next command. Check owned tabs.")
             failed = True
             break
+        if new_tab is not None:
+            _opened.pop("lost_selection", None)
         if index == 0 and a in ("open", "new_tab", "open_tab", "go", "navigate"):
             # An interrupted open may still have created a tab. Cleanup must
             # run even when the command's outcome is unknown.
@@ -1625,9 +1653,15 @@ def _handle(args, steps):
             return _capture(args)
         else:
             opening = index == 0 and a in ("open", "new_tab", "open_tab")
+            if a == "peek":
+                # If the tab disappears during read-urls, the CLI may have
+                # adopted another tab. Never send the next action there.
+                _opened["lost_selection"] = True
             code, out = _run(argv + ["--json"] if opening else argv)
             if compound_read and not _still_selected(origin):
                 return _not_sent("Read discarded because the original tab could not be confirmed.")
+            if a == "peek":
+                _opened.pop("lost_selection", None)
             if code == 0 and opening:
                 try:
                     opened = _command_data(out)
@@ -1885,6 +1919,7 @@ def close_session(*, expected_owner=None):
             _tab_targets.clear()
             SESSION = _new_session_id()
             _opened["any"] = False
+            _opened.pop("lost_selection", None)
             _ready.update(at=None, ok=False)
         return True
 

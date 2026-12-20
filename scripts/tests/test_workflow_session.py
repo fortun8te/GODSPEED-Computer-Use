@@ -18,6 +18,51 @@ runtime = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runtime
 spec.loader.exec_module(runtime)
 
+class ReplyWriterTests(unittest.TestCase):
+    def test_fifo_short_writes_complete_before_id_release(self):
+        from unittest.mock import patch
+        data = bytearray()
+        callbacks = []
+        def write(_, chunk):
+            data.extend(chunk[:3])
+            return len(chunk[:3])
+        with patch.object(runtime.os, "write", side_effect=write):
+            writer = runtime.ReplyWriter(-1)
+            for i in range(4):
+                writer({"id":i}, lambda: callbacks.append(bytes(data)))
+            self.assertTrue(writer.close())
+        self.assertEqual([json.loads(line)["id"] for line in data.splitlines()], list(range(4)))
+        self.assertEqual([b.count(b"\n") for b in callbacks], [1,2,3,4])
+
+    def test_stalled_frame_stays_charged_until_fully_written(self):
+        from unittest.mock import patch
+        for options in [dict(limit=19), dict(capacity=1)]:
+            started, release, failed = threading.Event(), threading.Event(), threading.Event()
+            def blocked(_, chunk):
+                started.set()
+                release.wait(2)
+                return len(chunk)
+            with patch.object(runtime.os, "write", side_effect=blocked):
+                writer = runtime.ReplyWriter(-1, **options)
+                writer.on_failure = failed.set
+                writer({"id":11})
+                self.assertTrue(started.wait(1))
+                writer({"id":12})
+                release.set()
+                self.assertTrue(failed.is_set())
+                self.assertFalse(writer.close())
+
+    def test_dead_pipe_or_invalid_json_retires_output_once(self):
+        for frame in [{"id":1}, {"id":float("nan")}]:
+            failed, released = threading.Event(), threading.Event()
+            writer = runtime.ReplyWriter(-1)
+            writer.on_failure = failed.set
+            writer(frame, released.set)
+            self.assertTrue(failed.wait(1))
+            self.assertFalse(writer.close())
+            self.assertFalse(released.is_set())
+
+
 class RetryGuardTests(unittest.TestCase):
     def test_loop_stop_and_read_reset(self):
         guard=runtime.RetryGuard()
