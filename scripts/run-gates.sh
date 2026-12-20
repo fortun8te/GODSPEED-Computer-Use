@@ -52,6 +52,10 @@ add_gate "scripts/skydive/test_check.py" \
   "scripts/skydive/test_check.py" \
   "$PY" -IB scripts/skydive/test_check.py
 
+add_gate "scripts/skydive/test_vendor_check.py" \
+  "scripts/skydive/test_vendor_check.py" \
+  "$PY" -IB scripts/skydive/test_vendor_check.py
+
 add_gate "integrations/local/test_ranker.py" \
   "integrations/local/test_ranker.py" \
   "$PY" -IB integrations/local/test_ranker.py

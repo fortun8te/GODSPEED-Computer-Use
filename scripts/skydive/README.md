@@ -64,6 +64,12 @@ The test runs the real Swift routing and switch validation against synthetic che
 
 ## Recurring review
 
-Run `python3 -IB scripts/skydive/review.py` to refresh the private review file at `~/.godspeed/research/upstream-status.json`. It checks Git references and runs the existing offline contracts. A new revision is a research lead. Keep the prior pin until reviewing the code. A check failure exits nonzero. The weekly routine is paused. Use the command on demand.
+Run `python3 -IB scripts/skydive/review.py` to refresh the private review file at `~/.godspeed/research/upstream-status.json`. It checks Git references and runs the existing offline contracts. A new revision is a research lead. Keep the prior pin until reviewing the code. A check failure exits nonzero.
+
+## Vendored recipes
+
+`vendor.json` records, for each recipe Godspeed adapted from Cua Driver, the local Swift files, the upstream commit and the blob hash of every upstream source file. `python3 -I vendor_check.py check` lists recipes whose upstream files changed, were added or removed since the pin, with a compare link (exit 0 none, 2 review, 1 failed). It reads Git metadata only. After a reviewed port, `python3 -I vendor_check.py pin RECIPE COMMIT` advances that recipe's pin in the same commit as the port.
+
+The daily `godspeed-ports` routine runs both checks, drafts worthwhile ports on a local `upstream/` branch in its own worktree, runs the gates there and writes a report under `~/.godspeed/research/upstream/`. Nothing it drafts is merged, pushed, signed or installed without the owner. See `docs/update-policy.md`.
 
 The expanded list covers [Doppio](https://github.com/bigai-nlco/Doppio), [GS1](https://github.com/bigai-nlco/GS1), [Qwen Live Harness](https://github.com/QwenLM/Qwen-Live-Harness), [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive), [Altitude](https://github.com/carbongotfound/altitude), [Opendive](https://github.com/BOT-HARI-01/opendive), [OpenSky](https://github.com/saadkamal/opensky) and [LocalDive](https://github.com/EschatiaLabs/localdive). See the [architecture review](../../docs/fast-paths.md).
