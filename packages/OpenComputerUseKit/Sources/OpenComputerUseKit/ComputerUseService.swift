@@ -2720,6 +2720,9 @@ public final class ComputerUseService {
         }
         if let windowID = Self.requiredWindowID {
             try requireBoundFocusedWindow(in: snapshot)
+            // This route reads no state back, so the retained focused control is the only evidence.
+            let focused = Self.focusedElement(pid: snapshot.app.pid)
+            let before = focused.flatMap(KeyEffectOracle.state(of:))
             if keyMethod == .auto, (try? ForegroundApplication.pid()) == snapshot.app.pid {
                 try InputSimulation.pressKey(key, pid: snapshot.app.pid)
             } else {
@@ -2728,6 +2731,10 @@ public final class ComputerUseService {
                     key: key,
                     allowMenuEquivalent: false
                 )
+            }
+            if let before, let focused,
+               KeyEffectOracle.confirm(before: before, read: { KeyEffectOracle.state(of: focused) }) {
+                return .text("ok, the focused control changed", deliveryState: .verified)
             }
             return .text("ok")
         }
