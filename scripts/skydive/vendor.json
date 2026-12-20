@@ -8,10 +8,10 @@
       "local": [
         "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/SkyLightSPI.swift"
       ],
-      "commit": "b8a0f32a06c75225ba24ebb5ab14f6507fa90d15",
+      "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
       "upstream": {
-        "libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs": "97a41a1854880f25ce327daa9fd6b8f45ebc9311",
-        "libs/cua-driver/rust/crates/platform-macos/src/input/input_source.rs": null
+        "libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs": "7c23cf4f4bce911a7ed360b67cf51d11f17b7119",
+        "libs/cua-driver/rust/crates/platform-macos/src/input/input_source.rs": "faee404a896387430f78b49892f42b2a862c1a3f"
       }
     },
     {
@@ -20,11 +20,11 @@
       "local": [
         "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/SkyClickSimulation.swift"
       ],
-      "commit": "b8a0f32a06c75225ba24ebb5ab14f6507fa90d15",
+      "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
       "upstream": {
-        "libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs": "4c8df07f192c862f98aa6b0bc6bc6dde1dd431a6",
-        "libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs": "4d4726ca04eb3ee505e8b420c6596719f9377c3e",
-        "libs/cua-driver/rust/crates/platform-macos/src/input/appkit_activation.rs": null
+        "libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs": "1494c35035e82a487ac6a3a5774e34c0b5561315",
+        "libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs": "d190554af4f60797b5d5f5e76719b986aa1c96b8",
+        "libs/cua-driver/rust/crates/platform-macos/src/input/appkit_activation.rs": "8e646f8507596cb97e53d3b55de251664b6594b4"
       }
     },
     {
@@ -33,12 +33,12 @@
       "local": [
         "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/SkyKeyboardSimulation.swift"
       ],
-      "commit": "b8a0f32a06c75225ba24ebb5ab14f6507fa90d15",
+      "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
       "upstream": {
-        "libs/cua-driver/rust/crates/platform-macos/src/input/keyboard.rs": "be0366cc419323dd8a3e44b438f9c99e30c73146",
-        "libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs": null,
-        "libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs": "7e67209e5547def6118af299d271a017dd446332",
-        "libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs": "6649bdf92183288cc7e27d19073bbd627d8b1901"
+        "libs/cua-driver/rust/crates/platform-macos/src/input/keyboard.rs": "9f9dfa4239008a0cb835231d585b4cdfa874844c",
+        "libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs": "17732ff729bda40387a367090c9577d7480e29dc",
+        "libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs": "0b32b767c936967a8f61b59f987fa2265024247c",
+        "libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs": "b25e84674419d543d7b96feba451c93db38ec0ac"
       }
     },
     {

@@ -138,6 +138,7 @@ enum SkyClickDispatcher {
         // always below one billion. Keep the same narrow raw-field range;
         // WindowServer does not publish field 58's accepted width.
         let clickGroupID = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
+        let transport = SkyClickTransport.current()
 
         // Prepare and stamp releases before taking focus or pressing. A later
         // allocation, expired lease or cancellation cannot leave a button held.
@@ -170,16 +171,15 @@ enum SkyClickDispatcher {
                 try requireUsableComputerUseSession()
                 try validate(target: target)
             }, post: { event in
-                // The current Cua Driver Chromium recipe deliberately posts through
-                // both channels: SkyLight reaches Chromium/Catalyst while the public
-                // path preserves AppKit compatibility. This is one dispatch policy,
-                // not a retry after an observed failure.
+                // One transport per event. Cua Driver found that an AppKit target
+                // receives both copies of a dual post, so one press arrived twice.
+                // The legacy dual post stays behind its kill switch.
                 try spi.postToPid(event, pid: target.pid, delivery: delivery)
-                event.postToPid(target.pid)
+                if transport == .skyLightAndPublic { event.postToPid(target.pid) }
             }, release: { event in
                 guard liveWindowOwnedBy(windowID: target.windowID, pid: target.pid) else { return }
                 spi.releaseMouseToPid(event, pid: target.pid)
-                event.postToPid(target.pid)
+                if transport == .skyLightAndPublic { event.postToPid(target.pid) }
             }, delayScale: InputTiming.skyClickDelayScale)
         } catch {
             if let focusContext {
@@ -307,4 +307,20 @@ enum SkyClickDispatcher {
         try spi.setWindowLocation(event, point: windowPoint)
     }
 
+}
+
+/// How each sky_click event is handed to WindowServer. Adapted from Cua Driver
+/// (MIT, `post_route` and `MousePostMode::SkyLightPreferred` in input/mouse.rs at eb0f4453).
+enum SkyClickTransport: Equatable {
+    /// Each event exactly once, through SkyLight. The default.
+    case skyLight
+    /// The earlier recipe: SkyLight, then the public API again. AppKit sees the event twice.
+    case skyLightAndPublic
+
+    static let dualPostEnvironmentKey = "OPEN_COMPUTER_USE_SKY_CLICK_DUAL_POST"
+
+    static func current(environment: [String: String] = ProcessInfo.processInfo.environment) -> SkyClickTransport {
+        let raw = environment[dualPostEnvironmentKey]?.lowercased()
+        return ["1", "true", "on", "yes"].contains(raw ?? "") ? .skyLightAndPublic : .skyLight
+    }
 }
