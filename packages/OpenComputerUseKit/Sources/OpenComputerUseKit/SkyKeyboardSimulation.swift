@@ -344,7 +344,8 @@ enum SkyKeyboardDispatcher {
         target: SkyKeyboardTarget,
         key: String,
         spi: SkyLightSPI = .shared,
-        allowMenuEquivalent: Bool = true
+        allowMenuEquivalent: Bool = true,
+        beforeKey: () throws -> Void = {}
     ) throws -> Bool {
         // Reject bad key specs before touching the target's focus state.
         let parsed = try KeyPressParser.parse(key)
@@ -359,6 +360,7 @@ enum SkyKeyboardDispatcher {
                 return
             }
 
+            try beforeKey()
             try InputSimulation.pressKey(key, pid: recipient, authenticated: true, delivery: delivery)
         }
         return reportedDisabled

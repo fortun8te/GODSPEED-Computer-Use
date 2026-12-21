@@ -311,7 +311,7 @@ final class BatchResumeTests: XCTestCase {
         let work = try BatchResume.steps(of: checkpoint(window: nil), values: [:])
         XCTAssertEqual(try validatedQueryWindowID(work[0].arguments["window_id"]), 42)
         XCTAssertThrowsError(try BatchResume.steps(of: checkpoint(window: 43), values: [:])) { error in
-            guard case ComputerUseError.windowChanged(42, _) = error else { return XCTFail("\(error)") }
+            guard case ComputerUseError.windowChanged(42, _, _) = error else { return XCTFail("\(error)") }
         }
     }
 
@@ -427,10 +427,10 @@ final class BatchResumeTests: XCTestCase {
             processLaunchDate: start))
         try BatchResume.check(record, now: start, liveProcessID: 7, liveWindowID: 42, liveProcessLaunchDate: start)
         XCTAssertThrowsError(try BatchResume.check(record, now: start, liveProcessID: 7, liveWindowID: 43)) { error in
-            guard case ComputerUseError.windowChanged(42, _) = error else { return XCTFail("\(error)") }
+            guard case ComputerUseError.windowChanged(42, _, _) = error else { return XCTFail("\(error)") }
         }
         XCTAssertThrowsError(try BatchResume.check(record, now: start, liveProcessID: 8, liveWindowID: 42)) { error in
-            guard case ComputerUseError.windowChanged(42, _) = error else { return XCTFail("\(error)") }
+            guard case ComputerUseError.windowChanged(42, _, _) = error else { return XCTFail("\(error)") }
         }
     }
 

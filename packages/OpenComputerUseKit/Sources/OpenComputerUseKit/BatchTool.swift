@@ -471,6 +471,11 @@ enum BatchTool {
                 }
             }
             if rawTool == nil {
+                // A control plus text reads as "write this there", but was run as a click that dropped the text.
+                if object["text"] != nil, object["label"] != nil || object["element_index"] != nil,
+                   !["key", "path", "value"].contains(where: { object[$0] != nil }) {
+                    throw ComputerUseError.invalidArguments("step \(number) names a control and text but no tool. To put the text in that field use set_value with label and value; to press it use click with label only.")
+                }
                 if object["key"] != nil { rawTool = "press_key" }
                 else if object["text"] != nil, object["label"] == nil, object["element_index"] == nil { rawTool = "type_text" }
                 else if object["path"] is String, (object["path"] as? String)?.contains(">") == true { rawTool = "press_menu" }

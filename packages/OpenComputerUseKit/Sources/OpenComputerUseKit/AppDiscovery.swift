@@ -344,6 +344,19 @@ enum AppDiscovery {
         return byName.count == 1 ? byName[0] : nil
     }
 
+    private static let releaseChannels = ["alpha", "beta", "canary", "dev", "insiders", "nightly", "preview"]
+
+    /// "T3 Code" for a running "T3 Code (Beta)". Only a known channel word counts, and only when one app fits.
+    private static func releaseChannelIndex(of candidates: [ResolutionCandidate], matching query: String) -> Int? {
+        guard !query.isEmpty else { return nil }
+        let matches = candidates.indices.filter { index in
+            candidates[index].isRegularApp && releaseChannels.contains {
+                candidates[index].name.caseInsensitiveCompare("\(query) (\($0))") == .orderedSame
+            }
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     static func bestResolutionIndex(of candidates: [ResolutionCandidate], matching query: String) -> Int? {
         var best: (rank: Int, index: Int)?
 
@@ -375,7 +388,7 @@ enum AppDiscovery {
             }
         }
 
-        return best?.index
+        return best?.index ?? releaseChannelIndex(of: candidates, matching: query)
     }
 
     private static func userFacingRunningApps() -> [RunningAppDescriptor] {

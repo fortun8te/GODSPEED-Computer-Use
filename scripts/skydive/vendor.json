@@ -20,10 +20,10 @@
       "local": [
         "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/SkyClickSimulation.swift"
       ],
-      "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
+      "commit": "5a345cf220248d37fb42f7bde61f7061b68f23f0",
       "upstream": {
-        "libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs": "1494c35035e82a487ac6a3a5774e34c0b5561315",
-        "libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs": "d190554af4f60797b5d5f5e76719b986aa1c96b8",
+        "libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs": "1ca42cc682ba77a3ed786ea172928f66ef1841ca",
+        "libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs": "1de361d706363872d2e0a0d960f2e18896301415",
         "libs/cua-driver/rust/crates/platform-macos/src/input/appkit_activation.rs": "8e646f8507596cb97e53d3b55de251664b6594b4"
       }
     },

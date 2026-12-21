@@ -226,6 +226,10 @@ enum ArgumentNormalizer {
             let example = correctedExample(tool: tool, arguments: arguments, app: app)
             return "\(tool) needs \(need.text). Example: \(tool) \(example)"
         }
+        // The target was ignored: the text went to whatever had focus while the receipt named the control.
+        if tool == "type_text", ["label", "labels", "element_index"].contains(where: { isPresent(arguments[$0], allowsEmpty: false) }) {
+            return "type_text types into the focused field and takes no label or element_index. Nothing was typed. Use set_value with label and value to fill that field, or click it first and send type_text with text only."
+        }
         return nil
     }
 

@@ -1253,7 +1253,7 @@ public final class ComputerUseService {
         let snapshot = try snapshotForAction(app: query, elementIndex: elementIndex)
         let button = MouseButtonKind(rawValue: mouseButton.lowercased()) ?? .left
         if elementIndex == nil, !snapshot.observation.includeScreenshot {
-            throw ComputerUseError.stateUnavailable(SnapshotObservationOptions.screenshotOmittedNote + "; request a screenshot before screenshot-coordinate actions")
+            throw ComputerUseError.notSent(SnapshotObservationOptions.screenshotOmittedNote + "; request a screenshot before screenshot-coordinate actions. Nothing was sent.")
         }
         if snapshot.mode == .fixture {
             guard clickMethod == .auto || (strict && requestedMethod == .auto) else {
@@ -1625,7 +1625,7 @@ public final class ComputerUseService {
                 }
             }
             guard !StrictBackground.enabled(), Self.requiredWindowID == nil else {
-                throw ComputerUseError.backgroundUnsupported("No accessibility page action or usable page button in this scroll area.")
+                throw ComputerUseError.backgroundUnsupported("No accessibility page action or usable page button in this scroll area. Try press_key Page_Down or Page_Up with key_method sky_key.")
             }
             guard let point = try globalPoint(for: record, snapshot: snapshot) else {
                 throw ComputerUseError.notSent("element \(elementIndex) has no scrollable frame")
@@ -1950,7 +1950,7 @@ public final class ComputerUseService {
         let recoveryPolicy = dragActionSnapshotRecoveryPolicy(for: deliveryPath)
         let snapshot = try currentSnapshot(for: query, recoveryPolicy: recoveryPolicy)
         guard snapshot.observation.includeScreenshot else {
-            throw ComputerUseError.stateUnavailable(SnapshotObservationOptions.screenshotOmittedNote + "; request a screenshot before screenshot-coordinate actions")
+            throw ComputerUseError.notSent(SnapshotObservationOptions.screenshotOmittedNote + "; request a screenshot before screenshot-coordinate actions. Nothing was sent.")
         }
         if snapshot.mode == .fixture {
             guard modifiers.isEmpty else {
@@ -2162,7 +2162,7 @@ public final class ComputerUseService {
                 return .text("ok")
             }
             guard canTypeTextUsingKeyboardFallback(on: focused) else {
-                throw ComputerUseError.stateUnavailable("Focus an editable field in the observed window before typing.")
+                throw ComputerUseError.notSent("Nothing was typed. Focus an editable field in the observed window before typing.")
             }
             try requireCurrentTextFocus(focused, pid: snapshot.app.pid)
             try InputSimulation.typeTextWithSkyLight(text, windowID: windowID, pid: snapshot.app.pid)
@@ -2719,17 +2719,28 @@ public final class ComputerUseService {
             return try nativeClipboard(action, snapshot: snapshot, query: query, keyMethod: keyMethod)
         }
         if let windowID = Self.requiredWindowID {
-            try requireBoundFocusedWindow(in: snapshot)
+            let focus = pinnedKeyFocus(in: snapshot, windowID: windowID)
+            let foreground = try? ForegroundApplication.pid()
+            guard PinnedKeyFocus.allowsWindowAddressedKey(focus, targetPID: snapshot.app.pid, foregroundPID: foreground) else {
+                throw windowBindingError(windowID, advice: focus.advice(windowID: windowID))
+            }
             // This route reads no state back, so the retained focused control is the only evidence.
             let focused = Self.focusedElement(pid: snapshot.app.pid)
             let before = focused.flatMap(KeyEffectOracle.state(of:))
-            if keyMethod == .auto, (try? ForegroundApplication.pid()) == snapshot.app.pid {
+            if keyMethod == .auto, focus == .confirmed, foreground == snapshot.app.pid {
                 try InputSimulation.pressKey(key, pid: snapshot.app.pid)
             } else {
                 try SkyKeyboardDispatcher.pressKey(
                     target: SkyKeyboardTarget(windowID: windowID, pid: snapshot.app.pid),
                     key: key,
-                    allowMenuEquivalent: false
+                    allowMenuEquivalent: false,
+                    // The window was made key a moment ago. If the app put the keyboard elsewhere, send nothing.
+                    beforeKey: {
+                        let now = self.pinnedKeyFocus(in: snapshot, windowID: windowID)
+                        if now == .elsewhere {
+                            throw self.windowBindingError(windowID, advice: now.advice(windowID: windowID))
+                        }
+                    }
                 )
             }
             if let before, let focused,
@@ -3378,8 +3389,38 @@ public final class ComputerUseService {
                 throw error
             }
         }
-        return try currentSnapshot(for: query, needScreenshot: elementIndex == nil, recoveryPolicy: recoveryPolicy,
-                                   requireStableBounds: requireStableBounds)
+        let snapshot = try currentSnapshot(for: query, needScreenshot: elementIndex == nil, recoveryPolicy: recoveryPolicy,
+                                           requireStableBounds: requireStableBounds)
+        return try elementIndex.map { try snapshotShowing($0, in: snapshot, query: query) } ?? snapshot
+    }
+
+    /// A short read (a small max_tree_nodes) replaces the one that showed element N, and N was then reported as
+    /// gone although the control was still there. Read the same window in full once before deciding.
+    private func snapshotShowing(_ elementIndex: String, in snapshot: AppSnapshot, query: String) throws -> AppSnapshot {
+        guard Self.requiredRefGeneration == nil, snapshot.mode != .fixture,
+              let index = Int(elementIndex), let windowID = snapshot.observedWindowID,
+              ElementNumbering.needsWiderRead(
+                  index: index, shown: snapshot.elements[index] != nil, highWater: snapshot.numberingHighWater,
+                  complete: DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n"))) else { return snapshot }
+        let numbering = ElementNumbering.forApp(pid: snapshot.app.pid)
+        guard numbering.holds(index) else { return snapshot }
+        let known = numbering.remembered(index)
+        try RequestCancellation.check(delivery: .notSent)
+        guard let wide = try? SnapshotBuilder.build(
+                  for: snapshot.app, treeLimits: AccessibilityTreeLimits.defaults.replacing(maxNodeCount: 5000),
+                  recoveryPolicy: .readOnly,
+                  observation: SnapshotObservationOptions(includeAX: true, includeScreenshot: false), windowID: windowID),
+              wide.observedWindowID == windowID, let window = wide.windowElement,
+              let observed = snapshot.windowElement, CFEqual(window, observed),
+              wide.windowBounds == snapshot.windowBounds,
+              let record = wide.elements[index] else { return snapshot }
+        // Same element, new name: a list that recycles its rows. The caller meant the old name.
+        if let label = known?.label, SmartSteps.name(of: record) != label {
+            throw ComputerUseError.elementGone(ElementNumbering.goneMessage(index: elementIndex, role: known?.role, label: label))
+        }
+        // Keep it for the rest of this action, unless that would drop a screenshot the caller can still use.
+        if !snapshot.observation.includeScreenshot { rememberSnapshot(wide, for: query) }
+        return wide
     }
 
     private func registerTargetedElement(record source: ElementRecord, context: TargetedAX.WindowContext,
@@ -3407,21 +3448,29 @@ public final class ComputerUseService {
         return dict
     }
 
-    private func windowBindingError(_ id: CGWindowID, reason: String? = nil, line: UInt = #line) -> ComputerUseError {
+    private func windowBindingError(_ id: CGWindowID, reason: String? = nil, advice: String? = nil,
+                                    line: UInt = #line) -> ComputerUseError {
         let detail = inputFallbackDebugEnabled(environment: RequestConfiguration.environment)
             ? "ComputerUseService.swift:\(line)" + (reason.map { " " + $0 } ?? "") : nil
-        return .windowChanged(id, detail: detail)
+        return .windowChanged(id, detail: detail, advice: advice)
+    }
+
+    private func pinnedKeyFocus(in snapshot: AppSnapshot, windowID: CGWindowID) -> PinnedKeyFocus {
+        guard let window = snapshot.windowElement else { return .unreadable }
+        let appElement = AXUIElementCreateApplication(snapshot.app.pid)
+        AXUIElementSetMessagingTimeout(appElement, AppTiming.messagingTimeout(pid: snapshot.app.pid, fixed: 0.2))
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &value)
+        let matches = value.map { CFEqual($0, window) } == true
+            && SkyLightSPI.shared.windowID(for: window) == windowID
+        return PinnedKeyFocus.classify(status: status, isPinnedWindow: matches)
     }
 
     private func requireBoundFocusedWindow(in snapshot: AppSnapshot) throws {
         guard let windowID = Self.requiredWindowID else { return }
-        let appElement = AXUIElementCreateApplication(snapshot.app.pid)
-        AXUIElementSetMessagingTimeout(appElement, AppTiming.messagingTimeout(pid: snapshot.app.pid, fixed: 0.2))
-        guard let window = snapshot.windowElement,
-              let focused = Self.elementAttribute(appElement, kAXFocusedWindowAttribute),
-              CFEqual(focused, window),
-              SkyLightSPI.shared.windowID(for: focused) == windowID else {
-            throw windowBindingError(windowID)
+        let focus = pinnedKeyFocus(in: snapshot, windowID: windowID)
+        guard focus == .confirmed else {
+            throw windowBindingError(windowID, advice: focus.advice(windowID: windowID))
         }
     }
 
@@ -3430,7 +3479,7 @@ public final class ComputerUseService {
         guard let window = snapshot.windowElement,
               let focused = Self.currentInputFocus(pid: snapshot.app.pid),
               SnapshotBuilder.belongsToWindow(focused, window: window) else {
-            throw ComputerUseError.stateUnavailable("There is no confirmed input focus in the observed window.")
+            throw ComputerUseError.notSent("There is no confirmed input focus in the observed window, so nothing was sent.")
         }
         return focused
     }
@@ -3491,7 +3540,10 @@ public final class ComputerUseService {
                 // Retry the same root and bounds once without binding to a replacement.
                 try RequestCancellation.check(delivery: .notSent)
                 if let reason = try observedWindowRejection() {
-                    throw windowBindingError(windowID, reason: reason)
+                    var minimized: CFTypeRef?
+                    _ = AXUIElementCopyAttributeValue(observedWindow, kAXMinimizedAttribute as CFString, &minimized)
+                    throw windowBindingError(windowID, reason: reason, advice: minimized as? Bool == true
+                        ? PinnedKeyFocus.minimizedAdvice(windowID: windowID) : nil)
                 }
             }
             return snapshot

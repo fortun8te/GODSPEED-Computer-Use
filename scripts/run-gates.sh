@@ -88,6 +88,10 @@ add_gate "scripts/tests test_workflow_session.py" \
   "scripts/tests/test_workflow_session.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_workflow_session.py'
 
+add_gate "scripts/tests test_stuck_detector.py" \
+  "scripts/tests/test_stuck_detector.py" \
+  "$PY" -IB scripts/tests/test_stuck_detector.py
+
 add_gate "scripts/tests test_saved_flows.py" \
   "scripts/tests/test_saved_flows.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_saved_flows.py'

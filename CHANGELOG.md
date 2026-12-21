@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Send a key pinned to a background window when its app reports no focused window. Such keys were refused as `WINDOW_CHANGED` with advice to read again, which could never help. Another focused window or sheet, a frontmost app and an app that does not answer are still refused, and the check repeats just before the key.
+- Say why a pinned window is refused when reading again will not help: another window has the keyboard, no window has it, or the window is minimized.
+- Keep element numbers usable after a short read. A small `max_tree_nodes` read made numbers from an earlier query report "gone" while the control was still there. Godspeed now reads that window in full once before deciding, and still refuses when the control has another name.
+- Refuse a batch step with a control and `text` but no tool. It ran as a click that dropped the text and reported `ok`.
+- Refuse `type_text` with a label or element index. The text went to whatever had focus while the receipt named the control.
+- Find an app without its release channel, such as "T3 Code" for "T3 Code (Beta)", when only one fits.
+- Report "not sent" instead of "outcome unknown" for three refusals that happen before any input.
+- Stop telling an agent it is stuck when a pinned key answers only `ok`, which says nothing about the screen.
+
 ## 2.2.3
 
 - Add zero-model instant chords to the local command router: next/previous tab, zoom in/out and reset zoom (English and Dutch) run through the existing verified handoff path with no model call, no screenshot and no pre-warm, mirroring the instant commands in the new Skydive clones.

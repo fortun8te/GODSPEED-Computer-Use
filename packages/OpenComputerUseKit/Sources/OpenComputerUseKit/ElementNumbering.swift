@@ -137,6 +137,19 @@ final class ElementNumbering: @unchecked Sendable {
         return number
     }
 
+    /// A read cut short does not show every element, so a missing number is not proof that its element is gone.
+    static func needsWiderRead(index: Int, shown: Bool, highWater: Int?, complete: Bool) -> Bool {
+        guard !shown, !complete, let highWater else { return false }
+        return index >= 0 && index < highWater
+    }
+
+    /// Whether this number still stands for an element (it was seen in one of the last few reads).
+    func holds(_ number: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[number] != nil
+    }
+
     private func remove(_ number: Int) {
         guard let entry = entries.removeValue(forKey: number) else { return }
         let hash = CFHash(entry.element)
