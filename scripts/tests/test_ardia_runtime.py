@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import threading
@@ -1897,6 +1898,83 @@ class BrowserRuntime(unittest.TestCase):
             with self.subTest(blocked=blocked):
                 with self.assertRaises(ValueError):
                     self.api.compile_batch_steps([blocked], isolated=False)
+
+
+class LeftoverSessions(unittest.TestCase):
+    """A killed Godspeed leaves a session behind. Enough of them stop Ardia from hiding new tabs."""
+    LISTING = ("Active sessions:\n  godspeed-111-0123456789\n  godspeed-222-abcdef0123\n  a-c5ffa919bf\n"
+               "  my-godspeed-333-0123456789\n  godspeed-444-short\n")
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("leftover_adapter", ADAPTER)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+        self.calls = []
+
+    def cli(self, fail=()):
+        def run(command, **options):
+            self.calls.append(command[2:])
+            return subprocess.CompletedProcess(command, int(any(name in command for name in fail)), self.LISTING, "")
+        return run
+
+    def test_only_dead_godspeed_sessions_close(self):
+        self.assertEqual(self.api.reap_dead_sessions(gone=lambda pid: pid != 222, run=self.cli()), 1)
+        self.assertEqual(self.calls, [["session", "list"], ["--session", "godspeed-111-0123456789", "close"]])
+
+    def test_own_session_and_failures_do_not_count(self):
+        self.api.SESSION = "godspeed-111-0123456789"
+        self.assertEqual(self.api.reap_dead_sessions(gone=lambda pid: True, run=self.cli(["godspeed-222-abcdef0123"])), 0)
+        self.assertNotIn(["--session", "godspeed-111-0123456789", "close"], self.calls)
+        def broken(command, **options):
+            raise subprocess.TimeoutExpired(command, 1)
+        self.assertEqual(self.api.reap_dead_sessions(gone=lambda pid: True, run=broken), 0)
+
+    def test_live_and_foreign_processes_are_kept(self):
+        self.assertFalse(self.api._process_gone(os.getpid()))
+        self.assertFalse(self.api._process_gone(1))
+
+    def open_with(self, viewport_codes, reaped):
+        codes = list(viewport_codes)
+        def run(argv, timeout=36, *, stdin=None):
+            self.calls.append(argv)
+            if argv[:2] == ["tab", "new"]:
+                return 0, json.dumps({"success": True, "data": {"tabId": "t7", "targetId": "A" * 32}})
+            if argv[:2] == ["set", "viewport"]:
+                return codes.pop(0), "slots are full"
+            return 0, "ok"
+        self.api._run = run
+        self.api.ardia_ready = lambda **_: True
+        self.api._still_selected = lambda tab_id: True
+        self.api.reap_dead_sessions = lambda: reaped
+        return self.api.handle({"action": "open", "url": "http://localhost/"})
+
+    def test_failed_hide_closes_the_empty_tab_and_loads_nothing(self):
+        result = self.open_with([1], 0)
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["_meta"]["godspeed/delivery_state"], "not_sent")
+        self.assertEqual(self.calls[-1], ["tab", "close", "t7"])
+        self.assertFalse(any(call[0] == "open" for call in self.calls))
+
+    def test_freed_slot_lets_the_open_continue(self):
+        result = self.open_with([1, 0], 2)
+        self.assertFalse(result["isError"])
+        self.assertIn(["open", "http://localhost/", "--no-changes"], self.calls)
+        self.assertNotIn(["tab", "close", "t7"], self.calls)
+
+    def test_failed_hide_in_a_batch_closes_the_empty_tab(self):
+        def run(argv, timeout=36, *, stdin=None):
+            self.calls.append(argv)
+            if argv[0] != "batch":
+                return 0, "ok"
+            return 1, json.dumps([{"success": True, "result": {"tabId": "t7", "targetId": "A" * 32}},
+                                  {"success": False, "result": None, "error": "slots are full"}])
+        self.api._run = run
+        self.api.ardia_ready = lambda **_: True
+        self.api.reap_dead_sessions = lambda: 0
+        result = self.api.handle_batch({"steps": [{"action": "open", "url": "http://localhost/"}, {"action": "read"}]})
+        self.assertTrue(result["isError"])
+        self.assertEqual(self.calls[-1], ["tab", "close", "t7"])
+        self.assertIn("empty tab was closed", result["content"][0]["text"])
 
 
 class LocalExtraction(unittest.TestCase):

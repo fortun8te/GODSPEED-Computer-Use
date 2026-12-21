@@ -31,6 +31,18 @@ public final class StdioMCPServer {
               let state = LeanOutput.stateText(of: result), let previous,
               HandoffTool.observedWindowID(in: state) != nil,
               state.utf8.count <= 100_000, previous.utf8.count <= 100_000 else { return result }
+        // The same text again says nothing new, also when it was cut to fit. Only a claim about a change needs both
+        // reads to be complete, so big windows no longer resend everything on each look.
+        if state == previous {
+            let header = state.split(separator: "\n", maxSplits: 3).prefix(3).joined(separator: "\n")
+            let cut = !DoneCheck.supportsAbsenceCheck(state) || state.contains("more lines cut")
+            let short = header + "\n" + AXStateDiff.noChangesMessage
+                + (cut ? " Parts that were cut there were not compared; use query to find a control in them." : "")
+            guard short.utf8.count < state.utf8.count else { return result }
+            return result.replacingContent(result.content.map {
+                ($0.dictionary["text"] as? String) == state ? .text(short) : $0
+            })
+        }
         for screen in [state, previous] {
             guard DoneCheck.supportsAbsenceCheck(screen), !screen.contains("more lines cut") else { return result }
         }

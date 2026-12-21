@@ -183,7 +183,7 @@ enum AppDiscovery {
 
     /// Electron apps that self-update (e.g. Discord) can leave a stale NSRunningApplication
     /// with processIdentifier == -1 while the real window owner runs under a live PID.
-    private static func resolvedPID(for app: NSRunningApplication) -> pid_t {
+    static func resolvedPID(for app: NSRunningApplication) -> pid_t {
         if app.processIdentifier > 0 { return app.processIdentifier }
         let targetName = appName(app)
         guard let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
@@ -201,7 +201,26 @@ enum AppDiscovery {
             }
             if fallback == nil { fallback = pidNum.int32Value }
         }
-        return fallback ?? app.processIdentifier
+        // No window to go by: the process that runs this app's executable.
+        return fallback ?? app.executableURL.flatMap { livePID(executable: $0.path) } ?? app.processIdentifier
+    }
+
+    /// The only live process of an executable. Two or more: nil, never a guess.
+    static func livePID(executable path: String, processes: () -> [(pid: pid_t, path: String)] = runningExecutables) -> pid_t? {
+        let matches = processes().filter { $0.pid > 0 && $0.path == path }
+        return matches.count == 1 ? matches[0].pid : nil
+    }
+
+    static func runningExecutables() -> [(pid: pid_t, path: String)] {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let filled = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard filled > 0 else { return [] }
+        return pids.prefix(Int(filled)).compactMap { pid in
+            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+            return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? (pid, String(cString: buffer)) : nil
+        }
     }
 
     static func policyBundleIdentifier(_ query: String) -> String? {

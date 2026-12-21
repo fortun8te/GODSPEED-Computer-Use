@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Land background mouse clicks in Electron apps. The gaps between click events had been cut to a fifth after a Chrome-only benchmark, and Discord then missed about half of the clicks while the reply said ok. The full gaps are back, at about 240 ms per click.
+- Stop the window border from flashing. It now stays lit across the pause between two actions and no longer pulses on each one.
+- Close browser sessions left behind by Godspeed processes that were killed. They filled Ardia's connection slots, and new tabs then stayed visible in the sidebar. A tab that cannot be hidden is now closed again before anything loads.
+- Answer a repeated read of an unchanged window in one line, also when the window is too big to show in full.
+- Type with real keys in web-based apps, refuse a line break there because Return can send a message, and find an app whose process ID macOS reports as -1.
 - Send a key pinned to a background window when its app reports no focused window. Such keys were refused as `WINDOW_CHANGED` with advice to read again, which could never help. Another focused window or sheet, a frontmost app and an app that does not answer are still refused, and the check repeats just before the key.
 - Say why a pinned window is refused when reading again will not help: another window has the keyboard, no window has it, or the window is minimized.
 - Keep element numbers usable after a short read. A small `max_tree_nodes` read made numbers from an earlier query report "gone" while the control was still there. Godspeed now reads that window in full once before deciding, and still refuses when the control has another name.

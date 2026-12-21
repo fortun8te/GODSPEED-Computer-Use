@@ -2080,7 +2080,10 @@ public final class ComputerUseService {
         if text.isEmpty, !replace { return try actionResult(for: query) }
         let pid = snapshot.app.pid
         // The field the keys will reach. It is read before and after the write, never from a cached snapshot.
-        let field = verifying ?? Self.currentInputFocus(pid: pid)
+        // A search box with suggestions gives the highlighted suggestion the focus. Its text is not the field's value.
+        let field = verifying ?? Self.currentInputFocus(pid: pid).flatMap {
+            ["AXStaticText", "AXRow", "AXCell", "AXMenuItem"].contains(self.stringValue(of: $0, attribute: kAXRoleAttribute) ?? "") ? nil : $0
+        }
         let directValue = field.map { isSettable(element: $0, attribute: kAXValueAttribute) } ?? false
         var delivered: ToolCallResult?
         let report = try ExactWriteCheck.run(
@@ -2142,9 +2145,18 @@ public final class ComputerUseService {
             enabled: enabled as? Bool, typingAllowed: canTypeTextUsingKeyboardFallback(on: element), replace: replace)
     }
 
+    /// Electron and other Chromium apps accept an accessibility write and report success, but the page's own editor
+    /// can ignore it: Discord's quick switcher stayed empty while real keys worked. No known field counts the same
+    /// way, because only a key window will show one. Their elements carry no web marker, so the app decides.
+    static func needsRealKeys(hasKnownField: Bool, webBasedApp: Bool) -> Bool { !hasKnownField || webBasedApp }
+
     /// A background app can name no focused field until its window is key. Make it key first, then look: the text only
     /// goes out when a field inside this window holds the keyboard.
     private func typeOnceWindowIsKey(_ text: String, windowID: CGWindowID, snapshot: AppSnapshot) throws -> ToolCallResult {
+        // Typed as a key, a line break is Return, which sends the message in a chat app.
+        guard !text.contains(where: \.isNewline) else {
+            throw ComputerUseError.notSent("This field takes real keys, and a line break would press Return, which can send a message. Nothing was typed. Type one line at a time and use press_key shift+Return between lines.")
+        }
         var field: AXUIElement?
         try SkyKeyboardDispatcher.typeText(
             target: SkyKeyboardTarget(windowID: windowID, pid: snapshot.app.pid), text: text, beforeKeys: {
@@ -2161,11 +2173,17 @@ public final class ComputerUseService {
                     throw ComputerUseError.notSent("No text field in window \(windowID) has the keyboard, so nothing was typed. Click the field or open it with its shortcut first, or use set_value.")
                 }
             })
-        let shown = Self.waitUntil(limit: 0.4) { () -> String? in
-            field.flatMap { self.stringValue(of: $0, attribute: kAXValueAttribute) }.flatMap { $0.contains(text) ? $0 : nil }
+        // Web editors store some typed spaces as non-breaking ones.
+        func plain(_ value: String) -> String { value.replacingOccurrences(of: "\u{a0}", with: " ") }
+        let shown = Self.waitUntil(limit: 0.6) { () -> String? in
+            field.flatMap { self.stringValue(of: $0, attribute: kAXValueAttribute) }.map(plain)
+                .flatMap { $0.contains(plain(text).trimmingCharacters(in: .whitespaces)) ? $0 : nil }
         }
         // Only a field holding exactly this text proves the whole result. Kept text around it is for the caller to judge.
+        let suggestion = field.map { ["AXStaticText", "AXRow", "AXCell", "AXMenuItem"].contains(self.stringValue(of: $0, attribute: kAXRoleAttribute) ?? "") } ?? false
         switch shown {
+        case _ where suggestion:
+            return .text("Typed. A suggestion under the field has the focus, so the field itself was not read back.", deliveryState: .acknowledged)
         case .some(let value) where value.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines):
             return .text("ok, the field holds the text", deliveryState: .verified)
         case .some:
@@ -2206,8 +2224,14 @@ public final class ComputerUseService {
         }
         if let windowID = Self.requiredWindowID {
             let focus = pinnedKeyFocus(in: snapshot, windowID: windowID)
-            if focus == .unfocused, PinnedKeyFocus.allowsWindowAddressedKey(
-                focus, targetPID: snapshot.app.pid, foregroundPID: try? ForegroundApplication.pid()) {
+            let known = focus == .confirmed ? try? requireBoundInputFocus(in: snapshot) : nil
+            // Selecting the old text just before a replace can leave this app looking frontmost for a moment, so a known
+            // web field takes keys either way. Without a known field the app must be in the background.
+            let mayType = known != nil || PinnedKeyFocus.allowsWindowAddressedKey(
+                focus, targetPID: snapshot.app.pid, foregroundPID: try? ForegroundApplication.pid())
+            if mayType, keyMethod != .auto || Self.needsRealKeys(
+                hasKnownField: known != nil,
+                webBasedApp: appHasLazyWebAccessibility(bundleURL: snapshot.app.runningApplication.bundleURL)) {
                 return try typeOnceWindowIsKey(text, windowID: windowID, snapshot: snapshot)
             }
             let focused = try requireBoundInputFocus(in: snapshot)

@@ -87,7 +87,7 @@ final class CursorWindowActivityTests: XCTestCase {
         XCTAssertEqual(first.center, second.center)
     }
 
-    func testOnlyWorkGetsARimAndPulsesPreserveItsStrength() throws {
+    func testOnlyWorkGetsARimAndItsStrengthIsSteady() throws {
         for passive in ["get_app_state", "query", "wait_for", "hover", "browser", "browser_batch"] {
             XCTAssertFalse(AgentWindowGlow.glowTools.contains(passive))
         }
@@ -98,24 +98,30 @@ final class CursorWindowActivityTests: XCTestCase {
         view.fade(to: 1, duration: 0, completion: nil)
         let rim = try XCTUnwrap(view.glowLayerForTesting.sublayers?.first)
         XCTAssertLessThan(rim.opacity, 0.75)
-        view.pulse()
-        let pulse = try XCTUnwrap(rim.animation(forKey: "actionPulse") as? CAKeyframeAnimation)
-        XCTAssertEqual((pulse.values?.last as? NSNumber)?.floatValue, rim.opacity)
         view.configure(windowSize: size, radius: 12, scale: 2,
                        appearance: .init(reducedMotion: true, highContrast: true))
-        XCTAssertNil(rim.animation(forKey: "actionPulse"))
         XCTAssertEqual(rim.opacity, 1)
     }
 
-    func testGlowPulseAnimatesOnlyWhenLit() throws {
-        let view = AgentGlowView(frame: .zero)
-        view.configure(windowSize: CGSize(width: 320, height: 200), radius: 12, scale: 2)
-        let rim = try XCTUnwrap(view.glowLayerForTesting.sublayers?.first)
-        view.pulse()
-        XCTAssertTrue(rim.animationKeys()?.isEmpty ?? true, "Unlit glow must not pulse.")
-        view.fade(to: 1, duration: 0, completion: nil)
-        view.pulse()
-        XCTAssertTrue(rim.animationKeys()?.contains("actionPulse") == true, "Lit glow should add a subtle action pulse.")
+    /// Agents act about once a second. The rim must outlive that gap and stay still, or it flashes.
+    func testTheRimStaysLitAndStillBetweenActions() throws {
+        XCTAssertGreaterThanOrEqual(AgentWindowGlowStage.linger, 1.5)
+        let id: CGWindowID = 987_653
+        let target = AgentGlowTarget(windowID: id, layer: 0, bounds: CGRect(x: 125, y: 120, width: 265, height: 190), element: nil)
+        var retirements = 0
+        let stage = AgentWindowGlowStage(target: target, readWindowInfo: { _ in [kCGWindowIsOnscreen as String: true] },
+                                         onFinished: { _ in retirements += 1 })
+        defer { stage.teardown() }
+        stage.light(target: target, held: false)
+        let number = try XCTUnwrap(stage.panelWindowNumber)
+        let view = try XCTUnwrap(stage.visiblePanel?.contentView as? AgentGlowView)
+        for _ in 0..<2 {
+            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            stage.light(target: target, held: false)
+            XCTAssertEqual(stage.panelWindowNumber, number, "the same rim, not a new one")
+            XCTAssertTrue(view.glowLayerForTesting.sublayers?.first?.animationKeys()?.isEmpty ?? true)
+        }
+        XCTAssertEqual(retirements, 0)
     }
 
     func testRecordLiveFrameUpdatesTrackerImmediately() {
@@ -249,15 +255,6 @@ final class CursorWindowActivityTests: XCTestCase {
         XCTAssertFalse(edges.fullScreen)
         XCTAssertTrue(CursorWindowActivityGeometry.exposedEdges(of: main, on: [main]).fullScreen)
         XCTAssertEqual(edges.inset(main, by: 2), CGRect(x: 0, y: 2, width: 1438, height: 896))
-    }
-
-    func testReducedMotionRimDoesNotPulse() throws {
-        let view = AgentGlowView(frame: .zero)
-        view.configure(windowSize: CGSize(width: 350, height: 240), radius: 12, scale: 2,
-                       appearance: .init(reducedMotion: true))
-        view.fade(to: 1, duration: 0, completion: nil)
-        view.pulse()
-        XCTAssertTrue(try XCTUnwrap(view.glowLayerForTesting.sublayers?.first).animationKeys()?.isEmpty ?? true)
     }
 
     func testFadeReacquisitionAndOffscreenRetirement() throws {

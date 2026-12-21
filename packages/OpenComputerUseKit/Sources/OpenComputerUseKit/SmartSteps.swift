@@ -808,7 +808,7 @@ enum SmartSteps {
                     }
                 }
                 let info = Bundle(url: appURL)?.infoDictionary
-                return try showWindow(of: name, pid: running.processIdentifier, launching: !running.isFinishedLaunching,
+                return try showWindow(of: name, pid: AppDiscovery.resolvedPID(for: running), launching: !running.isFinishedLaunching,
                                       documentApp: AppWindowPresence.isDocumentApp(info: info)) {
                     try openWorkspace { done in
                         NSWorkspace.shared.openApplication(at: appURL, configuration: quietConfiguration()) { _, error in done(error) }

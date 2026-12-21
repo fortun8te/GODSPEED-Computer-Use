@@ -124,6 +124,12 @@ final class LocalRoutingTests: XCTestCase {
             XCTAssertEqual(read(next,first,args.merging(override) { _,r in r }),next)
         }
         XCTAssertEqual(read(next,first,[:]),next)
+        // A repeat of a read that was cut to fit is short, and says what was not compared.
+        let cutRead = first + "\n[Accessibility tree truncated: too long]"
+        let repeated = read(cutRead, cutRead, args)
+        XCTAssertLessThan(repeated.count, cutRead.count / 3)
+        XCTAssertTrue(repeated.contains("not compared"))
+        XCTAssertEqual(read(cutRead, cutRead, ["diff": false]), cutRead)
         for unsafe in [first.replacingOccurrences(of:"pid 111",with:"pid 222"),
                        first.replacingOccurrences(of:"ID: 12",with:"ID: 13"),
                        first + "\n[Accessibility tree truncated: too long]",

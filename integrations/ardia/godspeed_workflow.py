@@ -2234,6 +2234,11 @@ class Session:
         return self._dispatch(job, mixed)
 
     def _dispatch(self, job, mixed):
+        if mixed or job.tool in ("browser", "browser_batch"):
+            # Older adapters do not have it.
+            tidy = getattr(self.adapter, "reap_dead_sessions_once", None)
+            if callable(tidy):
+                tidy()
         if mixed:
             return self.workflow.run(job)
         if job.tool in ("browser", "browser_batch"):
