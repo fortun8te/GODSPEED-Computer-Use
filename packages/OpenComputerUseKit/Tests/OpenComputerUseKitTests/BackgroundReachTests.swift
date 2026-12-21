@@ -42,6 +42,14 @@ final class BackgroundReachTests: XCTestCase {
         XCTAssertTrue(minimized.text.contains("minimized"))
     }
 
+    func testOpeningSomethingThatIsNotThereSaysNothingWasSent() {
+        for arguments in [["app": "No Such App 4711"], ["path": "/no/such/file-4711.txt"]] {
+            XCTAssertThrowsError(try SmartSteps.open(arguments: arguments, browser: { _ in .text("") })) { error in
+                XCTAssertEqual((error as? ComputerUseError)?.deliveryState, .notSent)
+            }
+        }
+    }
+
     func testDocumentAppsAreRecognised() {
         XCTAssertTrue(AppWindowPresence.isDocumentApp(info: ["CFBundleDocumentTypes": [["NSDocumentClass": "Document"]]]))
         XCTAssertFalse(AppWindowPresence.isDocumentApp(info: ["CFBundleDocumentTypes": [["CFBundleTypeRole": "Viewer"]]]))

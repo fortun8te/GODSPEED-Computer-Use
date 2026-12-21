@@ -958,7 +958,7 @@ def _checks(raw):
 # Independently check the adapter's inspection against the submitted logical
 # actions. New actions require write evidence unless explicitly observational.
 _BROWSER_READS = frozenset({
-    "read", "read_text", "outline", "wait", "wait_for", "form", "tabs", "location",
+    "read", "read_text", "extract", "links", "outline", "wait", "wait_for", "form", "tabs", "location",
     "info", "link_destination", "value", "screenshot", "control_state", "peek",
 })
 

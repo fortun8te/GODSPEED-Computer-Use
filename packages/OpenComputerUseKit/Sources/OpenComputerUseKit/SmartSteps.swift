@@ -772,12 +772,12 @@ enum SmartSteps {
 
         case .file(let path, let appName):
             guard FileManager.default.fileExists(atPath: path) else {
-                throw ComputerUseError.message("No file at \(path)." + (nearbyFile(named: (path as NSString).lastPathComponent).map { " Found one at \($0); use that path." } ?? ""))
+                throw ComputerUseError.notSent("No file at \(path)." + (nearbyFile(named: (path as NSString).lastPathComponent).map { " Found one at \($0); use that path." } ?? ""))
             }
             let fileURL = URL(fileURLWithPath: path)
             if let appName {
                 guard let appURL = applicationURL(named: appName) else {
-                    throw ComputerUseError.message("No app named \(appName) is installed.")
+                    throw ComputerUseError.notSent("No app named \(appName) is installed.")
                 }
                 try openWorkspace { done in
                     NSWorkspace.shared.open([fileURL], withApplicationAt: appURL, configuration: quietConfiguration()) { _, error in
@@ -795,7 +795,7 @@ enum SmartSteps {
 
         case .app(let name):
             guard let appURL = applicationURL(named: name) else {
-                throw ComputerUseError.message("No app named \(name) is installed.")
+                throw ComputerUseError.notSent("No app named \(name) is installed.")
             }
             // Already running: nothing to send. Re-opening a document app with no window open made it show the
             // system Open dialog, which freezes the app until someone clicks Cancel.

@@ -1899,6 +1899,44 @@ class BrowserRuntime(unittest.TestCase):
                     self.api.compile_batch_steps([blocked], isolated=False)
 
 
+class LocalExtraction(unittest.TestCase):
+    """extract and links let Ardia pick the rows, so a page never has to reach the model."""
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("extraction_adapter", ADAPTER)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+
+    def test_commands(self):
+        plan = self.api.plan
+        self.assertEqual(plan({"action": "extract", "selector": "table"}), [["query", "table", "--limit", "50"]])
+        self.assertEqual(
+            plan({"action": "extract", "selector": ".card", "fields": {"name": "h2", "url": "a@href"}, "limit": 5}),
+            [["query", ".card", "--field", "name=h2", "--field", "url=a@href", "--limit", "5"]])
+        self.assertEqual(plan({"action": "links", "find": "/docs/"}), [["links", "/docs/", "--limit", "50"]])
+        self.assertEqual(plan({"action": "links"}), [["links", "--limit", "50"]])
+
+    def test_refusals(self):
+        for bad in ({"action": "extract"}, {"action": "extract", "selector": " "}, {"action": "extract", "selector": "--show"},
+                    {"action": "extract", "selector": "-x"}, {"action": "extract", "selector": "li", "fields": {"a=b": "h2"}},
+                    {"action": "extract", "selector": "li", "fields": {"a": ""}}, {"action": "extract", "selector": "li", "fields": ["h2"]},
+                    {"action": "extract", "selector": "li", "limit": 0}, {"action": "extract", "selector": "li", "limit": 501},
+                    {"action": "links", "find": "--here"}, {"action": "read", "selector": "li"}, {"action": "click", "label": "A", "limit": 3}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(self.api.plan(bad))
+
+    def test_both_are_reads_and_work_in_a_batch(self):
+        commands, owners, _, _ = self.api.compile_batch_steps(
+            [{"action": "open", "url": "https://example.test"}, {"action": "extract", "selector": "table"}, {"action": "links"}],
+            isolated=True)
+        self.assertEqual([command[0] for command in commands[-2:]], ["query", "links"])
+        self.assertTrue({"extract", "links"} <= self.api._READ_ACTIONS)
+
+    def test_batch_does_not_repeat_the_browser_schema(self):
+        size = lambda tool: len(json.dumps(tool))
+        self.assertLess(size(self.api.batch_tool_definition()), 1300)
+        self.assertGreater(size(self.api.tool_definition()), size(self.api.batch_tool_definition()))
+
+
 STAGE_STUB = r'''#!/usr/bin/python3
 import json, os, sys, time
 args = sys.argv[sys.argv.index("--pin-tab") + 1:]

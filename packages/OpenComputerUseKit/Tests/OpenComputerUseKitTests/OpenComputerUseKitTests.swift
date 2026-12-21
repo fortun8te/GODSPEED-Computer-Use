@@ -773,9 +773,9 @@ final class OpenComputerUseKitTests: XCTestCase {
         let instructions = try XCTUnwrap(result["instructions"] as? String)
 
         XCTAssertEqual(instructions, computerUseServerInstructions)
-        XCTAssertTrue(instructions.contains("use one batch with done_when"))
-        XCTAssertTrue(instructions.contains("Check uncertain delivery before retrying"))
-        XCTAssertTrue(instructions.contains("use handoff with app, goal, done_when"))
+        XCTAssertTrue(instructions.contains("one batch with done_when"))
+        XCTAssertTrue(instructions.contains("resend only what did not happen"))
+        XCTAssertTrue(instructions.contains("handoff with app, goal and done_when"))
     }
 
     func testEveryToolDescriptionSaysWhenToUseItAndBatchShowsAWaitStep() {

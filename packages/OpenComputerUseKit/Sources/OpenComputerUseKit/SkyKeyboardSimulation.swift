@@ -304,10 +304,12 @@ enum SkyKeyboardDispatcher {
     static func typeText(
         target: SkyKeyboardTarget,
         text: String,
-        spi: SkyLightSPI = .shared
+        spi: SkyLightSPI = .shared,
+        beforeKeys: () throws -> Void = {}
     ) throws {
         let delivery = NativeInputDelivery()
         try deliver(to: target, spi: spi, delivery: delivery) { recipient in
+            try beforeKeys()
             try InputSimulation.typeText(text, pid: recipient, authenticated: true, delivery: delivery)
         }
     }

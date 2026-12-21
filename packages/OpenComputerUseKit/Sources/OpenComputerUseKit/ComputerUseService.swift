@@ -2142,6 +2142,53 @@ public final class ComputerUseService {
             enabled: enabled as? Bool, typingAllowed: canTypeTextUsingKeyboardFallback(on: element), replace: replace)
     }
 
+    /// A background app can name no focused field until its window is key. Make it key first, then look: the text only
+    /// goes out when a field inside this window holds the keyboard.
+    private func typeOnceWindowIsKey(_ text: String, windowID: CGWindowID, snapshot: AppSnapshot) throws -> ToolCallResult {
+        var field: AXUIElement?
+        try SkyKeyboardDispatcher.typeText(
+            target: SkyKeyboardTarget(windowID: windowID, pid: snapshot.app.pid), text: text, beforeKeys: {
+                field = Self.waitUntil(limit: 0.3) {
+                    guard self.pinnedKeyFocus(in: snapshot, windowID: windowID) != .elsewhere,
+                          let window = snapshot.windowElement,
+                          let candidate = Self.currentInputFocus(pid: snapshot.app.pid),
+                          SnapshotBuilder.belongsToWindow(candidate, window: window),
+                          !isSecureTextField(subrole: stringValue(of: candidate, attribute: kAXSubroleAttribute)),
+                          self.canTypeTextUsingKeyboardFallback(on: candidate) else { return nil }
+                    return candidate
+                }
+                guard field != nil else {
+                    throw ComputerUseError.notSent("No text field in window \(windowID) has the keyboard, so nothing was typed. Click the field or open it with its shortcut first, or use set_value.")
+                }
+            })
+        let shown = Self.waitUntil(limit: 0.4) { () -> String? in
+            field.flatMap { self.stringValue(of: $0, attribute: kAXValueAttribute) }.flatMap { $0.contains(text) ? $0 : nil }
+        }
+        // Only a field holding exactly this text proves the whole result. Kept text around it is for the caller to judge.
+        switch shown {
+        case .some(let value) where value.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines):
+            return .text("ok, the field holds the text", deliveryState: .verified)
+        case .some:
+            return .text("ok, the field contains the text", deliveryState: .acknowledged)
+        case .none:
+            return .text("Typed, but the field could not be read back. Check it before sending more.", deliveryState: .acknowledged)
+        }
+    }
+
+    /// The first non-nil answer within `limit`. Web-based apps apply an accessibility write in another process, so
+    /// the value read right after a write is still the old one.
+    static func waitUntil<Value>(limit: TimeInterval, step: TimeInterval = 0.02,
+                                 now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                                 pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                                 _ read: () -> Value?) -> Value? {
+        let end = now() + limit
+        while true {
+            if let value = read() { return value }
+            guard now() < end, !RequestCancellation.requested else { return nil }
+            pause(step)
+        }
+    }
+
     private func deliverText(app query: String, text: String, keyMethod: KeyMethod, snapshot: AppSnapshot, autoFocused: Bool = false) throws -> ToolCallResult {
         if StrictBackground.enabled() {
             let focused: AXUIElement?
@@ -2158,6 +2205,11 @@ public final class ComputerUseService {
             return try actionResult(for: query, recoveryPolicy: .readOnly)
         }
         if let windowID = Self.requiredWindowID {
+            let focus = pinnedKeyFocus(in: snapshot, windowID: windowID)
+            if focus == .unfocused, PinnedKeyFocus.allowsWindowAddressedKey(
+                focus, targetPID: snapshot.app.pid, foregroundPID: try? ForegroundApplication.pid()) {
+                return try typeOnceWindowIsKey(text, windowID: windowID, snapshot: snapshot)
+            }
             let focused = try requireBoundInputFocus(in: snapshot)
             if keyMethod == .auto, try typeTextUsingAccessibility(text, on: focused, pid: snapshot.app.pid) {
                 return .text("ok")
@@ -4744,18 +4796,20 @@ public final class ComputerUseService {
             throw ComputerUseError.message("type_text AXUIElementSetAttributeValue(\(attribute)) failed with \(result.rawValue). Read the current text before retrying.")
         }
         if let original = valueExpectedToChange,
-           stringValue(of: element, attribute: kAXValueAttribute) == original {
+           Self.waitUntil(limit: 0.4, { self.stringValue(of: element, attribute: kAXValueAttribute) == original ? nil : true }) == nil {
             throw ComputerUseError.stateUnavailable("type_text sent an accessibility write, but the field's text did not change. Read the app state before retrying.")
         }
         if let caret {
             try requireCurrentTextFocus(element, pid: pid)
-            guard stringValue(of: element, attribute: kAXValueAttribute) == value else {
+            guard Self.waitUntil(limit: 0.4, { self.stringValue(of: element, attribute: kAXValueAttribute) == value ? true : nil }) != nil else {
                 throw ComputerUseError.stateUnavailable("type_text value changed after writing; caret was not moved. Read the current text before retrying.")
             }
             var range = CFRange(location: caret, length: 0)
             guard let axRange = AXValueCreate(.cfRange, &range),
                   AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange) == .success,
-                  let applied = selectedRange(of: element), applied.location == caret, applied.length == 0
+                  Self.waitUntil(limit: 0.4, { () -> Bool? in
+                      selectedRange(of: element).flatMap { $0.location == caret && $0.length == 0 ? true : nil }
+                  }) != nil
             else { throw ComputerUseError.stateUnavailable("type_text wrote the text but could not restore the caret. Read the current text before retrying.") }
         }
         return true

@@ -14,6 +14,11 @@
 - Refuse a pointer click when a menu, dropdown or sheet of the same app covers that point, confirmed by WindowServer's own hit test. Adapted from Cua Driver. `OPEN_COMPUTER_USE_POPUP_GUARD=0` turns it off.
 - Let secondary actions such as AXIncrement run while the person uses that app, as intended. They were admitted and then refused by a second check. Raising a window or opening a menu stays refused.
 - Stop paying a 1.2 s wait every 30 s for apps such as Spotify that never expose web content. The wait now backs off to once per 30 minutes and starts over when web content appears.
+- Type into a background window whose app names no focused field until the window is key, such as Discord's quick switcher. The window is made key first, and the text goes out only when a text field inside it then has the keyboard.
+- Wait up to 0.4 s for an accessibility write to show before calling it failed. Web-based apps apply it in another process, so an immediate read still showed the old text.
+- Send a shorter tool list by default. `gesture`, `hover`, `perform_secondary_action`, `scroll_into_view` and `wait_for` are no longer listed, stay callable, and work as batch steps. `OPEN_COMPUTER_USE_LEAN_TOOL_LIST=0` lists them again. `browser_batch` no longer repeats the whole browser schema, and the server instructions are shorter.
+- Add `extract` and `links` to the Ardia browser tool. Ardia picks the rows and columns itself: ten rows of one test page took 1,455 characters instead of 12,254.
+- Load the local ranker as soon as a handoff that may need it begins. It still unloads when idle. `OPEN_COMPUTER_USE_HANDOFF_PREWARM=0` turns this off.
 - Stop telling an agent it is stuck when a pinned key answers only `ok`, which says nothing about the screen.
 
 ## 2.2.3

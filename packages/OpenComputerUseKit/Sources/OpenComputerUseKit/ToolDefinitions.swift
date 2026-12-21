@@ -51,8 +51,10 @@ public enum ToolDefinitions {
         )
     }
 
-    private static func leanListingEnabled(_ environment: [String: String]) -> Bool {
-        StrictBackground.enabledFlag(environment["OPEN_COMPUTER_USE_LEAN_TOOL_LIST"])
+    /// On unless switched off. The full list is sent with every model request, and the five tools it drops were 0.4%
+    /// of direct calls. They stay callable by name and as batch steps.
+    static func leanListingEnabled(_ environment: [String: String]) -> Bool {
+        environment["OPEN_COMPUTER_USE_LEAN_TOOL_LIST"].map(StrictBackground.enabledFlag) ?? true
     }
 
     // Specialized tools remain callable inside a batch. Keep direct entry points

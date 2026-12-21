@@ -174,6 +174,12 @@ def plan(args):
         if args.get("include_link_urls"):
             steps.append(["links"])
         return steps
+    if a == "extract":
+        # Ardia reads the rows inside the browser, so only the wanted columns reach the model.
+        fields = [part for name, sel in args.get("fields", {}).items() for part in ("--field", f"{name}={sel.strip()}")]
+        return [["query", args["selector"].strip(), *fields, "--limit", str(_id(args.get("limit", 50)))]]
+    if a == "links":
+        return [["links", *([args["find"].strip()] if "find" in args else []), "--limit", str(_id(args.get("limit", 50)))]]
     if a == "form":
         return [["form"]]
     if a == "outline":
@@ -448,7 +454,7 @@ def _kill_and_drain(child):
         return ""
 
 
-_READ_COMMANDS = frozenset({"snapshot", "read", "get", "is", "links", "form", "read-urls", "screenshot"})
+_READ_COMMANDS = frozenset({"snapshot", "query", "read", "get", "is", "links", "form", "read-urls", "screenshot"})
 
 
 def _command_kind(argv):
@@ -559,7 +565,7 @@ def _run(argv, timeout=36, *, stdin=None):
                 clock.add(kind, time.monotonic() - began)
 
 
-_READ_ACTIONS = frozenset({"read", "read_text", "outline", "wait", "wait_for", "form", "tabs", "location",
+_READ_ACTIONS = frozenset({"read", "read_text", "extract", "links", "outline", "wait", "wait_for", "form", "tabs", "location",
                            "info", "link_destination", "value", "screenshot", "control_state", "peek", "select_owned_tab"})
 
 
@@ -615,7 +621,8 @@ _TARGET_FIELDS = {
     "key": {"key"}, "modifiers": {"key"}, "files": {"upload"}, "option": {"select"},
     "click_count": {"click"}, "mouse_button": {"click"}, "replace": {"type", "fill_field"},
     "direction": {"scroll"}, "amount": {"scroll"},
-    "find": {"read"}, "find_exact": {"read"}, "compact": {"read"},
+    "selector": {"extract"}, "fields": {"extract"}, "limit": {"extract", "links"},
+    "find": {"read", "links"}, "find_exact": {"read"}, "compact": {"read"},
     "condition": {"wait_for", "control_state"}, "url_contains": {"wait_for"},
     "text": {"type", "fill_field", "wait_for"}, "urls": {"peek"},
     "url": {"open", "new_tab", "open_tab", "go", "navigate"},
@@ -654,7 +661,7 @@ def _arguments_valid(args):
         if name in args and type(args[name]) is not bool:
             return False
     for name in ("text", "label", "url", "ref", "to_ref", "key", "direction", "option", "find", "find_exact",
-                 "condition", "url_contains", "state", "mouse_button", "role"):
+                 "condition", "url_contains", "state", "mouse_button", "role", "selector"):
         if name in args and (not isinstance(args[name], str) or "\0" in args[name] or _session_option(args[name])):
             return False
     if action == "fill_field" and args.get("replace") is False:
@@ -677,6 +684,19 @@ def _arguments_valid(args):
     if any(key in args and not args[key].strip() for key in ("find", "find_exact")):
         return False
     if "find" in args and "find_exact" in args:
+        return False
+    if action == "links" and args.get("find", "").strip().startswith("-"):
+        return False
+    if action == "extract":
+        fields = args.get("fields", {})
+        # A selector shaped like an option would be read as one.
+        if not args.get("selector", "").strip() or args["selector"].strip().startswith("-"):
+            return False
+        if not isinstance(fields, dict) or len(fields) > 30 or not all(
+                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,39}", name) and isinstance(sel, str) and sel.strip()
+                and "\0" not in sel for name, sel in fields.items()):
+            return False
+    if "limit" in args and (_id(args["limit"]) is None or not 1 <= args["limit"] <= 500):
         return False
     for name in ("urls", "files", "modifiers"):
         if name in args and (not isinstance(args[name], list) or not all(
@@ -925,16 +945,20 @@ def _not_sent(message):
 def tool_definition():
     properties = {
         "action": {"type": "string", "enum": [
-            "open", "go", "read", "read_text", "outline", "form", "click", "type", "fill_field", "key", "select",
+            "open", "go", "read", "read_text", "extract", "links", "outline", "form", "click", "type", "fill_field", "key", "select",
             "check", "uncheck", "hover", "scroll_into_view", "scroll", "back", "forward", "reload",
             "wait_for", "wait", "control_state", "tabs", "use_tab", "close_tab", "location", "info",
             "link_destination", "value", "peek", "upload", "drag", "screenshot"]},
         **{k: {"type": "string"} for k in ("url", "label", "text", "find", "find_exact", "direction", "ref", "to_ref",
-                                           "key", "option", "state", "condition", "url_contains", "mouse_button")},
-        **{k: {"type": "number"} for k in ("index", "to_index", "tab_id", "click_count", "timeout", "amount")},
+                                           "key", "option", "state", "condition", "url_contains", "mouse_button", "selector")},
+        **{k: {"type": "number"} for k in ("index", "to_index", "tab_id", "click_count", "timeout", "amount", "limit")},
         **{k: {"type": "boolean"} for k in ("interactive", "full", "if_changed", "include_link_urls", "replace", "compact")},
         **{k: {"type": "array", "items": {"type": "string"}} for k in ("urls", "files", "modifiers")},
     }
+    properties["selector"]["description"] = "extract: CSS selector of one row, card or table."
+    properties["fields"] = {"type": "object", "additionalProperties": {"type": "string"}, "description":
+                            'extract: column to selector inside the row, e.g. {"name":"h2","url":"a@href"}. A table needs none.'}
+    properties["find"]["description"] = "read: text to look for. links: part of the address."
     properties["urls"]["description"] = "Peek reads up to six addresses from the selected owned tab. Open that site in this session first."
     properties["timeout"]["description"] = "Wait duration in seconds, up to 30. Values above 100 are milliseconds. With open or go, waits for load unless state is specified."
     properties["role"] = {"type": "string", "description": "Use with label to target an exact accessible name and role, for example button."}
@@ -946,29 +970,26 @@ def tool_definition():
     properties["tab_id"]["description"] = "Owned tab ID from tabs. Use go to navigate an existing tab. Open creates a new tab and takes no tab_id."
     return {
         "name": "browser",
-        "description": "Drive Ardia in a session that owns its own background tabs. Use form to list visible inputs and validation messages. Open a tab and read controls; use index for e-number refs and ref for frame refs such as f1e7. Close tabs you open. Use the Ardia CLI for native browser scripts and multi-page workflows.",
+        "description": "Drive Ardia in background tabs of this session. Open a tab, then read what you need: extract returns only the wanted rows and columns of a list or table, links only addresses, form the inputs, read interactive:true the controls. Use index for e-number refs and ref for frame refs such as f1e7. Close tabs you open.",
         "inputSchema": {"type": "object", "required": ["action"], "properties": properties},
     }
 
 
 def batch_tool_definition():
-    browser = tool_definition()["inputSchema"]
     return {"name": "browser_batch", "description": (
-        f"Run up to {BROWSER_BATCH_MAX_STEPS} Ardia browser actions in this connection's existing background session, "
-        f"in order. With extended: true, run up to {LOCAL_REPLAY_MAX_STEPS} steps in a fresh session "
-        "that opens and cleans up its own tabs. An extended batch must begin with open and use named targets "
-        "without tab IDs or element refs from another session. "
-        "Stops at the first error; inspect the receipt before retrying. Use a final "
-        "read or wait to verify the result. Set compact: true with a final wait_for to keep "
-        "observations, tab IDs and checks while omitting redundant action acknowledgements. "
-        "Screenshots, filtered searches and named uploads "
-        "must use the browser tool separately. For icon-only controls, use a ref from a prior read. "
-        "Native app steps are not supported."),
+        f"Run up to {BROWSER_BATCH_MAX_STEPS} browser actions in order in this session. Stops at the first error; inspect "
+        "the receipt before retrying. End with wait_for to check the result, and set compact: true to drop routine "
+        f"acknowledgements. extended: true runs up to {LOCAL_REPLAY_MAX_STEPS} steps in a fresh session that cleans up "
+        "its tabs; it must begin with open and use named targets. Screenshots, peek, filtered reads and named uploads "
+        "need the browser tool."),
         "inputSchema": {"type": "object", "required": ["steps"], "properties": {
             "compact": {"type": "boolean"},
             "extended": {"type": "boolean"},
-            "steps": {"type": "array", "minItems": 1, "maxItems": LOCAL_REPLAY_MAX_STEPS,
-                      "items": browser}}}}
+            # The browser tool already describes every argument. Repeating it cost every request about 550 tokens.
+            "steps": {"type": "array", "minItems": 1, "maxItems": LOCAL_REPLAY_MAX_STEPS, "items": {
+                "type": "object", "required": ["action"], "additionalProperties": True,
+                "properties": {"action": {"type": "string"}},
+                "description": 'One browser call with the same arguments, e.g. {"action":"click","label":"Save"}.'}}}}}
 
 
 def _replay_progress(planned_steps, owners, rows, exit_code):
