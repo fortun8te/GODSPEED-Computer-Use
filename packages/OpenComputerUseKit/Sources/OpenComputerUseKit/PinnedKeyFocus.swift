@@ -46,6 +46,6 @@ enum PinnedKeyFocus: Equatable {
     }
 
     static func minimizedAdvice(windowID: UInt32) -> String {
-        "WINDOW_CHANGED. Window \(windowID) is minimized, so it cannot take input. Nothing was sent. Ask for it to be restored, or use press_menu, which needs no window."
+        "WINDOW_CHANGED. Window \(windowID) is minimized, so this action cannot reach it. Nothing was sent. Click a control by label or index, set_value and press_menu still work there."
     }
 }

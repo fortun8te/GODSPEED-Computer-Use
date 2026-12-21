@@ -176,6 +176,8 @@ public struct AppSnapshot {
     /// shown at some point, so one this snapshot lacks belongs to an element that is gone. Nil: fixture or numbered per read.
     var numberingHighWater: Int? = nil
 
+    /// The window sits in the Dock: its controls can be read and pressed, but it has no picture and takes no keys.
+    var isMinimized = false
     var nativeWindow: NativeWindowObservation? = nil
     var elementRefs: NativeSnapshotRefs? = nil
 
@@ -245,7 +247,8 @@ enum SnapshotBuilder {
             try requireUsableComputerUseSession()
             let context = try resolveTargetWindow(for: app, windowID: windowID)
             guard let capture = WindowCapture.resolve(
-                for: app.pid, exactWindowID: windowID, capture: observation.includeScreenshot
+                for: app.pid, exactWindowID: windowID,
+                capture: observation.includeScreenshot && !AppWindowPresence.isMinimized(context.windowElement)
             ), capture.bounds == context.windowBounds else {
                 throw ComputerUseError.stateUnavailable("The requested window changed during observation. Read it again.")
             }
@@ -283,6 +286,9 @@ enum SnapshotBuilder {
            recoverVisibleWindow(for: app, appElement: appElement, preferredWindow: nil) {
             focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
             focusedWindow = preferredFocusedWindow(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
+        } else if focusedWindow == nil, let minimized = minimizedWindow(for: appElement) {
+            // Read it where it is. Restoring it would put a window in front of the person.
+            focusedWindow = minimized
         } else if focusedWindow == nil {
             // Nothing is raised or unhidden here, but a window the app is still creating (after `open`) is picked up.
             focusedWindow = awaitWindowWithoutActivation(appElement: appElement, appPID: app.pid)
@@ -304,8 +310,10 @@ enum SnapshotBuilder {
         // Bind the AX window to its CGWindowID directly when the SPI allows it, so
         // the tree, the capture and every element frame refer to the same window;
         // the title/area heuristics remain the fallback.
+        let isMinimized = AppWindowPresence.isMinimized(rootWindow)
         var windowCapture = TimingLog.measure("snapshot.window_capture") {
-            WindowCapture.resolve(for: app.pid, exactWindowID: SkyLightSPI.shared.windowID(for: rootWindow), capture: observation.includeScreenshot)
+            WindowCapture.resolve(for: app.pid, exactWindowID: SkyLightSPI.shared.windowID(for: rootWindow),
+                                  capture: observation.includeScreenshot && !isMinimized)
                 ?? WindowCapture.resolve(for: app.pid, titleHint: windowTitle, capture: observation.includeScreenshot)
         }
         if windowCapture == nil,
@@ -354,6 +362,7 @@ enum SnapshotBuilder {
         scopeFocusToWindow: Bool = false
     ) -> AppSnapshot {
         let windowBounds = windowCapture.bounds
+        let isMinimized = AppWindowPresence.isMinimized(rootElement)
         let appIdentity = TargetedAppIdentity(app: app)
         func bindWindow() -> NativeWindowObservation? {
             guard !app.runningApplication.isTerminated,
@@ -400,7 +409,7 @@ enum SnapshotBuilder {
         // Pin the window's visible state (WindowServer occlusion notifications
         // off) so covering it or moving it to another Space later does not hide
         // its content. Only possible while it is currently unoccluded.
-        let pinned = WindowOcclusionKeepAlive.shared.keepVisible(windowID: windowCapture.windowID, bounds: windowBounds)
+        let pinned = !isMinimized && WindowOcclusionKeepAlive.shared.keepVisible(windowID: windowCapture.windowID, bounds: windowBounds)
 
         // Engines that accept AXManualAccessibility build their web tree lazily
         // and drop it while hidden. Re-walk briefly while the window is visible;
@@ -408,7 +417,9 @@ enum SnapshotBuilder {
         // misses for 30 s so apps like Spotify/CEF that accept AXManualAccessibility
         // without exposing an AXWebArea do not stall every subsequent read.
         var occlusionNote: String?
-        if lazyWebAccessibility, !renderer.hasWebArea {
+        if isMinimized {
+            occlusionNote = AppWindowPresence.minimizedNote
+        } else if lazyWebAccessibility, !renderer.hasWebArea {
             if pinned {
                 if !LazyWebAreaProbeCache.recentlyMissed(pid: app.pid, windowID: windowCapture.windowID) {
                     refreshLazyWebArea(timeout: 1.2, interval: 0.05, probe: { shallowWebAreaIsPresent(in: rootElement) }) {
@@ -470,6 +481,7 @@ enum SnapshotBuilder {
             screenshotNote: screenshot.note,
             observation: observation,
             numberingHighWater: numbering?.highWater,
+            isMinimized: isMinimized,
             nativeWindow: nativeWindow,
             elementRefs: elementRefs
         )
@@ -555,6 +567,15 @@ enum SnapshotBuilder {
         return windows.first(where: isUsableWindowElement(_:))
     }
 
+    /// The app's first minimized window, only when it has no other window to read.
+    static func minimizedWindow(for appElement: AXUIElement) -> AXUIElement? {
+        let windows = (copyArray(appElement, attribute: kAXWindowsAttribute) ?? []).filter {
+            isSnapshotRootRole(stringValue(of: $0, attribute: kAXRoleAttribute))
+        }
+        guard !windows.contains(where: { !AppWindowPresence.isMinimized($0) }) else { return nil }
+        return windows.first
+    }
+
     private static func firstAnyWindow(for appElement: AXUIElement) -> AXUIElement? {
         copyElement(appElement, attribute: kAXFocusedWindowAttribute)
             ?? copyArray(appElement, attribute: kAXWindowsAttribute)?.first(where: { stringValue(of: $0, attribute: kAXRoleAttribute) == kAXWindowRole as String })
@@ -603,6 +624,12 @@ enum SnapshotBuilder {
     static func isUsableWindowElement(_ element: AXUIElement) -> Bool {
         isSnapshotRootRole(stringValue(of: element, attribute: kAXRoleAttribute))
             && boolValue(of: element, attribute: kAXMinimizedAttribute) != true
+    }
+
+    /// Strict background sends nothing but accessibility actions, which reach a minimized window too.
+    static func acceptsActionWindow(_ element: AXUIElement) -> Bool {
+        isUsableWindowElement(element)
+            || (StrictBackground.enabled() && isSnapshotRootRole(stringValue(of: element, attribute: kAXRoleAttribute)))
     }
 
     private static func preferredFocusedElement(appElement: AXUIElement, appPID: pid_t, focusedApplication: AXUIElement?, systemWide: AXUIElement) -> AXUIElement? {
@@ -2807,7 +2834,7 @@ extension SnapshotBuilder {
         if let windowID, let matchingRoot,
            pid(of: matchingRoot) == app.pid,
            stringValue(of: matchingRoot, attribute: kAXRoleAttribute) == kAXWindowRole as String,
-           boolValue(of: matchingRoot, attribute: kAXMinimizedAttribute) != true,
+           acceptsActionWindow(matchingRoot),
            SkyLightSPI.shared.windowID(for: matchingRoot) == windowID,
            let meta = WindowCapture.resolve(for: app.pid, exactWindowID: windowID, capture: false) {
             AXUIElementSetMessagingTimeout(matchingRoot, 0.1)
@@ -2854,12 +2881,14 @@ extension SnapshotBuilder {
             throw ComputerUseError.stateUnavailable("window_id \(windowID) is not a current window of \(app.bundleIdentifier ?? app.name).")
         } else if let focused = preferredFocusedWindow(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide) {
             rootWindow = focused
+        } else if let minimized = minimizedWindow(for: appElement) {
+            rootWindow = minimized
         } else {
             throw ComputerUseError.stateUnavailable(computerUseNoWindowFoundMessage)
         }
 
         AXUIElementSetMessagingTimeout(rootWindow, 0.1)
-        guard matchingRoot == nil || isUsableWindowElement(rootWindow),
+        guard matchingRoot == nil || acceptsActionWindow(rootWindow),
               let axWindowID = SkyLightSPI.shared.windowID(for: rootWindow),
               let meta = WindowCapture.resolve(for: app.pid, exactWindowID: axWindowID, capture: false) else {
             throw ComputerUseError.stateUnavailable("query could not bind this AX window to its current window geometry")
@@ -3326,17 +3355,17 @@ enum LazyWebAreaProbeCache {
         let windowID: CGWindowID
     }
     private static let lock = NSLock()
-    private static let missTTL: TimeInterval = 30
-    nonisolated(unsafe) private static var misses: [Key: TimeInterval] = [:]
+    private struct Miss { var expiresAt: TimeInterval; var streak: Int }
+    /// Each miss in a row waits four times longer before the next 1.2 s probe, up to 30 minutes. Spotify never shows a
+    /// web area and paid that probe again every 30 s. A read that does see one resets this without any probe.
+    private static func pause(streak: Int) -> TimeInterval { min(1_800, 30 * pow(4, Double(streak - 1))) }
+    nonisolated(unsafe) private static var misses: [Key: Miss] = [:]
 
     static func recentlyMissed(pid: pid_t, windowID: CGWindowID, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         let key = Key(pid: pid, windowID: windowID)
         lock.lock()
         defer { lock.unlock() }
-        guard let expiresAt = misses[key] else { return false }
-        if now < expiresAt { return true }
-        misses.removeValue(forKey: key)
-        return false
+        return misses[key].map { now < $0.expiresAt } ?? false
     }
 
     static func record(pid: pid_t, windowID: CGWindowID, foundWebArea: Bool, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
@@ -3347,7 +3376,8 @@ enum LazyWebAreaProbeCache {
             misses.removeValue(forKey: key)
         } else {
             if misses.count >= 64 { misses.removeAll() }
-            misses[key] = now + missTTL
+            let streak = (misses[key]?.streak ?? 0) + 1
+            misses[key] = Miss(expiresAt: now + pause(streak: streak), streak: streak)
         }
     }
 

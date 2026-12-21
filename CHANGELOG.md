@@ -9,6 +9,11 @@
 - Refuse `type_text` with a label or element index. The text went to whatever had focus while the receipt named the control.
 - Find an app without its release channel, such as "T3 Code" for "T3 Code (Beta)", when only one fits.
 - Report "not sent" instead of "outcome unknown" for three refusals that happen before any input.
+- Read a minimized window where it is, and press its controls, set values and select text there through accessibility. Keys, scrolling and coordinates are refused with that reason. Nothing is restored or raised.
+- Make `open` useful for an app that runs without a window: ask it for one in the background, once, and say whether it appeared. Document apps are left alone because they answer with a system Open dialog. A slow first start is reported as starting instead of unknown.
+- Refuse a pointer click when a menu, dropdown or sheet of the same app covers that point, confirmed by WindowServer's own hit test. Adapted from Cua Driver. `OPEN_COMPUTER_USE_POPUP_GUARD=0` turns it off.
+- Let secondary actions such as AXIncrement run while the person uses that app, as intended. They were admitted and then refused by a second check. Raising a window or opening a menu stays refused.
+- Stop paying a 1.2 s wait every 30 s for apps such as Spotify that never expose web content. The wait now backs off to once per 30 minutes and starts over when web content appears.
 - Stop telling an agent it is stuck when a pinned key answers only `ok`, which says nothing about the screen.
 
 ## 2.2.3

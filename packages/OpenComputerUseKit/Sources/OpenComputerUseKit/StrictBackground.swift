@@ -39,6 +39,11 @@ enum StrictBackground {
             case .url, nil: break // Web URLs use the browser's own route check.
             default: throw ComputerUseError.backgroundUnsupported("Opening an app, file or app link can change foreground focus.")
             }
+        // Admitted as accessibility-only: AXPerformAction on a named control. Raising a window or opening a menu
+        // on screen would show in front of the person.
+        case "perform_secondary_action" where SharedWorkspace.accessibilityOnly
+            && !["raise", "menu", "zoom"].contains(where: { (arguments["action"] as? String ?? "raise").lowercased().contains($0) }):
+            break
         case "press_key", "press_menu", "save_as", "drag", "perform_secondary_action":
             throw ComputerUseError.backgroundUnsupported("\(tool) has no strict background route.")
         case "get_app_state":

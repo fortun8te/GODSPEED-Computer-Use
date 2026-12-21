@@ -105,6 +105,12 @@ GODSPEED agent (the app, started by macOS so grants stick to it)
 | `query` | Finds elements by text or role. |
 | `list_apps` | Recently used apps. |
 
+## Minimized windows and apps without a window
+
+A minimized window can be read without restoring it. `click` by label or index, `set_value`, `select_text`, `scroll_into_view`, `perform_secondary_action` (except raising or opening a menu) and `press_menu` work there. Keys, typing, scrolling, dragging and coordinates are refused before anything is sent, and there is no screenshot. Web-based apps may stop updating while minimized.
+
+`open {app}` launches in the background. If the app already runs without a window, it is asked for one, also in the background. Document apps are not, because they would show the system Open dialog.
+
 ## Planning and checking work
 
 A batch can inspect another batch without running it. Send only `inspect_plan` and the complete plan inside it. The nested form keeps executable steps out of the top level, so a client can also use it to detect an older server safely.

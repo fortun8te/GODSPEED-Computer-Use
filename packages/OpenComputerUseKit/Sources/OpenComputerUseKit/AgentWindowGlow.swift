@@ -39,7 +39,7 @@ enum AgentWindowGlow {
 
     /// Called with each snapshot an action runs against; lights (or keeps lit) that window.
     static func noteActionSnapshot(_ snapshot: AppSnapshot) {
-        guard acting, snapshot.mode != .fixture,
+        guard acting, snapshot.mode != .fixture, !snapshot.isMinimized,
               let windowID = snapshot.targetWindowID, let bounds = snapshot.windowBounds,
               CursorRestingAnchor.isUsable(bounds) else { return }
         let target = AgentGlowTarget(

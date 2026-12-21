@@ -1449,6 +1449,7 @@ public final class ComputerUseService {
             throw ComputerUseError.stateUnavailable("Read the target window with a screenshot before clicking by pixels.")
         }
         let screen = try windowPointToGlobalPoint(snapshot: snapshot, point: point)
+        try requireNoPopup(over: screen, snapshot: snapshot)
         let location = inputEventPoint(fromScreenStatePoint: screen)
         let target = BackgroundDragTarget(start: location, end: location, windowBounds: bounds,
                                           windowID: windowID, pid: snapshot.app.pid)
@@ -3361,6 +3362,24 @@ public final class ComputerUseService {
         )
     }
 
+    /// Whether a call aims at a window in the Dock: the pinned one, else the app's only kind of window.
+    func targetsMinimizedWindow(app query: String, windowID: CGWindowID?) -> Bool {
+        guard let app = try? AppDiscovery.resolveRunning(query), app.name != FixtureBridge.appName,
+              // A batch that may bring the app forward restores the window itself.
+              !FocusBorrow.isBorrowed(pid: app.pid) else { return false }
+        let element = AXUIElementCreateApplication(app.pid)
+        AXUIElementSetMessagingTimeout(element, AppTiming.messagingTimeout(pid: app.pid, fixed: 0.2))
+        guard let windowID else { return SnapshotBuilder.minimizedWindow(for: element) != nil }
+        if let known = snapshotsByApp[query.lowercased()], known.observedWindowID == windowID, let window = known.windowElement {
+            return AppWindowPresence.isMinimized(window)
+        }
+        var value: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
+        return (value as? [AXUIElement] ?? []).contains {
+            SkyLightSPI.shared.windowID(for: $0) == windowID && AppWindowPresence.isMinimized($0)
+        }
+    }
+
     /// The snapshot an element action runs against. A queried index resolves to
     /// that control's own window context with no snapshot; any other index uses
     /// the normal current snapshot.
@@ -3378,7 +3397,7 @@ public final class ComputerUseService {
             do {
                 let (context, record) = try SnapshotBuilder.currentGeometry(of: target.record, in: target.context, criteria: target.criteria)
                 if let windowID = Self.requiredWindowID,
-                   !SnapshotBuilder.isUsableWindowElement(context.windowElement) {
+                   !SnapshotBuilder.acceptsActionWindow(context.windowElement) {
                     throw windowBindingError(windowID)
                 }
                 let snapshot = liteSnapshot(context: context, elements: [index: record])
@@ -5317,6 +5336,19 @@ public final class ComputerUseService {
         }
     }
 
+    /// A click addressed to a window lands under a menu or dropdown the app shows on top of it.
+    private func requireNoPopup(over point: CGPoint, snapshot: AppSnapshot) throws {
+        guard let target = snapshot.targetWindowID,
+              let popup = PopupCover.find(point: point, pid: snapshot.app.pid, target: target, standardWindows: {
+                  let app = AXUIElementCreateApplication(snapshot.app.pid)
+                  AXUIElementSetMessagingTimeout(app, AppTiming.messagingTimeout(pid: snapshot.app.pid, fixed: 0.2))
+                  var value: CFTypeRef?
+                  AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
+                  return Set((value as? [AXUIElement] ?? []).compactMap { SkyLightSPI.shared.windowID(for: $0) })
+              }) else { return }
+        throw ComputerUseError.notSent("A menu or popup of this app (window \(popup)) covers that point. Nothing was sent. Read the app again and act on the popup, or close it with press_key Escape.")
+    }
+
     private func performExplicitMouseClick(
         method: ClickMethod,
         at point: CGPoint,
@@ -5327,6 +5359,7 @@ public final class ComputerUseService {
         snapshot: AppSnapshot
     ) throws {
         let eventPoint = inputEventPoint(fromScreenStatePoint: point)
+        if method != .global { try requireNoPopup(over: point, snapshot: snapshot) }
 
         switch method {
         case .appPost:

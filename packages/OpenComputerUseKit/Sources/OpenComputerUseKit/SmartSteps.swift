@@ -800,21 +800,62 @@ enum SmartSteps {
             // Already running: nothing to send. Re-opening a document app with no window open made it show the
             // system Open dialog, which freezes the app until someone clicks Cancel.
             if let bundle = Bundle(url: appURL)?.bundleIdentifier,
-               !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty {
+               let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first(where: { !$0.isTerminated }) {
                 if ["com.apple.TextEdit", "com.apple.iWork.Pages", "com.apple.iWork.Numbers", "com.apple.iWork.Keynote"].contains(bundle),
                    let count = AppleEventsGate.run("tell application id \"\(bundle)\" to count documents", bundle: bundle)?.int32Value, count == 0 {
                     if try AppleEventsGate.send("tell application id \"\(bundle)\" to make new document", bundle: bundle) != nil {
                         return .text("\(name) is open; it had no document, so a new blank one was made.", deliveryState: .acknowledged)
                     }
                 }
-                return .text("\(name) is open.")
-            }
-            try openWorkspace { done in
-                NSWorkspace.shared.openApplication(at: appURL, configuration: quietConfiguration()) { _, error in
-                    done(error)
+                let info = Bundle(url: appURL)?.infoDictionary
+                return try showWindow(of: name, pid: running.processIdentifier, launching: !running.isFinishedLaunching,
+                                      documentApp: AppWindowPresence.isDocumentApp(info: info)) {
+                    try openWorkspace { done in
+                        NSWorkspace.shared.openApplication(at: appURL, configuration: quietConfiguration()) { _, error in done(error) }
+                    }
                 }
             }
+            do {
+                try openWorkspace { done in
+                    NSWorkspace.shared.openApplication(at: appURL, configuration: quietConfiguration()) { _, error in
+                        done(error)
+                    }
+                }
+            } catch let error as ComputerUseError {
+                // A slow first start outlives the wait. Look before calling the result unknown.
+                guard case .timedOut = error, let bundle = Bundle(url: appURL)?.bundleIdentifier,
+                      !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty else { throw error }
+                return .text("\(name) is starting in the background. Read it again in a few seconds.", deliveryState: .acknowledged)
+            }
             return .text("Opened \(name).")
+        }
+    }
+
+    /// `open` on a running app. An app can run without any window (Discord after a restart, closed windows); a second
+    /// quiet open is what a click on its Dock icon sends, so it makes one without coming forward.
+    static func showWindow(of name: String, pid: pid_t, launching: Bool, documentApp: Bool,
+                           presence: (pid_t) -> AppWindowPresence = { AppWindowPresence.read(pid: $0) },
+                           waitLimit: TimeInterval = 3, reopen: () throws -> Void) throws -> ToolCallResult {
+        func budget() -> TimeInterval { min(waitLimit, max(0, (BrowserCallBudget.activeRemaining ?? waitLimit) - 0.5)) }
+        var now = presence(pid)
+        if now == .none, launching { now = AppWindowPresence.wait(upTo: budget(), read: { presence(pid) }) }
+        switch now {
+        case .visible, .unknown:
+            return .text("\(name) is open.")
+        case .minimized:
+            return .text("\(name) is open and its window is minimized. It can be read there; clicking a control by label or index, set_value and press_menu work without restoring it.")
+        case .none:
+            break
+        }
+        if documentApp {
+            return .text("\(name) is open without a window. Use press_menu for a new document or open {path} for a file.")
+        }
+        try reopen()
+        switch AppWindowPresence.wait(upTo: budget(), read: { presence(pid) }) {
+        case .visible, .minimized:
+            return .text("\(name) was open without a window and now shows one, in the background.", deliveryState: .verified)
+        case .none, .unknown:
+            return .text("\(name) is running but shows no window yet. Read it again in a few seconds. A menu bar app may have none; its menus still work with press_menu.", deliveryState: .acknowledged)
         }
     }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-let computerUseNoWindowFoundMessage = "The app has no window to read (no document open, or only a system Open dialog, which cannot be driven). To start a document: press_menu {app, path: \"File > New\"}; to open a file: open {path}."
+let computerUseNoWindowFoundMessage = "The app has no window to read (no document open, or only a system Open dialog, which cannot be driven). open {app} asks it for a window in the background. To start a document: press_menu {app, path: \"File > New\"}; to open a file: open {path}."
 
 public enum ComputerUseError: Error, LocalizedError {
     case message(String)

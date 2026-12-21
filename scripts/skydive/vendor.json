@@ -8,9 +8,9 @@
       "local": [
         "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/SkyLightSPI.swift"
       ],
-      "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
+      "commit": "7850821ec859224702479bab8615ec05aa2927be",
       "upstream": {
-        "libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs": "7c23cf4f4bce911a7ed360b67cf51d11f17b7119",
+        "libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs": "49881f9494d9793d7c15dc44057a47d71e8222de",
         "libs/cua-driver/rust/crates/platform-macos/src/input/input_source.rs": "faee404a896387430f78b49892f42b2a862c1a3f"
       }
     },
@@ -47,9 +47,9 @@
       "local": [
         "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/OpenSavePanelRoute.swift"
       ],
-      "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
+      "commit": "7850821ec859224702479bab8615ec05aa2927be",
       "upstream": {
-        "libs/cua-driver/rust/crates/platform-macos/src/windows.rs": "27971bd472d82199c87eb7a811f44f4c6d4dfc27",
+        "libs/cua-driver/rust/crates/platform-macos/src/windows.rs": "1ab8b81f42374625869641b074ebf9180c7976a1",
         "libs/cua-driver/rust/crates/platform-macos/src/tools/type_text.rs": "eea27746f84dc6e1a80785f18159451ac949eca8"
       }
     },
