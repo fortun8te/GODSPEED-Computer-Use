@@ -264,7 +264,7 @@ enum BackgroundDragDispatcher {
         try delivery.check()
         try io.validateWindow(target)
 
-        guard let source = CGEventSource(stateID: .combinedSessionState) else {
+        guard let source = BackgroundEventSource.make(.combinedSessionState) else {
             throw ComputerUseError.message("Failed to create targeted drag event source")
         }
         // Allocate and stamp every event (including release at every possible

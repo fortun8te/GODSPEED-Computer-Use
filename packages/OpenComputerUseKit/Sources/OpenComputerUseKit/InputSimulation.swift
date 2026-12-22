@@ -136,7 +136,7 @@ enum InputSimulation {
     static func clickTargeted(at point: CGPoint, button: MouseButtonKind, clickCount: Int, pid: pid_t) throws {
         let delivery = NativeInputDelivery()
         try delivery.check()
-        guard let source = CGEventSource(stateID: .combinedSessionState) else {
+        guard let source = BackgroundEventSource.make(.combinedSessionState) else {
             throw ComputerUseError.message("Failed to create app-post event source.")
         }
 

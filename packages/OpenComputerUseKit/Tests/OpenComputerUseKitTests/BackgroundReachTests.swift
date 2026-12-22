@@ -13,6 +13,36 @@ final class BackgroundReachTests: XCTestCase {
         XCTAssertEqual(AppWindowPresence.classify(windows: [true, false]), .visible)
     }
 
+    func testAMissedWindowReadIsTriedAgainButAnAppWithoutWindowsIsNot() {
+        func reread(_ presence: AppWindowPresence, _ answers: [String?]) -> (window: String?, reads: Int, waited: TimeInterval) {
+            var clock = 0.0, reads = 0
+            let window = AppWindowPresence.reread(upTo: 0.35, presence: { presence }, find: { () -> String? in
+                reads += 1
+                return reads <= answers.count ? answers[reads - 1] : nil
+            }, now: { clock }, pause: { clock += $0 })
+            return (window, reads, clock)
+        }
+        for presence in [AppWindowPresence.visible, .minimized, .unknown] {
+            let found = reread(presence, [nil, "main"])
+            XCTAssertEqual(found.window, "main")
+            XCTAssertEqual(found.reads, 2)
+        }
+        let none = reread(.none, ["main"])
+        XCTAssertNil(none.window)
+        XCTAssertEqual(none.reads, 0)
+        let silent = reread(.unknown, [])
+        XCTAssertNil(silent.window)
+        XCTAssertLessThan(silent.waited, 0.5)
+    }
+
+    func testBackgroundInputDoesNotPauseThePersonsOwnInput() throws {
+        for state in [CGEventSourceStateID.hidSystemState, .combinedSessionState] {
+            XCTAssertEqual(try XCTUnwrap(BackgroundEventSource.make(state, environment: [:])).localEventsSuppressionInterval, 0)
+            let off = try XCTUnwrap(BackgroundEventSource.make(state, environment: [BackgroundEventSource.disableEnvironmentKey: "0"]))
+            XCTAssertGreaterThan(off.localEventsSuppressionInterval, 0)
+        }
+    }
+
     private func show(_ states: [AppWindowPresence], launching: Bool = false, documentApp: Bool = false)
         throws -> (text: String, reopened: Int, state: DeliveryState?) {
         var queue = states, reopened = 0

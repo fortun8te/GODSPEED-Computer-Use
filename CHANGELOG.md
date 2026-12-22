@@ -24,6 +24,9 @@
 - Send a shorter tool list by default. `gesture`, `hover`, `perform_secondary_action`, `scroll_into_view` and `wait_for` are no longer listed, stay callable, and work as batch steps. `OPEN_COMPUTER_USE_LEAN_TOOL_LIST=0` lists them again. `browser_batch` no longer repeats the whole browser schema, and the server instructions are shorter.
 - Add `extract` and `links` to the Ardia browser tool. Ardia picks the rows and columns itself: ten rows of one test page took 1,455 characters instead of 12,254.
 - Load the local ranker as soon as a handoff that may need it begins. It still unloads when idle. `OPEN_COMPUTER_USE_HANDOFF_PREWARM=0` turns this off.
+- Look again for up to 0.6 s when a query misses an app's window once. On a busy Mac one slow answer was reported as "no window to read" while the window was open. An app that says it has no window is still refused at once.
+- Leave the person's own mouse and keyboard alone during background clicks and drags. macOS may ignore them for 0.25 s after an event from an ordinary source. Adapted from Cua Driver. `OPEN_COMPUTER_USE_FREE_USER_INPUT=0` turns it off.
+- Add per-app notes (`integrations/ardia/godspeed_appnotes.py`): a module a local proxy can use to show short advice from `~/.godspeed/apps` once per connection, when an agent first uses that app. `GODSPEED_APP_NOTES=0` turns it off.
 - Stop telling an agent it is stuck when a pinned key answers only `ok`, which says nothing about the screen.
 
 ## 2.2.3

@@ -96,6 +96,10 @@ add_gate "scripts/tests test_saved_flows.py" \
   "scripts/tests/test_saved_flows.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_saved_flows.py'
 
+add_gate "scripts/tests test_godspeed_appnotes.py" \
+  "scripts/tests/test_godspeed_appnotes.py" \
+  "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_appnotes.py'
+
 add_gate "scripts/tests test_godspeed_receipt.py" \
   "scripts/tests/test_godspeed_receipt.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_receipt.py'

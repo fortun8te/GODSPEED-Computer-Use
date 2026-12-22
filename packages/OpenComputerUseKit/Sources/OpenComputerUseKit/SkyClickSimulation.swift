@@ -130,7 +130,7 @@ enum SkyClickDispatcher {
         try delivery.check()
         try validate(target: target)
         let recipe = try skyClickEventRecipe(clickCount: clickCount)
-        guard let source = CGEventSource(stateID: .hidSystemState) else {
+        guard let source = BackgroundEventSource.make(.hidSystemState) else {
             throw ComputerUseError.message("Failed to create SkyLight HID event source.")
         }
 

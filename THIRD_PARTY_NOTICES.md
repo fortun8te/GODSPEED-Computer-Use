@@ -11,7 +11,7 @@ The separately packaged Godspeed Browser Workspace extension includes source fro
 
 ## Cua Driver
 
-The macOS `sky_click` event recipe, the private SkyLight bridge shared by `sky_click` and `sky_key`, and the target-only activation record are derived from Cua Driver, as is the check for a popup covering a click point (`PopupCover.swift`):
+The macOS `sky_click` event recipe, the private SkyLight bridge shared by `sky_click` and `sky_key`, and the target-only activation record are derived from Cua Driver, as is the check for a popup covering a click point (`PopupCover.swift`) and the event source that leaves the person's own input alone (`BackgroundEventSource.swift`, from pull request 10044):
 
 - Project: https://github.com/trycua/cua
 - Source revision: `b8a0f32a06c75225ba24ebb5ab14f6507fa90d15`

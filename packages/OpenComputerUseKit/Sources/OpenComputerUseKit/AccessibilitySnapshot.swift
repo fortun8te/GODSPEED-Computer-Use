@@ -2883,6 +2883,16 @@ extension SnapshotBuilder {
             rootWindow = focused
         } else if let minimized = minimizedWindow(for: appElement) {
             rootWindow = minimized
+        } else if let found = AppWindowPresence.reread(presence: { AppWindowPresence.read(pid: app.pid) }, find: {
+            // The first read allows 0.1 s per answer; give a busy app longer.
+            AXUIElementSetMessagingTimeout(appElement, 0.3)
+            defer { AXUIElementSetMessagingTimeout(appElement, 0.1) }
+            return preferredFocusedWindow(
+                appElement: appElement, appPID: app.pid,
+                focusedApplication: copyElement(systemWide, attribute: kAXFocusedApplicationAttribute), systemWide: systemWide)
+                ?? minimizedWindow(for: appElement)
+        }) {
+            rootWindow = found
         } else {
             throw ComputerUseError.stateUnavailable(computerUseNoWindowFoundMessage)
         }

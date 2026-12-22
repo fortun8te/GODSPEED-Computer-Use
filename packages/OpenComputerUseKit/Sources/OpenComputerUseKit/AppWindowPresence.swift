@@ -40,6 +40,20 @@ enum AppWindowPresence: Equatable {
         }
     }
 
+    /// Looks again for a window after one missed read. A busy Mac can miss a single short accessibility answer while the
+    /// window is right there. An app that answers that it has no window is not waited for.
+    static func reread<Window>(upTo limit: TimeInterval = 0.6, presence: () -> AppWindowPresence, find: () -> Window?,
+                               now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                               pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) -> Window? {
+        let end = now() + limit
+        guard presence() != .none else { return nil }
+        while true {
+            if let window = find() { return window }
+            guard now() < end else { return nil }
+            pause(0.1)
+        }
+    }
+
     /// Asking a document app for a window makes it show the system Open dialog, which freezes it until someone
     /// clicks Cancel. Such an app names a document class.
     static func isDocumentApp(info: [String: Any]?) -> Bool {
