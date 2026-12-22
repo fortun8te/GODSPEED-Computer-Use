@@ -52,6 +52,14 @@ add_gate "scripts/skydive/test_check.py" \
   "scripts/skydive/test_check.py" \
   "$PY" -IB scripts/skydive/test_check.py
 
+add_gate "scripts/skydive/test_vendor_check.py" \
+  "scripts/skydive/test_vendor_check.py" \
+  "$PY" -IB scripts/skydive/test_vendor_check.py
+
+add_gate "scripts/skydive/test_stage_review.py" \
+  "scripts/skydive/test_stage_review.py" \
+  "$PY" -IB scripts/skydive/test_stage_review.py
+
 add_gate "integrations/local/test_ranker.py" \
   "integrations/local/test_ranker.py" \
   "$PY" -IB integrations/local/test_ranker.py
@@ -80,9 +88,17 @@ add_gate "scripts/tests test_workflow_session.py" \
   "scripts/tests/test_workflow_session.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_workflow_session.py'
 
+add_gate "scripts/tests test_stuck_detector.py" \
+  "scripts/tests/test_stuck_detector.py" \
+  "$PY" -IB scripts/tests/test_stuck_detector.py
+
 add_gate "scripts/tests test_saved_flows.py" \
   "scripts/tests/test_saved_flows.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_saved_flows.py'
+
+add_gate "scripts/tests test_godspeed_appnotes.py" \
+  "scripts/tests/test_godspeed_appnotes.py" \
+  "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_appnotes.py'
 
 add_gate "scripts/tests test_godspeed_receipt.py" \
   "scripts/tests/test_godspeed_receipt.py" \

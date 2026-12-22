@@ -4,11 +4,14 @@ import Foundation
 let computerUseServerInstructions = """
 Use Godspeed for Mac apps and Chrome.
 
-- Start with the outcome. For a familiar workflow, use batch with app, the exact saved goal and current values to replay a verified recipe. For known steps, use one batch with done_when and compact:true. A verified receipt is enough to finish.
-- For a bounded Mac task with a concrete final check but unknown steps, use handoff with app, goal, done_when and any text values. It reads and acts locally. If it stops, use its receipt and continue only the remaining work.
-- Keep a stopped batch's token across context resets. Use batch with inspect_resume to recover compact progress, then resume only eligible unsent steps with fresh values. Inspection does not execute or consume the checkpoint.
-- For a single action, use its tool. Use query or compact get_app_state to identify controls and browser find for web controls. Request screenshots when needed.
-- Keep work in the background. Check uncertain delivery before retrying. Ask before sending, deleting or purchasing.
+- Known steps: one batch with done_when and compact:true. Web pages: browser_batch ending in wait_for.
+- Unknown steps with a clear end state in a Mac app: handoff with app, goal and done_when. It reads and acts locally, which costs you the least.
+- One action: its own tool. Find a control with query, not a full read. Replace a field with set_value, not type_text.
+- "Done: verified" is enough to finish. Do not read again.
+- "outcome unknown" or "Not done yet": read the app and resend only what did not happen.
+- Stopped batch: keep its token. batch with inspect_resume reads its progress without running anything. Resume only when the reply says to.
+- Saved workflow: batch with app, the exact saved goal and current values.
+- Keep work in the background. Ask before sending, deleting or purchasing.
 """
 
 public final class StdioMCPServer {
@@ -28,6 +31,18 @@ public final class StdioMCPServer {
               let state = LeanOutput.stateText(of: result), let previous,
               HandoffTool.observedWindowID(in: state) != nil,
               state.utf8.count <= 100_000, previous.utf8.count <= 100_000 else { return result }
+        // The same text again says nothing new, also when it was cut to fit. Only a claim about a change needs both
+        // reads to be complete, so big windows no longer resend everything on each look.
+        if state == previous {
+            let header = state.split(separator: "\n", maxSplits: 3).prefix(3).joined(separator: "\n")
+            let cut = !DoneCheck.supportsAbsenceCheck(state) || state.contains("more lines cut")
+            let short = header + "\n" + AXStateDiff.noChangesMessage
+                + (cut ? " Parts that were cut there were not compared; use query to find a control in them." : "")
+            guard short.utf8.count < state.utf8.count else { return result }
+            return result.replacingContent(result.content.map {
+                ($0.dictionary["text"] as? String) == state ? .text(short) : $0
+            })
+        }
         for screen in [state, previous] {
             guard DoneCheck.supportsAbsenceCheck(screen), !screen.contains("more lines cut") else { return result }
         }

@@ -64,9 +64,12 @@ enum InputTiming {
     static var focusRecordSettle: TimeInterval {
         milliseconds("OPEN_COMPUTER_USE_FOCUS_RECORD_SETTLE_MS", default: 10)
     }
-    /// Multiplier for the sky_click recipe gaps (move/primer/click pairs) and the renderer settle. Was 1.
+    /// Multiplier for the sky_click recipe gaps (move/primer/click pairs) and the renderer settle.
+    /// It was cut to 0.2 after a Chrome-only benchmark. In Discord (Electron) that landed 9 of 20 clicks while
+    /// reporting success. The full gaps landed 16 of 16 for about 240 ms more (22 Dec 2026).
+    static let skyClickDelayScaleDefault = 1.0
     static var skyClickDelayScale: Double {
-        guard let raw = RequestConfiguration.environment["OPEN_COMPUTER_USE_SKY_CLICK_DELAY_SCALE"], let scale = Double(raw) else { return 0.2 }
+        guard let raw = RequestConfiguration.environment["OPEN_COMPUTER_USE_SKY_CLICK_DELAY_SCALE"], let scale = Double(raw), scale.isFinite else { return skyClickDelayScaleDefault }
         return max(0, scale)
     }
     /// Gap between Unicode chunks in type_text. Keep the established default for

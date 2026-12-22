@@ -80,7 +80,7 @@ func verifySetValueReadBack(
         if matches { return }
         let remaining = deadline - now()
         guard remaining > 0 else {
-            throw ComputerUseError.message("set_value could not verify the requested value for element \(elementIndex). Read the current value before retrying; the write may have changed the control.")
+            throw ComputerUseError.message("set_value could not verify the requested value for element \(elementIndex). Read the current value before retrying; the write may have changed the control. A field in a web-based app can ignore this write: click it, then use type_text with replace: true.")
         }
         sleep(min(0.05, remaining))
     }

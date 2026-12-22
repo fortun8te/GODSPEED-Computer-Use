@@ -1253,7 +1253,7 @@ public final class ComputerUseService {
         let snapshot = try snapshotForAction(app: query, elementIndex: elementIndex)
         let button = MouseButtonKind(rawValue: mouseButton.lowercased()) ?? .left
         if elementIndex == nil, !snapshot.observation.includeScreenshot {
-            throw ComputerUseError.stateUnavailable(SnapshotObservationOptions.screenshotOmittedNote + "; request a screenshot before screenshot-coordinate actions")
+            throw ComputerUseError.notSent(SnapshotObservationOptions.screenshotOmittedNote + "; request a screenshot before screenshot-coordinate actions. Nothing was sent.")
         }
         if snapshot.mode == .fixture {
             guard clickMethod == .auto || (strict && requestedMethod == .auto) else {
@@ -1449,6 +1449,7 @@ public final class ComputerUseService {
             throw ComputerUseError.stateUnavailable("Read the target window with a screenshot before clicking by pixels.")
         }
         let screen = try windowPointToGlobalPoint(snapshot: snapshot, point: point)
+        try requireNoPopup(over: screen, snapshot: snapshot)
         let location = inputEventPoint(fromScreenStatePoint: screen)
         let target = BackgroundDragTarget(start: location, end: location, windowBounds: bounds,
                                           windowID: windowID, pid: snapshot.app.pid)
@@ -1625,7 +1626,7 @@ public final class ComputerUseService {
                 }
             }
             guard !StrictBackground.enabled(), Self.requiredWindowID == nil else {
-                throw ComputerUseError.backgroundUnsupported("No accessibility page action or usable page button in this scroll area.")
+                throw ComputerUseError.backgroundUnsupported("No accessibility page action or usable page button in this scroll area. Try press_key Page_Down or Page_Up with key_method sky_key.")
             }
             guard let point = try globalPoint(for: record, snapshot: snapshot) else {
                 throw ComputerUseError.notSent("element \(elementIndex) has no scrollable frame")
@@ -1950,7 +1951,7 @@ public final class ComputerUseService {
         let recoveryPolicy = dragActionSnapshotRecoveryPolicy(for: deliveryPath)
         let snapshot = try currentSnapshot(for: query, recoveryPolicy: recoveryPolicy)
         guard snapshot.observation.includeScreenshot else {
-            throw ComputerUseError.stateUnavailable(SnapshotObservationOptions.screenshotOmittedNote + "; request a screenshot before screenshot-coordinate actions")
+            throw ComputerUseError.notSent(SnapshotObservationOptions.screenshotOmittedNote + "; request a screenshot before screenshot-coordinate actions. Nothing was sent.")
         }
         if snapshot.mode == .fixture {
             guard modifiers.isEmpty else {
@@ -2079,7 +2080,10 @@ public final class ComputerUseService {
         if text.isEmpty, !replace { return try actionResult(for: query) }
         let pid = snapshot.app.pid
         // The field the keys will reach. It is read before and after the write, never from a cached snapshot.
-        let field = verifying ?? Self.currentInputFocus(pid: pid)
+        // A search box with suggestions gives the highlighted suggestion the focus. Its text is not the field's value.
+        let field = verifying ?? Self.currentInputFocus(pid: pid).flatMap {
+            ["AXStaticText", "AXRow", "AXCell", "AXMenuItem"].contains(self.stringValue(of: $0, attribute: kAXRoleAttribute) ?? "") ? nil : $0
+        }
         let directValue = field.map { isSettable(element: $0, attribute: kAXValueAttribute) } ?? false
         var delivered: ToolCallResult?
         let report = try ExactWriteCheck.run(
@@ -2141,6 +2145,68 @@ public final class ComputerUseService {
             enabled: enabled as? Bool, typingAllowed: canTypeTextUsingKeyboardFallback(on: element), replace: replace)
     }
 
+    /// Electron and other Chromium apps accept an accessibility write and report success, but the page's own editor
+    /// can ignore it: Discord's quick switcher stayed empty while real keys worked. No known field counts the same
+    /// way, because only a key window will show one. Their elements carry no web marker, so the app decides.
+    static func needsRealKeys(hasKnownField: Bool, webBasedApp: Bool) -> Bool { !hasKnownField || webBasedApp }
+
+    /// A background app can name no focused field until its window is key. Make it key first, then look: the text only
+    /// goes out when a field inside this window holds the keyboard.
+    private func typeOnceWindowIsKey(_ text: String, windowID: CGWindowID, snapshot: AppSnapshot) throws -> ToolCallResult {
+        // Typed as a key, a line break is Return, which sends the message in a chat app.
+        guard !text.contains(where: \.isNewline) else {
+            throw ComputerUseError.notSent("This field takes real keys, and a line break would press Return, which can send a message. Nothing was typed. Type one line at a time and use press_key shift+Return between lines.")
+        }
+        var field: AXUIElement?
+        try SkyKeyboardDispatcher.typeText(
+            target: SkyKeyboardTarget(windowID: windowID, pid: snapshot.app.pid), text: text, beforeKeys: {
+                field = Self.waitUntil(limit: 0.3) {
+                    guard self.pinnedKeyFocus(in: snapshot, windowID: windowID) != .elsewhere,
+                          let window = snapshot.windowElement,
+                          let candidate = Self.currentInputFocus(pid: snapshot.app.pid),
+                          SnapshotBuilder.belongsToWindow(candidate, window: window),
+                          !isSecureTextField(subrole: stringValue(of: candidate, attribute: kAXSubroleAttribute)),
+                          self.canTypeTextUsingKeyboardFallback(on: candidate) else { return nil }
+                    return candidate
+                }
+                guard field != nil else {
+                    throw ComputerUseError.notSent("No text field in window \(windowID) has the keyboard, so nothing was typed. Click the field or open it with its shortcut first, or use set_value.")
+                }
+            })
+        // Web editors store some typed spaces as non-breaking ones.
+        func plain(_ value: String) -> String { value.replacingOccurrences(of: "\u{a0}", with: " ") }
+        let shown = Self.waitUntil(limit: 0.6) { () -> String? in
+            field.flatMap { self.stringValue(of: $0, attribute: kAXValueAttribute) }.map(plain)
+                .flatMap { $0.contains(plain(text).trimmingCharacters(in: .whitespaces)) ? $0 : nil }
+        }
+        // Only a field holding exactly this text proves the whole result. Kept text around it is for the caller to judge.
+        let suggestion = field.map { ["AXStaticText", "AXRow", "AXCell", "AXMenuItem"].contains(self.stringValue(of: $0, attribute: kAXRoleAttribute) ?? "") } ?? false
+        switch shown {
+        case _ where suggestion:
+            return .text("Typed. A suggestion under the field has the focus, so the field itself was not read back.", deliveryState: .acknowledged)
+        case .some(let value) where value.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines):
+            return .text("ok, the field holds the text", deliveryState: .verified)
+        case .some:
+            return .text("ok, the field contains the text", deliveryState: .acknowledged)
+        case .none:
+            return .text("Typed, but the field could not be read back. Check it before sending more.", deliveryState: .acknowledged)
+        }
+    }
+
+    /// The first non-nil answer within `limit`. Web-based apps apply an accessibility write in another process, so
+    /// the value read right after a write is still the old one.
+    static func waitUntil<Value>(limit: TimeInterval, step: TimeInterval = 0.02,
+                                 now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                                 pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                                 _ read: () -> Value?) -> Value? {
+        let end = now() + limit
+        while true {
+            if let value = read() { return value }
+            guard now() < end, !RequestCancellation.requested else { return nil }
+            pause(step)
+        }
+    }
+
     private func deliverText(app query: String, text: String, keyMethod: KeyMethod, snapshot: AppSnapshot, autoFocused: Bool = false) throws -> ToolCallResult {
         if StrictBackground.enabled() {
             let focused: AXUIElement?
@@ -2157,12 +2223,23 @@ public final class ComputerUseService {
             return try actionResult(for: query, recoveryPolicy: .readOnly)
         }
         if let windowID = Self.requiredWindowID {
+            let focus = pinnedKeyFocus(in: snapshot, windowID: windowID)
+            let known = focus == .confirmed ? try? requireBoundInputFocus(in: snapshot) : nil
+            // Selecting the old text just before a replace can leave this app looking frontmost for a moment, so a known
+            // web field takes keys either way. Without a known field the app must be in the background.
+            let mayType = known != nil || PinnedKeyFocus.allowsWindowAddressedKey(
+                focus, targetPID: snapshot.app.pid, foregroundPID: try? ForegroundApplication.pid())
+            if mayType, keyMethod != .auto || Self.needsRealKeys(
+                hasKnownField: known != nil,
+                webBasedApp: appHasLazyWebAccessibility(bundleURL: snapshot.app.runningApplication.bundleURL)) {
+                return try typeOnceWindowIsKey(text, windowID: windowID, snapshot: snapshot)
+            }
             let focused = try requireBoundInputFocus(in: snapshot)
             if keyMethod == .auto, try typeTextUsingAccessibility(text, on: focused, pid: snapshot.app.pid) {
                 return .text("ok")
             }
             guard canTypeTextUsingKeyboardFallback(on: focused) else {
-                throw ComputerUseError.stateUnavailable("Focus an editable field in the observed window before typing.")
+                throw ComputerUseError.notSent("Nothing was typed. Focus an editable field in the observed window before typing.")
             }
             try requireCurrentTextFocus(focused, pid: snapshot.app.pid)
             try InputSimulation.typeTextWithSkyLight(text, windowID: windowID, pid: snapshot.app.pid)
@@ -2719,15 +2796,33 @@ public final class ComputerUseService {
             return try nativeClipboard(action, snapshot: snapshot, query: query, keyMethod: keyMethod)
         }
         if let windowID = Self.requiredWindowID {
-            try requireBoundFocusedWindow(in: snapshot)
-            if keyMethod == .auto, (try? ForegroundApplication.pid()) == snapshot.app.pid {
+            let focus = pinnedKeyFocus(in: snapshot, windowID: windowID)
+            let foreground = try? ForegroundApplication.pid()
+            guard PinnedKeyFocus.allowsWindowAddressedKey(focus, targetPID: snapshot.app.pid, foregroundPID: foreground) else {
+                throw windowBindingError(windowID, advice: focus.advice(windowID: windowID))
+            }
+            // This route reads no state back, so the retained focused control is the only evidence.
+            let focused = Self.focusedElement(pid: snapshot.app.pid)
+            let before = focused.flatMap(KeyEffectOracle.state(of:))
+            if keyMethod == .auto, focus == .confirmed, foreground == snapshot.app.pid {
                 try InputSimulation.pressKey(key, pid: snapshot.app.pid)
             } else {
                 try SkyKeyboardDispatcher.pressKey(
                     target: SkyKeyboardTarget(windowID: windowID, pid: snapshot.app.pid),
                     key: key,
-                    allowMenuEquivalent: false
+                    allowMenuEquivalent: false,
+                    // The window was made key a moment ago. If the app put the keyboard elsewhere, send nothing.
+                    beforeKey: {
+                        let now = self.pinnedKeyFocus(in: snapshot, windowID: windowID)
+                        if now == .elsewhere {
+                            throw self.windowBindingError(windowID, advice: now.advice(windowID: windowID))
+                        }
+                    }
                 )
+            }
+            if let before, let focused,
+               KeyEffectOracle.confirm(before: before, read: { KeyEffectOracle.state(of: focused) }) {
+                return .text("ok, the focused control changed", deliveryState: .verified)
             }
             return .text("ok")
         }
@@ -3343,6 +3438,24 @@ public final class ComputerUseService {
         )
     }
 
+    /// Whether a call aims at a window in the Dock: the pinned one, else the app's only kind of window.
+    func targetsMinimizedWindow(app query: String, windowID: CGWindowID?) -> Bool {
+        guard let app = try? AppDiscovery.resolveRunning(query), app.name != FixtureBridge.appName,
+              // A batch that may bring the app forward restores the window itself.
+              !FocusBorrow.isBorrowed(pid: app.pid) else { return false }
+        let element = AXUIElementCreateApplication(app.pid)
+        AXUIElementSetMessagingTimeout(element, AppTiming.messagingTimeout(pid: app.pid, fixed: 0.2))
+        guard let windowID else { return SnapshotBuilder.minimizedWindow(for: element) != nil }
+        if let known = snapshotsByApp[query.lowercased()], known.observedWindowID == windowID, let window = known.windowElement {
+            return AppWindowPresence.isMinimized(window)
+        }
+        var value: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
+        return (value as? [AXUIElement] ?? []).contains {
+            SkyLightSPI.shared.windowID(for: $0) == windowID && AppWindowPresence.isMinimized($0)
+        }
+    }
+
     /// The snapshot an element action runs against. A queried index resolves to
     /// that control's own window context with no snapshot; any other index uses
     /// the normal current snapshot.
@@ -3360,7 +3473,7 @@ public final class ComputerUseService {
             do {
                 let (context, record) = try SnapshotBuilder.currentGeometry(of: target.record, in: target.context, criteria: target.criteria)
                 if let windowID = Self.requiredWindowID,
-                   !SnapshotBuilder.isUsableWindowElement(context.windowElement) {
+                   !SnapshotBuilder.acceptsActionWindow(context.windowElement) {
                     throw windowBindingError(windowID)
                 }
                 let snapshot = liteSnapshot(context: context, elements: [index: record])
@@ -3371,8 +3484,38 @@ public final class ComputerUseService {
                 throw error
             }
         }
-        return try currentSnapshot(for: query, needScreenshot: elementIndex == nil, recoveryPolicy: recoveryPolicy,
-                                   requireStableBounds: requireStableBounds)
+        let snapshot = try currentSnapshot(for: query, needScreenshot: elementIndex == nil, recoveryPolicy: recoveryPolicy,
+                                           requireStableBounds: requireStableBounds)
+        return try elementIndex.map { try snapshotShowing($0, in: snapshot, query: query) } ?? snapshot
+    }
+
+    /// A short read (a small max_tree_nodes) replaces the one that showed element N, and N was then reported as
+    /// gone although the control was still there. Read the same window in full once before deciding.
+    private func snapshotShowing(_ elementIndex: String, in snapshot: AppSnapshot, query: String) throws -> AppSnapshot {
+        guard Self.requiredRefGeneration == nil, snapshot.mode != .fixture,
+              let index = Int(elementIndex), let windowID = snapshot.observedWindowID,
+              ElementNumbering.needsWiderRead(
+                  index: index, shown: snapshot.elements[index] != nil, highWater: snapshot.numberingHighWater,
+                  complete: DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n"))) else { return snapshot }
+        let numbering = ElementNumbering.forApp(pid: snapshot.app.pid)
+        guard numbering.holds(index) else { return snapshot }
+        let known = numbering.remembered(index)
+        try RequestCancellation.check(delivery: .notSent)
+        guard let wide = try? SnapshotBuilder.build(
+                  for: snapshot.app, treeLimits: AccessibilityTreeLimits.defaults.replacing(maxNodeCount: 5000),
+                  recoveryPolicy: .readOnly,
+                  observation: SnapshotObservationOptions(includeAX: true, includeScreenshot: false), windowID: windowID),
+              wide.observedWindowID == windowID, let window = wide.windowElement,
+              let observed = snapshot.windowElement, CFEqual(window, observed),
+              wide.windowBounds == snapshot.windowBounds,
+              let record = wide.elements[index] else { return snapshot }
+        // Same element, new name: a list that recycles its rows. The caller meant the old name.
+        if let label = known?.label, SmartSteps.name(of: record) != label {
+            throw ComputerUseError.elementGone(ElementNumbering.goneMessage(index: elementIndex, role: known?.role, label: label))
+        }
+        // Keep it for the rest of this action, unless that would drop a screenshot the caller can still use.
+        if !snapshot.observation.includeScreenshot { rememberSnapshot(wide, for: query) }
+        return wide
     }
 
     private func registerTargetedElement(record source: ElementRecord, context: TargetedAX.WindowContext,
@@ -3400,21 +3543,29 @@ public final class ComputerUseService {
         return dict
     }
 
-    private func windowBindingError(_ id: CGWindowID, reason: String? = nil, line: UInt = #line) -> ComputerUseError {
+    private func windowBindingError(_ id: CGWindowID, reason: String? = nil, advice: String? = nil,
+                                    line: UInt = #line) -> ComputerUseError {
         let detail = inputFallbackDebugEnabled(environment: RequestConfiguration.environment)
             ? "ComputerUseService.swift:\(line)" + (reason.map { " " + $0 } ?? "") : nil
-        return .windowChanged(id, detail: detail)
+        return .windowChanged(id, detail: detail, advice: advice)
+    }
+
+    private func pinnedKeyFocus(in snapshot: AppSnapshot, windowID: CGWindowID) -> PinnedKeyFocus {
+        guard let window = snapshot.windowElement else { return .unreadable }
+        let appElement = AXUIElementCreateApplication(snapshot.app.pid)
+        AXUIElementSetMessagingTimeout(appElement, AppTiming.messagingTimeout(pid: snapshot.app.pid, fixed: 0.2))
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &value)
+        let matches = value.map { CFEqual($0, window) } == true
+            && SkyLightSPI.shared.windowID(for: window) == windowID
+        return PinnedKeyFocus.classify(status: status, isPinnedWindow: matches)
     }
 
     private func requireBoundFocusedWindow(in snapshot: AppSnapshot) throws {
         guard let windowID = Self.requiredWindowID else { return }
-        let appElement = AXUIElementCreateApplication(snapshot.app.pid)
-        AXUIElementSetMessagingTimeout(appElement, AppTiming.messagingTimeout(pid: snapshot.app.pid, fixed: 0.2))
-        guard let window = snapshot.windowElement,
-              let focused = Self.elementAttribute(appElement, kAXFocusedWindowAttribute),
-              CFEqual(focused, window),
-              SkyLightSPI.shared.windowID(for: focused) == windowID else {
-            throw windowBindingError(windowID)
+        let focus = pinnedKeyFocus(in: snapshot, windowID: windowID)
+        guard focus == .confirmed else {
+            throw windowBindingError(windowID, advice: focus.advice(windowID: windowID))
         }
     }
 
@@ -3423,7 +3574,7 @@ public final class ComputerUseService {
         guard let window = snapshot.windowElement,
               let focused = Self.currentInputFocus(pid: snapshot.app.pid),
               SnapshotBuilder.belongsToWindow(focused, window: window) else {
-            throw ComputerUseError.stateUnavailable("There is no confirmed input focus in the observed window.")
+            throw ComputerUseError.notSent("There is no confirmed input focus in the observed window, so nothing was sent.")
         }
         return focused
     }
@@ -3484,7 +3635,10 @@ public final class ComputerUseService {
                 // Retry the same root and bounds once without binding to a replacement.
                 try RequestCancellation.check(delivery: .notSent)
                 if let reason = try observedWindowRejection() {
-                    throw windowBindingError(windowID, reason: reason)
+                    var minimized: CFTypeRef?
+                    _ = AXUIElementCopyAttributeValue(observedWindow, kAXMinimizedAttribute as CFString, &minimized)
+                    throw windowBindingError(windowID, reason: reason, advice: minimized as? Bool == true
+                        ? PinnedKeyFocus.minimizedAdvice(windowID: windowID) : nil)
                 }
             }
             return snapshot
@@ -4666,18 +4820,20 @@ public final class ComputerUseService {
             throw ComputerUseError.message("type_text AXUIElementSetAttributeValue(\(attribute)) failed with \(result.rawValue). Read the current text before retrying.")
         }
         if let original = valueExpectedToChange,
-           stringValue(of: element, attribute: kAXValueAttribute) == original {
+           Self.waitUntil(limit: 0.4, { self.stringValue(of: element, attribute: kAXValueAttribute) == original ? nil : true }) == nil {
             throw ComputerUseError.stateUnavailable("type_text sent an accessibility write, but the field's text did not change. Read the app state before retrying.")
         }
         if let caret {
             try requireCurrentTextFocus(element, pid: pid)
-            guard stringValue(of: element, attribute: kAXValueAttribute) == value else {
+            guard Self.waitUntil(limit: 0.4, { self.stringValue(of: element, attribute: kAXValueAttribute) == value ? true : nil }) != nil else {
                 throw ComputerUseError.stateUnavailable("type_text value changed after writing; caret was not moved. Read the current text before retrying.")
             }
             var range = CFRange(location: caret, length: 0)
             guard let axRange = AXValueCreate(.cfRange, &range),
                   AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange) == .success,
-                  let applied = selectedRange(of: element), applied.location == caret, applied.length == 0
+                  Self.waitUntil(limit: 0.4, { () -> Bool? in
+                      selectedRange(of: element).flatMap { $0.location == caret && $0.length == 0 ? true : nil }
+                  }) != nil
             else { throw ComputerUseError.stateUnavailable("type_text wrote the text but could not restore the caret. Read the current text before retrying.") }
         }
         return true
@@ -5258,6 +5414,19 @@ public final class ComputerUseService {
         }
     }
 
+    /// A click addressed to a window lands under a menu or dropdown the app shows on top of it.
+    private func requireNoPopup(over point: CGPoint, snapshot: AppSnapshot) throws {
+        guard let target = snapshot.targetWindowID,
+              let popup = PopupCover.find(point: point, pid: snapshot.app.pid, target: target, standardWindows: {
+                  let app = AXUIElementCreateApplication(snapshot.app.pid)
+                  AXUIElementSetMessagingTimeout(app, AppTiming.messagingTimeout(pid: snapshot.app.pid, fixed: 0.2))
+                  var value: CFTypeRef?
+                  AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
+                  return Set((value as? [AXUIElement] ?? []).compactMap { SkyLightSPI.shared.windowID(for: $0) })
+              }) else { return }
+        throw ComputerUseError.notSent("A menu or popup of this app (window \(popup)) covers that point. Nothing was sent. Read the app again and act on the popup, or close it with press_key Escape.")
+    }
+
     private func performExplicitMouseClick(
         method: ClickMethod,
         at point: CGPoint,
@@ -5268,6 +5437,7 @@ public final class ComputerUseService {
         snapshot: AppSnapshot
     ) throws {
         let eventPoint = inputEventPoint(fromScreenStatePoint: point)
+        if method != .global { try requireNoPopup(over: point, snapshot: snapshot) }
 
         switch method {
         case .appPost:

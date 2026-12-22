@@ -1,0 +1,66 @@
+{
+  "repo": "trycua/cua",
+  "license": "MIT",
+  "recipes": [
+    {
+      "name": "skylight_bridge",
+      "why": "Private SkyLight posting, event-record pointer offsets and symbol set.",
+      "local": [
+        "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/SkyLightSPI.swift"
+      ],
+      "commit": "7850821ec859224702479bab8615ec05aa2927be",
+      "upstream": {
+        "libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs": "49881f9494d9793d7c15dc44057a47d71e8222de",
+        "libs/cua-driver/rust/crates/platform-macos/src/input/input_source.rs": "faee404a896387430f78b49892f42b2a862c1a3f"
+      }
+    },
+    {
+      "name": "background_click",
+      "why": "Chromium-compatible click: dual post, synthetic activation, release ordering.",
+      "local": [
+        "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/SkyClickSimulation.swift"
+      ],
+      "commit": "5a345cf220248d37fb42f7bde61f7061b68f23f0",
+      "upstream": {
+        "libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs": "1ca42cc682ba77a3ed786ea172928f66ef1841ca",
+        "libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs": "1de361d706363872d2e0a0d960f2e18896301415",
+        "libs/cua-driver/rust/crates/platform-macos/src/input/appkit_activation.rs": "8e646f8507596cb97e53d3b55de251664b6594b4"
+      }
+    },
+    {
+      "name": "background_keys",
+      "why": "Per-pid keys, make-key records and return_key_to.",
+      "local": [
+        "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/SkyKeyboardSimulation.swift"
+      ],
+      "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
+      "upstream": {
+        "libs/cua-driver/rust/crates/platform-macos/src/input/keyboard.rs": "9f9dfa4239008a0cb835231d585b4cdfa874844c",
+        "libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs": "17732ff729bda40387a367090c9577d7480e29dc",
+        "libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs": "0b32b767c936967a8f61b59f987fa2265024247c",
+        "libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs": "b25e84674419d543d7b96feba451c93db38ec0ac"
+      }
+    },
+    {
+      "name": "open_save_panel_route",
+      "why": "Keys for Open and Save panels go to the panel service.",
+      "local": [
+        "packages/OpenComputerUseKit/Sources/OpenComputerUseKit/OpenSavePanelRoute.swift"
+      ],
+      "commit": "7850821ec859224702479bab8615ec05aa2927be",
+      "upstream": {
+        "libs/cua-driver/rust/crates/platform-macos/src/windows.rs": "1ab8b81f42374625869641b074ebf9180c7976a1",
+        "libs/cua-driver/rust/crates/platform-macos/src/tools/type_text.rs": "eea27746f84dc6e1a80785f18159451ac949eca8"
+      }
+    },
+    {
+      "name": "electron_safety",
+      "why": "Never signal Electron apps that lack a SIGUSR1 handler (Godspeed sends no signals; watch only).",
+      "local": [],
+      "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
+      "upstream": {
+        "libs/cua-driver/rust/crates/platform-macos/src/browser/electron_js.rs": "cd1a52c3e2a46f4848441212c664aebec84744a4"
+      }
+    }
+  ]
+}

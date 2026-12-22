@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import threading
@@ -30,6 +31,43 @@ class BrowserRuntime(unittest.TestCase):
             return 0, "OK"
 
         self.api._run = run
+
+    def test_peek_never_borrows_a_personal_tab_or_returns_a_changed_target(self):
+        peek = {"action":"peek", "urls":["https://example.test/items"]}
+        owned = {"tabId":"t2", "targetId":"owned", "openedBySession":True, "active":True}
+        for inventory in [[], [dict(owned, openedBySession=False)], [dict(owned, active=False)],
+                          [owned, dict(owned, tabId="t3", targetId="foreign", openedBySession=False)]]:
+            self.api._session_tabs = lambda: self.api._owned_rows(inventory)
+            result = self.api.handle(peek)
+            self.assertTrue(result["isError"])
+            self.assertEqual(result["_meta"]["godspeed/delivery_state"], "not_sent")
+            self.assertEqual(self.executions, [])
+        inventories = iter([[owned], [dict(owned, targetId="recycled")]])
+        self.api._session_tabs = lambda: self.api._owned_rows(next(inventories))
+        result = self.api.handle(peek)
+        self.assertTrue(result["isError"])
+        self.assertNotIn("OK", str(result))
+        click = {"action":"click","index":1}
+        self.assertTrue(self.api.handle(click)["isError"])
+        self.assertTrue(self.api.handle_batch({"steps":[click]})["isError"])
+        self.assertEqual(self.executions, [["read-urls", "https://example.test/items"]])
+        self.api._session_tabs = lambda: self.api._owned_rows([owned])
+        self.assertFalse(self.api.handle(peek)["isError"])
+
+    def test_visibility_options_never_reach_single_or_batched_browser_commands(self):
+        for bad in [{"action":"type","text":"--show"},
+                    {"action":"fill_field","label":"Name","text":"--show=true"},
+                    {"action":"click","label":"  --here  "},
+                    {"action":"go","url":"--new-tab"},
+                    {"action":"read","find":"--session"},
+                    {"action":"select","index":1,"option":"--cdp=1"},
+                    {"action":"upload","index":1,"files":["--show"]}]:
+            self.assertTrue(self.api.handle(bad)["isError"], bad)
+            reply = self.api.handle_batch({"steps":[{"action":"click","index":1},bad]})
+            self.assertTrue(reply["isError"], bad)
+            self.assertEqual(reply["structuredContent"]["completed_steps"], 0)
+        self.assertEqual(self.executions, [])
+        self.assertFalse(self.api.handle({"action":"type","text":"Explain --show in prose"})["isError"])
 
     def test_interactive_batch_accepts_more_than_twenty_steps(self):
         # The old 20-step interactive cap forced a call round trip (about 330 ms
@@ -1862,6 +1900,121 @@ class BrowserRuntime(unittest.TestCase):
                     self.api.compile_batch_steps([blocked], isolated=False)
 
 
+class LeftoverSessions(unittest.TestCase):
+    """A killed Godspeed leaves a session behind. Enough of them stop Ardia from hiding new tabs."""
+    LISTING = ("Active sessions:\n  godspeed-111-0123456789\n  godspeed-222-abcdef0123\n  a-c5ffa919bf\n"
+               "  my-godspeed-333-0123456789\n  godspeed-444-short\n")
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("leftover_adapter", ADAPTER)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+        self.calls = []
+
+    def cli(self, fail=()):
+        def run(command, **options):
+            self.calls.append(command[2:])
+            return subprocess.CompletedProcess(command, int(any(name in command for name in fail)), self.LISTING, "")
+        return run
+
+    def test_only_dead_godspeed_sessions_close(self):
+        self.assertEqual(self.api.reap_dead_sessions(gone=lambda pid: pid != 222, run=self.cli()), 1)
+        self.assertEqual(self.calls, [["session", "list"], ["--session", "godspeed-111-0123456789", "close"]])
+
+    def test_own_session_and_failures_do_not_count(self):
+        self.api.SESSION = "godspeed-111-0123456789"
+        self.assertEqual(self.api.reap_dead_sessions(gone=lambda pid: True, run=self.cli(["godspeed-222-abcdef0123"])), 0)
+        self.assertNotIn(["--session", "godspeed-111-0123456789", "close"], self.calls)
+        def broken(command, **options):
+            raise subprocess.TimeoutExpired(command, 1)
+        self.assertEqual(self.api.reap_dead_sessions(gone=lambda pid: True, run=broken), 0)
+
+    def test_live_and_foreign_processes_are_kept(self):
+        self.assertFalse(self.api._process_gone(os.getpid()))
+        self.assertFalse(self.api._process_gone(1))
+
+    def open_with(self, viewport_codes, reaped):
+        codes = list(viewport_codes)
+        def run(argv, timeout=36, *, stdin=None):
+            self.calls.append(argv)
+            if argv[:2] == ["tab", "new"]:
+                return 0, json.dumps({"success": True, "data": {"tabId": "t7", "targetId": "A" * 32}})
+            if argv[:2] == ["set", "viewport"]:
+                return codes.pop(0), "slots are full"
+            return 0, "ok"
+        self.api._run = run
+        self.api.ardia_ready = lambda **_: True
+        self.api._still_selected = lambda tab_id: True
+        self.api.reap_dead_sessions = lambda: reaped
+        return self.api.handle({"action": "open", "url": "http://localhost/"})
+
+    def test_failed_hide_closes_the_empty_tab_and_loads_nothing(self):
+        result = self.open_with([1], 0)
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["_meta"]["godspeed/delivery_state"], "not_sent")
+        self.assertEqual(self.calls[-1], ["tab", "close", "t7"])
+        self.assertFalse(any(call[0] == "open" for call in self.calls))
+
+    def test_freed_slot_lets_the_open_continue(self):
+        result = self.open_with([1, 0], 2)
+        self.assertFalse(result["isError"])
+        self.assertIn(["open", "http://localhost/", "--no-changes"], self.calls)
+        self.assertNotIn(["tab", "close", "t7"], self.calls)
+
+    def test_failed_hide_in_a_batch_closes_the_empty_tab(self):
+        def run(argv, timeout=36, *, stdin=None):
+            self.calls.append(argv)
+            if argv[0] != "batch":
+                return 0, "ok"
+            return 1, json.dumps([{"success": True, "result": {"tabId": "t7", "targetId": "A" * 32}},
+                                  {"success": False, "result": None, "error": "slots are full"}])
+        self.api._run = run
+        self.api.ardia_ready = lambda **_: True
+        self.api.reap_dead_sessions = lambda: 0
+        result = self.api.handle_batch({"steps": [{"action": "open", "url": "http://localhost/"}, {"action": "read"}]})
+        self.assertTrue(result["isError"])
+        self.assertEqual(self.calls[-1], ["tab", "close", "t7"])
+        self.assertIn("empty tab was closed", result["content"][0]["text"])
+
+
+class LocalExtraction(unittest.TestCase):
+    """extract and links let Ardia pick the rows, so a page never has to reach the model."""
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("extraction_adapter", ADAPTER)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+
+    def test_commands(self):
+        plan = self.api.plan
+        self.assertEqual(plan({"action": "extract", "selector": "table"}), [["query", "table", "--limit", "50"]])
+        self.assertEqual(
+            plan({"action": "extract", "selector": ".card", "fields": {"name": "h2", "url": "a@href"}, "limit": 5}),
+            [["query", ".card", "--field", "name=h2", "--field", "url=a@href", "--limit", "5"]])
+        self.assertEqual(plan({"action": "links", "find": "/docs/"}), [["links", "/docs/", "--limit", "50"]])
+        self.assertEqual(plan({"action": "links"}), [["links", "--limit", "50"]])
+
+    def test_refusals(self):
+        for bad in ({"action": "extract"}, {"action": "extract", "selector": " "}, {"action": "extract", "selector": "--show"},
+                    {"action": "extract", "selector": "-x"}, {"action": "extract", "selector": "li", "fields": {"a=b": "h2"}},
+                    {"action": "extract", "selector": "li", "fields": {"a": ""}}, {"action": "extract", "selector": "li", "fields": ["h2"]},
+                    {"action": "extract", "selector": "li", "limit": 0}, {"action": "extract", "selector": "li", "limit": 501},
+                    {"action": "links", "find": "--here"}, {"action": "read", "selector": "li"}, {"action": "click", "label": "A", "limit": 3}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(self.api.plan(bad))
+
+    def test_both_are_reads_and_work_in_a_batch(self):
+        commands, owners, _, _ = self.api.compile_batch_steps(
+            [{"action": "open", "url": "https://example.test"}, {"action": "extract", "selector": "table"}, {"action": "links"}],
+            isolated=True)
+        self.assertEqual([command[0] for command in commands[-2:]], ["query", "links"])
+        self.assertTrue({"extract", "links"} <= self.api._READ_ACTIONS)
+
+    def test_batch_does_not_repeat_the_browser_schema(self):
+        size = lambda tool: len(json.dumps(tool))
+        self.assertLess(size(self.api.batch_tool_definition()), 1300)
+        self.assertGreater(size(self.api.tool_definition()), size(self.api.batch_tool_definition()))
+
+
 STAGE_STUB = r'''#!/usr/bin/python3
 import json, os, sys, time
 args = sys.argv[sys.argv.index("--pin-tab") + 1:]
@@ -2052,7 +2205,8 @@ class CliEnvironment(unittest.TestCase):
     def test_background_cli_never_inherits_show_or_retarget_variables(self):
         unsafe = {"AGENT_BROWSER_SHOW_TAB": "1", "ARDIA_PORT": "1", "ARDIA_WS": "x", "ARDIA_CDP_URL": "x",
                   "AGENT_BROWSER_CDP": "x", "ARDIA_DATA_DIR": "x", "ARDIA_SESSION": "x",
-                  "AGENT_BROWSER_SESSION": "x"}
+                  "AGENT_BROWSER_SESSION": "x", "AGENT_BROWSER_NAMESPACE": "x",
+                  "AGENT_BROWSER_WS": "x", "AGENT_BROWSER_PORT": "1"}
         spec = importlib.util.spec_from_file_location("adapter_env", ADAPTER)
         api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(api)

@@ -174,6 +174,12 @@ def plan(args):
         if args.get("include_link_urls"):
             steps.append(["links"])
         return steps
+    if a == "extract":
+        # Ardia reads the rows inside the browser, so only the wanted columns reach the model.
+        fields = [part for name, sel in args.get("fields", {}).items() for part in ("--field", f"{name}={sel.strip()}")]
+        return [["query", args["selector"].strip(), *fields, "--limit", str(_id(args.get("limit", 50)))]]
+    if a == "links":
+        return [["links", *([args["find"].strip()] if "find" in args else []), "--limit", str(_id(args.get("limit", 50)))]]
     if a == "form":
         return [["form"]]
     if a == "outline":
@@ -448,7 +454,7 @@ def _kill_and_drain(child):
         return ""
 
 
-_READ_COMMANDS = frozenset({"snapshot", "read", "get", "is", "links", "form", "read-urls", "screenshot"})
+_READ_COMMANDS = frozenset({"snapshot", "query", "read", "get", "is", "links", "form", "read-urls", "screenshot"})
 
 
 def _command_kind(argv):
@@ -475,7 +481,8 @@ def _wait_budget(argv):
 # selects, the others would point the adapter at a different browser or session. A background job
 # must never inherit them from whatever shell started the proxy.
 _UNSAFE_ENV = frozenset({"AGENT_BROWSER_SHOW_TAB", "ARDIA_PORT", "ARDIA_WS", "ARDIA_CDP_URL",
-                         "AGENT_BROWSER_CDP", "ARDIA_DATA_DIR", "ARDIA_SESSION", "AGENT_BROWSER_SESSION"})
+                         "AGENT_BROWSER_CDP", "ARDIA_DATA_DIR", "ARDIA_SESSION", "AGENT_BROWSER_SESSION",
+                         "AGENT_BROWSER_NAMESPACE", "AGENT_BROWSER_WS", "AGENT_BROWSER_PORT"})
 
 
 def _cli_env():
@@ -558,7 +565,7 @@ def _run(argv, timeout=36, *, stdin=None):
                 clock.add(kind, time.monotonic() - began)
 
 
-_READ_ACTIONS = frozenset({"read", "read_text", "outline", "wait", "wait_for", "form", "tabs", "location",
+_READ_ACTIONS = frozenset({"read", "read_text", "extract", "links", "outline", "wait", "wait_for", "form", "tabs", "location",
                            "info", "link_destination", "value", "screenshot", "control_state", "peek", "select_owned_tab"})
 
 
@@ -614,13 +621,25 @@ _TARGET_FIELDS = {
     "key": {"key"}, "modifiers": {"key"}, "files": {"upload"}, "option": {"select"},
     "click_count": {"click"}, "mouse_button": {"click"}, "replace": {"type", "fill_field"},
     "direction": {"scroll"}, "amount": {"scroll"},
-    "find": {"read"}, "find_exact": {"read"}, "compact": {"read"},
+    "selector": {"extract"}, "fields": {"extract"}, "limit": {"extract", "links"},
+    "find": {"read", "links"}, "find_exact": {"read"}, "compact": {"read"},
     "condition": {"wait_for", "control_state"}, "url_contains": {"wait_for"},
     "text": {"type", "fill_field", "wait_for"}, "urls": {"peek"},
     "url": {"open", "new_tab", "open_tab", "go", "navigate"},
     "state": {"open", "new_tab", "open_tab", "go", "navigate", "wait"},
     "timeout": {"open", "new_tab", "open_tab", "go", "navigate", "wait", "wait_for"},
 }
+
+
+# Ardia handles these options globally, including inside a batch. Reject
+# entire option-shaped values before any earlier step can send input.
+_SESSION_OPTIONS = frozenset({"--show", "--here", "--new-tab", "--session", "--namespace",
+                              "--port", "--cdp", "--ws", "--pin-tab", "--no-pin-tab",
+                              "--profile", "--cdp-session", "--target"})
+
+
+def _session_option(value):
+    return value.strip().partition("=")[0] in _SESSION_OPTIONS
 
 
 def _arguments_valid(args):
@@ -642,8 +661,8 @@ def _arguments_valid(args):
         if name in args and type(args[name]) is not bool:
             return False
     for name in ("text", "label", "url", "ref", "to_ref", "key", "direction", "option", "find", "find_exact",
-                 "condition", "url_contains", "state", "mouse_button", "role"):
-        if name in args and (not isinstance(args[name], str) or "\0" in args[name]):
+                 "condition", "url_contains", "state", "mouse_button", "role", "selector"):
+        if name in args and (not isinstance(args[name], str) or "\0" in args[name] or _session_option(args[name])):
             return False
     if action == "fill_field" and args.get("replace") is False:
         return False
@@ -666,9 +685,23 @@ def _arguments_valid(args):
         return False
     if "find" in args and "find_exact" in args:
         return False
+    if action == "links" and args.get("find", "").strip().startswith("-"):
+        return False
+    if action == "extract":
+        fields = args.get("fields", {})
+        # A selector shaped like an option would be read as one.
+        if not args.get("selector", "").strip() or args["selector"].strip().startswith("-"):
+            return False
+        if not isinstance(fields, dict) or len(fields) > 30 or not all(
+                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,39}", name) and isinstance(sel, str) and sel.strip()
+                and "\0" not in sel for name, sel in fields.items()):
+            return False
+    if "limit" in args and (_id(args["limit"]) is None or not 1 <= args["limit"] <= 500):
+        return False
     for name in ("urls", "files", "modifiers"):
         if name in args and (not isinstance(args[name], list) or not all(
-                isinstance(value, str) and value.strip() and "\0" not in value for value in args[name])):
+                isinstance(value, str) and value.strip() and "\0" not in value and not _session_option(value)
+                for value in args[name])):
             return False
     if "timeout" in args:
         value = args["timeout"]
@@ -695,12 +728,11 @@ def _arguments_valid(args):
     return True
 
 
-def validate_document_order(steps):
+def validate_document_order(steps, *, needs_target=False):
     """Validate tab lifetimes and return the final explicitly selected tab, if known."""
     selected = None
     changed = set()
     closed = set()
-    needs_target = False
     for index, step in enumerate(steps, 1):
         if not isinstance(step, dict):
             raise ValueError(f"Step {index} is not an object.")
@@ -717,7 +749,7 @@ def validate_document_order(steps):
             selected = tab
             needs_target = False
         elif needs_target and action not in ("tabs", "peek") and not (action=="close_tab" and tab is not None):
-            raise ValueError(f"Step {index} needs a new or explicitly selected tab after close.")
+            raise ValueError(f"Step {index} needs a new or explicitly selected tab after close or a lost selection.")
         if (selected in changed or None in changed) and {"ref", "index", "to_ref", "to_index"} & step.keys():
             raise ValueError(f"Step {index} uses an element ref after navigation. Use a named target or read the new page first.")
         if action in {"open","new_tab","open_tab","go","navigate","back","forward","reload"}:
@@ -913,16 +945,21 @@ def _not_sent(message):
 def tool_definition():
     properties = {
         "action": {"type": "string", "enum": [
-            "open", "go", "read", "read_text", "outline", "form", "click", "type", "fill_field", "key", "select",
+            "open", "go", "read", "read_text", "extract", "links", "outline", "form", "click", "type", "fill_field", "key", "select",
             "check", "uncheck", "hover", "scroll_into_view", "scroll", "back", "forward", "reload",
             "wait_for", "wait", "control_state", "tabs", "use_tab", "close_tab", "location", "info",
             "link_destination", "value", "peek", "upload", "drag", "screenshot"]},
         **{k: {"type": "string"} for k in ("url", "label", "text", "find", "find_exact", "direction", "ref", "to_ref",
-                                           "key", "option", "state", "condition", "url_contains", "mouse_button")},
-        **{k: {"type": "number"} for k in ("index", "to_index", "tab_id", "click_count", "timeout", "amount")},
+                                           "key", "option", "state", "condition", "url_contains", "mouse_button", "selector")},
+        **{k: {"type": "number"} for k in ("index", "to_index", "tab_id", "click_count", "timeout", "amount", "limit")},
         **{k: {"type": "boolean"} for k in ("interactive", "full", "if_changed", "include_link_urls", "replace", "compact")},
         **{k: {"type": "array", "items": {"type": "string"}} for k in ("urls", "files", "modifiers")},
     }
+    properties["selector"]["description"] = "extract: CSS selector of one row, card or table."
+    properties["fields"] = {"type": "object", "additionalProperties": {"type": "string"}, "description":
+                            'extract: column to selector inside the row, e.g. {"name":"h2","url":"a@href"}. A table needs none.'}
+    properties["find"]["description"] = "read: text to look for. links: part of the address."
+    properties["urls"]["description"] = "Peek reads up to six addresses from the selected owned tab. Open that site in this session first."
     properties["timeout"]["description"] = "Wait duration in seconds, up to 30. Values above 100 are milliseconds. With open or go, waits for load unless state is specified."
     properties["role"] = {"type": "string", "description": "Use with label to target an exact accessible name and role, for example button."}
     properties["ref"]["description"] = "Exact ref from read, including frame refs such as f1e7. Use instead of index."
@@ -933,29 +970,26 @@ def tool_definition():
     properties["tab_id"]["description"] = "Owned tab ID from tabs. Use go to navigate an existing tab. Open creates a new tab and takes no tab_id."
     return {
         "name": "browser",
-        "description": "Drive Ardia in a session that owns its own background tabs. Use form to list visible inputs and validation messages. Open a tab and read controls; use index for e-number refs and ref for frame refs such as f1e7. Close tabs you open. Use the Ardia CLI for native browser scripts and multi-page workflows.",
+        "description": "Drive Ardia in background tabs of this session. Open a tab, then read what you need: extract returns only the wanted rows and columns of a list or table, links only addresses, form the inputs, read interactive:true the controls. Use index for e-number refs and ref for frame refs such as f1e7. Close tabs you open.",
         "inputSchema": {"type": "object", "required": ["action"], "properties": properties},
     }
 
 
 def batch_tool_definition():
-    browser = tool_definition()["inputSchema"]
     return {"name": "browser_batch", "description": (
-        f"Run up to {BROWSER_BATCH_MAX_STEPS} Ardia browser actions in this connection's existing background session, "
-        f"in order. With extended: true, run up to {LOCAL_REPLAY_MAX_STEPS} steps in a fresh session "
-        "that opens and cleans up its own tabs. An extended batch must begin with open and use named targets "
-        "without tab IDs or element refs from another session. "
-        "Stops at the first error; inspect the receipt before retrying. Use a final "
-        "read or wait to verify the result. Set compact: true with a final wait_for to keep "
-        "observations, tab IDs and checks while omitting redundant action acknowledgements. "
-        "Screenshots, filtered searches and named uploads "
-        "must use the browser tool separately. For icon-only controls, use a ref from a prior read. "
-        "Native app steps are not supported."),
+        f"Run up to {BROWSER_BATCH_MAX_STEPS} browser actions in order in this session. Stops at the first error; inspect "
+        "the receipt before retrying. End with wait_for to check the result, and set compact: true to drop routine "
+        f"acknowledgements. extended: true runs up to {LOCAL_REPLAY_MAX_STEPS} steps in a fresh session that cleans up "
+        "its tabs; it must begin with open and use named targets. Screenshots, peek, filtered reads and named uploads "
+        "need the browser tool."),
         "inputSchema": {"type": "object", "required": ["steps"], "properties": {
             "compact": {"type": "boolean"},
             "extended": {"type": "boolean"},
-            "steps": {"type": "array", "minItems": 1, "maxItems": LOCAL_REPLAY_MAX_STEPS,
-                      "items": browser}}}}
+            # The browser tool already describes every argument. Repeating it cost every request about 550 tokens.
+            "steps": {"type": "array", "minItems": 1, "maxItems": LOCAL_REPLAY_MAX_STEPS, "items": {
+                "type": "object", "required": ["action"], "additionalProperties": True,
+                "properties": {"action": {"type": "string"}},
+                "description": 'One browser call with the same arguments, e.g. {"action":"click","label":"Save"}.'}}}}}
 
 
 def _replay_progress(planned_steps, owners, rows, exit_code):
@@ -1317,6 +1351,11 @@ def _dispatch_batch(args, *, validate_only, local_replay, cancelled, pending_ope
     with _session_turn() as stopped:
         if stopped:
             return refuse(stopped + " before browser dispatch.")
+        if _opened.get("lost_selection") and not (validate_only and pending_open):
+            try:
+                validate_document_order(steps, needs_target=True)
+            except ValueError as error:
+                return refuse(str(error))
         close_binding = {}
         # Bind an implicit close of the starting document before any input.
         # A tab created within this batch has no inventory ID yet.
@@ -1405,6 +1444,12 @@ def _dispatch_batch(args, *, validate_only, local_replay, cancelled, pending_ope
                             **({"code": row["code"]} if "code" in row else {})})
         failed = code != 0 or len(rows) != len(owners) or any(not row["success"] for row in receipt)
         summary = "Stopped early. Check the last receipt before retrying. " if failed else ""
+        if (rows and not rows[-1]["success"] and opened_tab is not None
+                and commands[len(rows) - 1][:2] == ["set", "viewport"]):
+            # Free the slots for the next attempt and never leave the empty tab in view.
+            reap_dead_sessions()
+            if local_replay or _discard_placeholder(opened_tab):
+                summary = _SETUP_FAILED + f" Steps before step {owners[len(rows) - 1][0]} stand. "
         progress = _replay_progress(planned_steps, owners, rows, code)
         covered = _write_evidence(steps, progress)
         if compact and locally_verified and not failed:
@@ -1479,6 +1524,9 @@ def _dispatch_one(args, steps):
                 return _not_sent(str(error))
             tabs = "\n".join(f"{row['tabId']}{' (selected)' if row.get('active') else ''}" for row in rows)
             return _receipt({"isError": False, "content": [{"type": "text", "text": (tabs or "No owned tabs.") + "\n[via Ardia]"}]}, "not_sent")
+        if (_opened.get("lost_selection") and "tab_id" not in args
+                and action not in {"open", "new_tab", "open_tab", "peek"}):
+            return _not_sent("The previous tab changed during peek. Select an owned tab first.")
         if action == "close_tab" and "tab_id" not in args:
             # Close by identity even if the active tab changes after lookup.
             selected = _selected_tab_id()
@@ -1511,6 +1559,7 @@ def _dispatch_one(args, steps):
                     message = "Could not confirm the selected tab. No follow-up input was sent. List owned tabs."
                     return _receipt({"isError":True, "content":[{"type":"text","text":message}]},
                                     "outcome_unknown")
+                _opened.pop("lost_selection", None)
                 if action == "use_tab":
                     return _receipt({"isError":False, "content":[{"type":"text",
                                      "text":f"Selected owned tab {command[1]}. [via Ardia]"}]}, "verified")
@@ -1602,12 +1651,16 @@ def _handle(args, steps):
     content, failed, texts = [], False, []
     # Location and full-text lookups can issue separate CLI reads. Never
     # concatenate observations when the selected tab changes between them.
-    compound_read = (a in _READ_ACTIONS and len(steps) > 1) or (
+    # read-urls otherwise silently adopts the user's active tab in a fresh
+    # session. Require ownership on both sides of this single command too.
+    compound_read = a == "peek" or (a in _READ_ACTIONS and len(steps) > 1) or (
         a == "read" and args.get("find") and not args.get("interactive"))
     origin = args.get("tab_id")
     if compound_read and origin is None:
         origin = _selected_tab_id()
         if origin is None:
+            if a == "peek":
+                return _not_sent("Open the site in this session before using peek.")
             return _not_sent("Select one owned tab before a multi-command read.")
     prior_cleanup = _opened["any"]
     steps = _offscreen_open(steps)
@@ -1617,6 +1670,8 @@ def _handle(args, steps):
             texts.append("Lost the new tab before the next command. Check owned tabs.")
             failed = True
             break
+        if new_tab is not None:
+            _opened.pop("lost_selection", None)
         if index == 0 and a in ("open", "new_tab", "open_tab", "go", "navigate"):
             # An interrupted open may still have created a tab. Cleanup must
             # run even when the command's outcome is unknown.
@@ -1625,9 +1680,21 @@ def _handle(args, steps):
             return _capture(args)
         else:
             opening = index == 0 and a in ("open", "new_tab", "open_tab")
+            if a == "peek":
+                # If the tab disappears during read-urls, the CLI may have
+                # adopted another tab. Never send the next action there.
+                _opened["lost_selection"] = True
             code, out = _run(argv + ["--json"] if opening else argv)
+            if code is not _NOT_STARTED and code not in (0, 124) and new_tab is not None and argv[:2] == ["set", "viewport"]:
+                # The tab is still an empty placeholder. Hiding it again is harmless.
+                if reap_dead_sessions():
+                    code, out = _run(argv)
+                if code != 0 and _discard_placeholder(new_tab):
+                    return _not_sent(_SETUP_FAILED)
             if compound_read and not _still_selected(origin):
                 return _not_sent("Read discarded because the original tab could not be confirmed.")
+            if a == "peek":
+                _opened.pop("lost_selection", None)
             if code == 0 and opening:
                 try:
                     opened = _command_data(out)
@@ -1845,6 +1912,60 @@ def _text_find(query, limit=24, width=360):
             f"{body}\n<<<END_UNTRUSTED_PAGE_CONTENT nonce={nonce}>>>")
 
 
+_OWNED_SESSION = re.compile(r"^\s*(godspeed-([1-9]\d{0,9})-[0-9a-f]{10})\s*$", re.MULTILINE)
+_SETUP_FAILED = ("Ardia could not hide the new tab, so the page was not loaded and the empty tab was closed. "
+                 "Ardia may be busy or have too many programs connected.")
+_reaper = {"started": False}
+
+
+def _process_gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return False
+
+
+def reap_dead_sessions(*, gone=_process_gone, run=subprocess.run, clock=time.monotonic, budget=8):
+    """Close sessions left by Godspeed processes that no longer exist.
+
+    A killed process cannot close its own session. Each leftover keeps its tabs
+    and one of Ardia's few connection slots. When the slots run out Ardia cannot
+    hide new tabs, so they stay visible in the sidebar. Only Godspeed's own
+    session names qualify, and a recycled process ID only delays the cleanup.
+    """
+    limit, closed = clock() + budget, 0
+    def call(*argv):
+        return run([ARDIA, "browse", *argv], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                   timeout=max(.1, min(4, limit - clock())), env=_cli_env())
+    try:
+        listed = call("session", "list")
+        if listed.returncode != 0:
+            return 0
+        for name, pid in _OWNED_SESSION.findall(listed.stdout):
+            if clock() >= limit:
+                break
+            if name != SESSION and gone(int(pid)) and call("--session", name, "close").returncode == 0:
+                closed += 1
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return closed
+
+
+def reap_dead_sessions_once():
+    """Tidy up beside the first browser job without delaying it."""
+    if not _reaper["started"]:
+        _reaper["started"] = True
+        threading.Thread(target=reap_dead_sessions, daemon=True).start()
+
+
+def _discard_placeholder(tab_id):
+    """Close a new tab that never left the sidebar. It holds no page yet."""
+    return _run(["tab", "close", f"t{tab_id}"], timeout=5)[0] == 0
+
+
 def close_session(*, expected_owner=None):
     """Retire the session only after its owner confirms cleanup."""
     global SESSION
@@ -1885,6 +2006,7 @@ def close_session(*, expected_owner=None):
             _tab_targets.clear()
             SESSION = _new_session_id()
             _opened["any"] = False
+            _opened.pop("lost_selection", None)
             _ready.update(at=None, ok=False)
         return True
 

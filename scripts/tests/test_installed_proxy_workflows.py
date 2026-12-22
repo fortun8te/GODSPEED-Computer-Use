@@ -430,6 +430,48 @@ class InstalledProxyWorkflows(unittest.TestCase):
             {"tool":"click","app":"Fixture","label":"Apply"}],"done_when":{"text":"Saved"}})
         self.assertTrue(self.reply()["result"]["isError"])
 
+    def test_stop_reaches_active_job_while_host_has_not_drained_a_large_reply(self):
+        self.send(1, "browser", {"action":"wait"})
+        deadline = time.monotonic() + 2
+        while not (self.root/"browser-wait").exists() and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertTrue((self.root/"browser-wait").exists())
+        # A local rejection with a long echoed ID fills the OS pipe even if
+        # the simulated browser itself never produces a screenshot.
+        large_id = "x" * (256 * 1024)
+        self.send(large_id, "launch_app", {})
+        self.assertTrue(self.reader.select(2))
+        self.process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}\n')
+        deadline = time.monotonic() + 1
+        while not (self.root/"browser-stopped").exists() and time.monotonic() < deadline:
+            time.sleep(.005)
+        stopped = (self.root/"browser-stopped").exists()
+        self.assertTrue(self.reply()["id"] == large_id)
+        self.assertTrue(stopped, "cancellation waited for the caller to drain stdout")
+        self.assertTrue(self.reply()["result"]["isError"])
+        self.assertFalse((self.root/"browser-actions").exists())
+
+    def test_unread_job_reply_retains_id_and_blocks_the_next_action_until_cancelled(self):
+        large_id = "y" * (256 * 1024)
+        self.send(large_id, "browser", {"action":"read"})
+        self.assertTrue(self.reader.select(2))
+        self.send(large_id, "browser", {"action":"click"})
+        self.send(2, "browser", {"action":"click"})
+        self.process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}\n')
+        self.assertTrue(self.reply()["id"] == large_id)
+        duplicate = self.reply()
+        self.assertIsNone(duplicate["id"])
+        self.assertIn("Duplicate", duplicate["error"]["message"])
+        self.assertEqual(self.reply()["result"]["_meta"]["godspeed/delivery_state"], "not_sent")
+        self.assertEqual((self.root/"browser-actions").read_text().splitlines(), ["read"])
+
+    def test_eof_during_stalled_output_still_cleans_the_browser_session(self):
+        self.send("x" * (256 * 1024), "browser", {"action":"read"})
+        self.assertTrue(self.reader.select(2))
+        self.process.stdin.close()
+        self.process.wait(timeout=4)
+        self.assertTrue((self.root/"closed").exists())
+
     def test_nonextended_cancellation_reaches_browser(self):
         self.send(1,"browser_batch",{"steps":[{"action":"wait"}]})
         until=time.monotonic()+2

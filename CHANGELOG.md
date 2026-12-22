@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- Land background mouse clicks in Electron apps. The gaps between click events had been cut to a fifth after a Chrome-only benchmark, and Discord then missed about half of the clicks while the reply said ok. The full gaps are back, at about 240 ms per click.
+- Stop the window border from flashing. It now stays lit across the pause between two actions and no longer pulses on each one.
+- Close browser sessions left behind by Godspeed processes that were killed. They filled Ardia's connection slots, and new tabs then stayed visible in the sidebar. A tab that cannot be hidden is now closed again before anything loads.
+- Answer a repeated read of an unchanged window in one line, also when the window is too big to show in full.
+- Type with real keys in web-based apps, refuse a line break there because Return can send a message, and find an app whose process ID macOS reports as -1.
+- Send a key pinned to a background window when its app reports no focused window. Such keys were refused as `WINDOW_CHANGED` with advice to read again, which could never help. Another focused window or sheet, a frontmost app and an app that does not answer are still refused, and the check repeats just before the key.
+- Say why a pinned window is refused when reading again will not help: another window has the keyboard, no window has it, or the window is minimized.
+- Keep element numbers usable after a short read. A small `max_tree_nodes` read made numbers from an earlier query report "gone" while the control was still there. Godspeed now reads that window in full once before deciding, and still refuses when the control has another name.
+- Refuse a batch step with a control and `text` but no tool. It ran as a click that dropped the text and reported `ok`.
+- Refuse `type_text` with a label or element index. The text went to whatever had focus while the receipt named the control.
+- Find an app without its release channel, such as "T3 Code" for "T3 Code (Beta)", when only one fits.
+- Report "not sent" instead of "outcome unknown" for three refusals that happen before any input.
+- Read a minimized window where it is, and press its controls, set values and select text there through accessibility. Keys, scrolling and coordinates are refused with that reason. Nothing is restored or raised.
+- Make `open` useful for an app that runs without a window: ask it for one in the background, once, and say whether it appeared. Document apps are left alone because they answer with a system Open dialog. A slow first start is reported as starting instead of unknown.
+- Refuse a pointer click when a menu, dropdown or sheet of the same app covers that point, confirmed by WindowServer's own hit test. Adapted from Cua Driver. `OPEN_COMPUTER_USE_POPUP_GUARD=0` turns it off.
+- Let secondary actions such as AXIncrement run while the person uses that app, as intended. They were admitted and then refused by a second check. Raising a window or opening a menu stays refused.
+- Stop paying a 1.2 s wait every 30 s for apps such as Spotify that never expose web content. The wait now backs off to once per 30 minutes and starts over when web content appears.
+- Type into a background window whose app names no focused field until the window is key, such as Discord's quick switcher. The window is made key first, and the text goes out only when a text field inside it then has the keyboard.
+- Wait up to 0.4 s for an accessibility write to show before calling it failed. Web-based apps apply it in another process, so an immediate read still showed the old text.
+- Send a shorter tool list by default. `gesture`, `hover`, `perform_secondary_action`, `scroll_into_view` and `wait_for` are no longer listed, stay callable, and work as batch steps. `OPEN_COMPUTER_USE_LEAN_TOOL_LIST=0` lists them again. `browser_batch` no longer repeats the whole browser schema, and the server instructions are shorter.
+- Add `extract` and `links` to the Ardia browser tool. Ardia picks the rows and columns itself: ten rows of one test page took 1,455 characters instead of 12,254.
+- Load the local ranker as soon as a handoff that may need it begins. It still unloads when idle. `OPEN_COMPUTER_USE_HANDOFF_PREWARM=0` turns this off.
+- Look again for up to 0.6 s when a query misses an app's window once. On a busy Mac one slow answer was reported as "no window to read" while the window was open. An app that says it has no window is still refused at once.
+- Leave the person's own mouse and keyboard alone during background clicks and drags. macOS may ignore them for 0.25 s after an event from an ordinary source. Adapted from Cua Driver. `OPEN_COMPUTER_USE_FREE_USER_INPUT=0` turns it off.
+- Add per-app notes (`integrations/ardia/godspeed_appnotes.py`): a module a local proxy can use to show short advice from `~/.godspeed/apps` once per connection, when an agent first uses that app. `GODSPEED_APP_NOTES=0` turns it off.
+- Stop telling an agent it is stuck when a pinned key answers only `ok`, which says nothing about the screen.
+
 ## 2.2.3
 
 - Add zero-model instant chords to the local command router: next/previous tab, zoom in/out and reset zoom (English and Dutch) run through the existing verified handoff path with no model call, no screenshot and no pre-warm, mirroring the instant commands in the new Skydive clones.

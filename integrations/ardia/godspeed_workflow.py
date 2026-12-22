@@ -958,7 +958,7 @@ def _checks(raw):
 # Independently check the adapter's inspection against the submitted logical
 # actions. New actions require write evidence unless explicitly observational.
 _BROWSER_READS = frozenset({
-    "read", "read_text", "outline", "wait", "wait_for", "form", "tabs", "location",
+    "read", "read_text", "extract", "links", "outline", "wait", "wait_for", "form", "tabs", "location",
     "info", "link_destination", "value", "screenshot", "control_state", "peek",
 })
 
@@ -1853,6 +1853,92 @@ class RetryGuard:
         return reply
 
 
+class ReplyWriter:
+    """One bounded JSON-lines output pipe. The host can still send stop while reading slowly."""
+
+    def __init__(self, fd, *, limit=MAX_BYTES, capacity=MAX_QUEUE + 8):
+        self.fd = fd
+        self.limit, self.capacity = limit, capacity
+        self._lines = deque()
+        self._bytes = 0
+        self._closing = False
+        self._failed = False
+        self._condition = threading.Condition()
+        self.on_failure = None
+        self._thread = threading.Thread(target=self._write, name="godspeed-replies", daemon=True)
+        self._thread.start()
+
+    @property
+    def failed(self):
+        with self._condition:
+            return self._failed
+
+    def __call__(self, response, done=None):
+        try:
+            line = (json.dumps(response, separators=(",", ":"), allow_nan=False) + "\n").encode()
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            self._fail()
+            return
+        with self._condition:
+            if self._closing:
+                return
+            if len(self._lines) < self.capacity and self._bytes + len(line) <= self.limit:
+                self._lines.append((line, done))
+                self._bytes += len(line)
+                self._condition.notify()
+                return
+        # A partial or missing reply can represent an already delivered action.
+        # Fail the connection instead of skipping a frame or retrying input.
+        self._fail()
+
+    def _fail(self):
+        with self._condition:
+            if self._failed:
+                return
+            self._failed = self._closing = True
+            self._lines.clear()
+            self._bytes = 0
+            self._condition.notify_all()
+        if self.on_failure:
+            self.on_failure()
+
+    def _write(self):
+        while True:
+            with self._condition:
+                self._condition.wait_for(lambda: self._lines or self._closing)
+                if not self._lines:
+                    return
+                # Charge the in-flight frame until the final byte is out.
+                line, done = self._lines[0]
+            try:
+                view = memoryview(line)
+                while view:
+                    sent = os.write(self.fd, view)
+                    if sent <= 0:
+                        raise BrokenPipeError()
+                    view = view[sent:]
+            except OSError:
+                self._fail()
+                return
+            with self._condition:
+                if self._failed:
+                    return
+                self._lines.popleft()
+                self._bytes -= len(line)
+            if done:
+                done()
+            del line, view, done
+
+    def close(self, timeout=1):
+        with self._condition:
+            self._closing = True
+            self._condition.notify_all()
+        self._thread.join(timeout=timeout)
+        if self._thread.is_alive():
+            self._fail()
+        return not self._failed
+
+
 class Session:
     """One bounded FIFO for dependent calls. Independent MCP connections remain concurrent."""
     def __init__(self, process, adapter, emit, on_start=None, progress=None, on_end=None,
@@ -1879,6 +1965,8 @@ class Session:
         self._cleanup_state = "idle"
         self._cleanup_owner = None
         self._bytes = 0
+        if isinstance(self.emit, ReplyWriter):
+            self.emit.on_failure = self._stop_accepting
         self._worker = threading.Thread(target=self._serve, name="godspeed-workflow", daemon=True)
         self._worker.start()
 
@@ -1894,11 +1982,27 @@ class Session:
     def _emit_reserved(self, response):
         # Keep the ID reserved while the output pipe drains, without holding
         # the queue lock or delaying cancellation of unrelated requests.
+        drained = False
+
+        def release():
+            nonlocal drained
+            with self._condition:
+                drained = True
+                self._replying.discard(response["id"])
+                self._condition.notify_all()
+
+        if isinstance(self.emit, ReplyWriter):
+            self.emit(response, release)
+            # A slow receiver must not admit another dependent action before
+            # this receipt drains. The control reader remains free to cancel.
+            if threading.current_thread() is self._worker:
+                with self._condition:
+                    self._condition.wait_for(lambda: drained or self._closing)
+            return
         try:
             self._emit_reply(response)
         finally:
-            with self._condition:
-                self._replying.discard(response["id"])
+            release()
 
     def submit(self, ident, params, size, turn=None):
         if type(ident) not in (int, str) or not isinstance(params, dict) or not isinstance(params.get("name"), str):
@@ -2130,6 +2234,11 @@ class Session:
         return self._dispatch(job, mixed)
 
     def _dispatch(self, job, mixed):
+        if mixed or job.tool in ("browser", "browser_batch"):
+            # Older adapters do not have it.
+            tidy = getattr(self.adapter, "reap_dead_sessions_once", None)
+            if callable(tidy):
+                tidy()
         if mixed:
             return self.workflow.run(job)
         if job.tool in ("browser", "browser_batch"):

@@ -1,6 +1,6 @@
 import Foundation
 
-let computerUseNoWindowFoundMessage = "The app has no window to read (no document open, or only a system Open dialog, which cannot be driven). To start a document: press_menu {app, path: \"File > New\"}; to open a file: open {path}."
+let computerUseNoWindowFoundMessage = "The app has no window to read (no document open, or only a system Open dialog, which cannot be driven). open {app} asks it for a window in the background. To start a document: press_menu {app, path: \"File > New\"}; to open a file: open {path}."
 
 public enum ComputerUseError: Error, LocalizedError {
     case message(String)
@@ -17,7 +17,8 @@ public enum ComputerUseError: Error, LocalizedError {
     case timedOut(String, delivery: DeliveryState)
     case acknowledged(String)
     case staleRef
-    case windowChanged(UInt32, detail: String? = nil)
+    /// `advice` replaces the general message when reading the window again would not help.
+    case windowChanged(UInt32, detail: String? = nil, advice: String? = nil)
     case backgroundUnsupported(String)
     case approvalRequired(String)
     case actionDenied(String)
@@ -47,8 +48,8 @@ public enum ComputerUseError: Error, LocalizedError {
             return "invalidArguments(\"\(message)\")"
         case .staleRef:
             return "STALE_REF. Nothing was sent. Run get_app_state with include_refs=true."
-        case .windowChanged(let id, let detail):
-            let message = "WINDOW_CHANGED. Observed window \(id) changed or is unavailable. Nothing was sent. Read the intended window again."
+        case .windowChanged(let id, let detail, let advice):
+            let message = advice ?? "WINDOW_CHANGED. Observed window \(id) changed or is unavailable. Nothing was sent. Read the intended window again."
             return detail.map { message + " Diagnostic: " + $0 } ?? message
         }
     }

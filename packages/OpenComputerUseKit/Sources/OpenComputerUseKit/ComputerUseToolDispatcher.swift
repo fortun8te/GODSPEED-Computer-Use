@@ -110,6 +110,23 @@ public final class ComputerUseToolDispatcher {
                 }
             }
         }
+        // A minimized window takes accessibility actions only. Refuse the rest here, before a key route could make it
+        // the key window or a coordinate could land on whatever is now at that spot.
+        if !SharedWorkspace.accessibilityOnly, AppWindowPresence.windowInputTools.contains(name),
+           let app = arguments["app"] as? String, !app.isEmpty {
+            let pin = try ref.map { try service.resolveElementRef($0, app: app).windowID } ?? validatedQueryWindowID(arguments["window_id"])
+            if service.targetsMinimizedWindow(app: app, windowID: pin) {
+                guard SharedWorkspace.accessibilityOnlyEligible(tool: name, arguments: arguments) else {
+                    throw ComputerUseError.notSent(AppWindowPresence.refusal(tool: name))
+                }
+                return try SharedWorkspace.$accessibilityOnly.withValue(true) {
+                    try StrictBackground.$requested.withValue(true) {
+                        try callScopedTool(name: name, arguments: rawArguments, log: log,
+                                           notesInResult: notesInResult, beforeNativeDispatch: beforeNativeDispatch)
+                    }
+                }
+            }
+        }
         try StrictBackground.validate(name, arguments: arguments)
         if name == "scroll", try ScrollChunks(arguments) == nil, let raw = arguments["pages"] {
             guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {

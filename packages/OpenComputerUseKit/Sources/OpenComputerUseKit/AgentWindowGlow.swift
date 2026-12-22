@@ -39,7 +39,7 @@ enum AgentWindowGlow {
 
     /// Called with each snapshot an action runs against; lights (or keeps lit) that window.
     static func noteActionSnapshot(_ snapshot: AppSnapshot) {
-        guard acting, snapshot.mode != .fixture,
+        guard acting, snapshot.mode != .fixture, !snapshot.isMinimized,
               let windowID = snapshot.targetWindowID, let bounds = snapshot.windowBounds,
               CursorRestingAnchor.isUsable(bounds) else { return }
         let target = AgentGlowTarget(
@@ -175,9 +175,10 @@ struct AgentGlowVisibility {
 final class AgentWindowGlowStage {
     nonisolated static let margin: CGFloat = 28
     nonisolated static let rimOffset: CGFloat = 1.45
-    static let linger: TimeInterval = 0.42
+    /// Agents pause about a second between actions. A shorter linger rebuilt the rim for each one, which flashed.
+    static let linger: TimeInterval = 1.8
     static let fadeIn: CFTimeInterval = 0.12
-    static let fadeOut: CFTimeInterval = 0.23
+    static let fadeOut: CFTimeInterval = 0.4
     /// A held glow with no new action for this long is let go (a stuck tool call must not glow forever).
     static let maxHoldWithoutAction: TimeInterval = 45
 
@@ -203,7 +204,6 @@ final class AgentWindowGlowStage {
     private var retired = false
     private var spaceObserver: NSObjectProtocol?
     private let frameOwner: String
-    private var lastPulseTime: CFTimeInterval = 0
     private var fadeGeneration: UInt64 = 0
     private var appearance: CursorAppearance { .current(reducedMotion: target.reducedMotion) }
     private var appearanceObserver: NSObjectProtocol?
@@ -272,14 +272,7 @@ final class AgentWindowGlowStage {
 
         // The watcher already checks visibility and stack order for an active
         // rim. Actions only need a fresh probe when presenting it again.
-        guard needsPresentation else {
-            let now = CACurrentMediaTime()
-            if now - lastPulseTime >= 0.7 && !appearance.reducedMotion {
-                lastPulseTime = now
-                view?.pulse()
-            }
-            return
-        }
+        guard needsPresentation else { return }
         visibilityGeneration &+= 1
         guard let info = readWindowInfo(target.windowID),
               let onScreen = info[kCGWindowIsOnscreen as String] as? Bool else {
@@ -344,7 +337,6 @@ final class AgentWindowGlowStage {
         }
         panel.order(.above, relativeTo: Int(target.windowID))
         lit = true
-        lastPulseTime = CACurrentMediaTime()
         fadingOut = false
         fadeGeneration &+= 1
         view?.fade(to: 1, duration: appearance.reducedMotion ? 0 : Self.fadeIn, completion: nil)
@@ -684,7 +676,6 @@ final class AgentGlowView: NSView {
 
     func applyMotion(_ reduced: Bool) {
         reducedMotion = reduced
-        if reduced { rim.removeAnimation(forKey: "actionPulse") }
     }
 
     func configure(windowSize: CGSize, radius: CGFloat, scale: CGFloat,
@@ -693,10 +684,9 @@ final class AgentGlowView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         applyMotion(appearance.reducedMotion)
-        // Keep the OS accessibility treatment opaque, even while a pulse is running.
+        // Keep the OS accessibility treatment opaque.
         let strength: Float = appearance.solid ? 1 : 0.62
         if rim.opacity != strength {
-            rim.removeAnimation(forKey: "actionPulse")
             rim.opacity = strength
         }
         let m = AgentWindowGlowStage.margin
@@ -729,19 +719,6 @@ final class AgentGlowView: NSView {
             container.removeAnimation(forKey: "fade")
         }
         CATransaction.commit()
-    }
-
-    /// Subtle luminous breath on the rim when a new action lands on an already-lit window.
-    /// Does not modify `container` or add sublayers, keeping resize behavior completely static.
-    func pulse() {
-        guard !reducedMotion, container.opacity > 0.5 else { return }
-        let anim = CAKeyframeAnimation(keyPath: "opacity")
-        let base = rim.opacity
-        anim.values = [base, base * 0.92, base]
-        anim.keyTimes = [0, 0.35, 1.0]
-        anim.duration = 0.20
-        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        rim.add(anim, forKey: "actionPulse")
     }
 
     /// Test seam: the layer tree to render offscreen.

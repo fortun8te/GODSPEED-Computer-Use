@@ -104,11 +104,11 @@ enum Referee {
         }
     }
 
-    /// Opt-in (`OPEN_COMPUTER_USE_HANDOFF_PREWARM=1`). The first ranking in a fresh helper process paid
+    /// On unless `OPEN_COMPUTER_USE_HANDOFF_PREWARM=0`. The first ranking in a fresh helper process paid
     /// for the MLX import and the checkpoint load on the request path: 2.2 to 3.8 s measured, against a
     /// 3 s choice budget. A handoff that can reach the ranker asks for the load when it begins.
     static var prewarmsRanker: Bool {
-        ["1", "true", "yes", "on"].contains(environment("OPEN_COMPUTER_USE_HANDOFF_PREWARM")?.lowercased() ?? "")
+        !["0", "false", "no", "off"].contains(environment("OPEN_COMPUTER_USE_HANDOFF_PREWARM")?.lowercased() ?? "")
     }
 
     nonisolated(unsafe) private static var lastRankerWarm: TimeInterval?

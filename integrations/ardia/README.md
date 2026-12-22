@@ -4,6 +4,8 @@ The Mac proxy can import `godspeed_ardia` to run browser work in an owned Ardia 
 
 The module exposes `handle(arguments)` for a single action, `handle_batch(arguments)` for an ordered browser stage, and `close_session()` for cleanup. `handle_batch(arguments, validate_only=True)` checks whether a stage can be planned before a mixed workflow starts. The module checks explicit tab IDs against session ownership before using them.
 
+Use `peek` only after opening the site in the same session. Ardia's `read-urls` can otherwise adopt a personal tab. The adapter checks the selected tab before the read and again before returning content. If the selection changed, choose an owned tab with `use_tab` or open a fresh one before sending more input. Values that would become session or visibility flags, including `--show` and `--no-pin-tab`, are refused during planning.
+
 For `open` or `go` with a URL, supplying `timeout` adds a load wait unless you specify another `state`. The timeout applies to the wait. Use seconds from 0.001 to 30. For compatibility, values above 100 are interpreted as milliseconds up to 30000. Navigation and its wait count as one logical step. A failed wait can leave the destination open.
 
 For `browser_batch`, set `compact: true` when the last work step is a `wait_for` that verifies the result. A successful batch reports the total completed steps and keeps the checks, explicit reads, and tab receipts. An unsuccessful batch returns the detailed receipts. A trailing `close_tab` can clean up after the check.
@@ -51,6 +53,8 @@ Run `python3 scripts/tests/test_ardia_receipts.py` from the repository root for 
 ## Mixed Mac and Ardia workflows
 
 The optional host integration lives in [godspeed_workflow.py](godspeed_workflow.py). Use one Session per stdio connection. Its ordered queue includes the browser, native actions and turn boundaries. It leaves independent clients free to run concurrently in the signed Mac agent. Route child responses into the session's channel before exposing them to the host. Call session.close on EOF or termination. Only the session's own browser tabs are released.
+
+For a pipe-based host, pass one `ReplyWriter(stdout.fileno())` as the Session's emitter and route other JSON replies through it too. Close the Session before closing its writer. This keeps the input loop free for cancellation and takeover while a large response drains. The worker waits for the receipt before starting another job. The writer accounts for up to 40 frames and 32 MiB including the one being written. Output errors or overflow stop the session. Inspect the target after a disconnected request before sending more input.
 
 To inspect a workflow, call batch with a single inspect_plan object containing the proposed app, steps, and checks. The host checks browser command shape, reference lifetime and any explicit tab IDs. The native planner validates the Mac stages without input. Older drivers without plan inspection cannot run a mixed plan by accident. Receiving an inspection result does not grant authorization. The live target can still disappear or change between inspection and execution.
 
