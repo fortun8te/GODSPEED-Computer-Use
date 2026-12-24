@@ -69,6 +69,37 @@ final class AXChangeMonitorTests: XCTestCase {
         XCTAssertLessThan(elapsed, 1.0, "A notification should wake the wait well before its 2 s cap")
     }
 
+    func testAlreadyArrivedNotificationWakesHandoffAndStillReads() {
+        let (monitor, source, clock) = makeMonitor()
+        let token = monitor.track(42)
+        // Notification can land after the scoped read started but before settling begins.
+        source.emit(42)
+        var reads = 0
+        let result = HandoffTool.settledState(after: "same", deadline: 1, now: { clock.time },
+            pause: { _ in XCTFail("already observed notification must wake without a polling sleep") },
+            waitForChange: { monitor.awaitChange(pid: 42, since: token, upTo: $0) },
+            read: { reads += 1; return "changed" })
+        XCTAssertEqual(result, "changed")
+        XCTAssertEqual(reads, 1, "A notification cannot stand in for readback")
+    }
+
+    func testUnrelatedProcessCannotWakeHandoffEarly() {
+        let (monitor, source, clock) = makeMonitor()
+        let token = monitor.track(42)
+        monitor.track(99)
+        source.emit(99)
+        var reads = 0
+        let result = HandoffTool.settledState(after: "same", deadline: 0.15, now: { clock.time },
+            pause: { clock.time += $0 }, waitForChange: {
+                let signaled = monitor.awaitChange(pid: 42, since: token, upTo: $0)
+                XCTAssertFalse(signaled)
+                return signaled
+            }, read: { reads += 1; return "same" })
+        XCTAssertEqual(result, "same")
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(clock.time, 0.1, accuracy: 0.0001)
+    }
+
     func testUntrackedAppNeverReportsAChangeOrWaitsForTheCap() {
         let (monitor, _, _) = makeMonitor()
         let start = ProcessInfo.processInfo.systemUptime

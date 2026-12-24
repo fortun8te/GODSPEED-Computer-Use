@@ -794,11 +794,15 @@ enum HandoffTool {
 
     /// A delayed UI response must not lead straight to another click. Poll only while
     /// unchanged, at most three times, with bounded backoff inside the request deadline.
+    /// An AX notification permits one earlier advisory read; unchanged noise does not
+    /// replace the ordinary checkpoints. Every result still comes from a scoped read.
     /// No action is retried, including when delivery was uncertain.
     static func settledState(after previous: String, deadline: TimeInterval,
                              now: () -> TimeInterval, pause: (TimeInterval) -> Void,
+                             waitForChange: ((TimeInterval) -> Bool)? = nil,
                              read: () -> String?) -> String? {
         var latest = previous
+        var earlyReadAvailable = true
         let settleStarted = ProcessInfo.processInfo.systemUptime
         defer {
             ToolTelemetry.current?.add(ToolTelemetry.Stage.settle.rawValue,
@@ -808,10 +812,29 @@ enum HandoffTool {
             guard !RequestCancellation.requested else { return nil }
             let remaining = deadline - now()
             guard remaining > delay else { return latest }
-            pause(delay)
+            let checkpoint = now() + delay
+            if earlyReadAvailable, let waitForChange {
+                let signaled = waitForChange(delay)
+                guard !RequestCancellation.requested else { return nil }
+                guard now() < deadline else { return latest }
+                if signaled, now() < checkpoint {
+                    earlyReadAvailable = false
+                    guard let fresh = read(), !RequestCancellation.requested else { return nil }
+                    guard now() < deadline else { return latest }
+                    latest = fresh
+                    if !AXStateDiff.sameContent(previous: previous, current: fresh) { return fresh }
+                    // A read that crosses the checkpoint also serves as its poll. Never
+                    // spend all the backoff intervals on a burst of unrelated events.
+                    if now() >= checkpoint { continue }
+                }
+            }
+            // No observer, no signal, or a noisy signal: preserve the timer fallback.
+            let delayRemaining = waitForChange == nil ? delay : checkpoint - now()
+            if delayRemaining > 0 { pause(delayRemaining) }
             guard !RequestCancellation.requested else { return nil }
             guard now() < deadline else { return latest }
-            guard let fresh = read() else { return nil }
+            guard let fresh = read(), !RequestCancellation.requested else { return nil }
+            guard now() < deadline else { return latest }
             latest = fresh
             if !AXStateDiff.sameContent(previous: previous, current: fresh) { break }
         }
@@ -1327,6 +1350,23 @@ extension ComputerUseToolDispatcher {
         var fieldObservation: (state: String, fields: [DoneCheck.Field])?
         var targetWindow = request.windowID
         var targetProcess: String?
+        typealias SettleWatch = (pid: pid_t, generation: UInt64)
+        var watchAfterAction = false
+        var settledObservation: SettleWatch?
+        func beginSettleWatch() -> SettleWatch? {
+            guard watchAfterAction, readFixtureState == nil, !RequestCancellation.requested,
+                  clock.systemUptime < deadline, let pid = BatchTool.runningPid(app) else { return nil }
+            // Watch before dispatch or read so a change between the read and the wait is not lost.
+            return (pid, AXChangeMonitor.shared.track(pid))
+        }
+        func rememberSettleWatch(_ watch: SettleWatch?, state: String?) {
+            guard let watch, let state,
+                  HandoffTool.observedProcess(in: state)?.hasSuffix(" (pid \(watch.pid))") == true else {
+                settledObservation = nil
+                return
+            }
+            settledObservation = watch
+        }
         func captureState(settleMs: Int) -> String? {
             if let readFixtureState {
                 guard let state = readFixtureState(), HandoffTool.matchesWindow(state, windowID: targetWindow, process: targetProcess) else { return nil }
@@ -1334,6 +1374,7 @@ extension ComputerUseToolDispatcher {
                 if targetProcess == nil { targetProcess = HandoffTool.observedProcess(in: state) }
                 return state
             }
+            let watch = beginSettleWatch()
             let remaining = max(0, deadline - clock.systemUptime)
             guard remaining > 0, !RequestCancellation.requested else { return nil }
             var args: [String: Any] = ["app": app, "include_screenshot": false, "compact": false,
@@ -1350,6 +1391,7 @@ extension ComputerUseToolDispatcher {
             if targetProcess == nil { targetProcess = HandoffTool.observedProcess(in: state) }
             let text = BatchTool.stateText(ofText: state)
             fieldObservation = (text, read.observedFields ?? [])
+            rememberSettleWatch(watch, state: text)
             return text
         }
         if let toggle = request.toggle {
@@ -1409,6 +1451,12 @@ extension ComputerUseToolDispatcher {
                 args["app"] = app
                 args["window_id"] = window
                 if candidate.kind == .click { args["click_method"] = "accessibility" }
+                watchAfterAction = true
+                let watch = beginSettleWatch()
+                guard !RequestCancellation.requested, clock.systemUptime < deadline else {
+                    return HandoffTool.ActResult(ok: false, message: "Handoff expired or cancelled before dispatch",
+                                                delivery: .notSent, refused: true)
+                }
                 let result = BrowserCallBudget.withDeadline(deadline) {
                     ComputerUseService.$expectedSetValue.withValue(candidate.expectedValue) {
                         callStepAsResult(name: candidate.tool, arguments: args, log: SmartLog(), notesInResult: false)
@@ -1419,12 +1467,13 @@ extension ComputerUseToolDispatcher {
                                                 delivery: .notSent, refused: true)
                 }
                 let state = !result.isError && candidate.kind != .pressReturn ? LeanOutput.stateText(of: result) : nil
+                let observed = state.flatMap { text in
+                    text.contains(SnapshotObservationOptions.accessibilityOmittedNote) ? nil : text
+                }
+                rememberSettleWatch(watch, state: observed)
                 return HandoffTool.ActResult(
                     ok: !result.isError, message: BatchTool.firstLine(result.textContent),
-                    delivery: result.deliveryState,
-                    observedState: state.flatMap { text in
-                        text.contains(SnapshotObservationOptions.accessibilityOmittedNote) ? nil : text
-                    }
+                    delivery: result.deliveryState, observedState: observed
                 )
             },
             choose: { [self] goal, doneWhen, history, screen, options in
@@ -1499,9 +1548,17 @@ extension ComputerUseToolDispatcher {
             },
             controls: controlsFor,
             settleState: { previous in
-                HandoffTool.settledState(after: previous, deadline: deadline, now: { clock.systemUptime },
-                                        pause: { Thread.sleep(forTimeInterval: $0) },
-                                        read: { captureState(settleMs: 0) })
+                let awaitChange: ((TimeInterval) -> Bool)? = settledObservation == nil ? nil : { duration in
+                    let wakeDeadline = min(deadline, clock.systemUptime + duration)
+                    guard let watch = settledObservation, BatchTool.runningPid(app) == watch.pid else { return false }
+                    // A notification is only a wakeup, never evidence of a changed field.
+                    return AXChangeMonitor.shared.awaitChange(pid: watch.pid, since: watch.generation,
+                                                              upTo: wakeDeadline - clock.systemUptime)
+                }
+                return HandoffTool.settledState(after: previous, deadline: deadline, now: { clock.systemUptime },
+                                               pause: { Thread.sleep(forTimeInterval: $0) },
+                                               waitForChange: awaitChange,
+                                               read: { captureState(settleMs: 0) })
             }
         )
         let shadow = readFixtureState == nil ? ShadowEvaluator.provider() : nil
