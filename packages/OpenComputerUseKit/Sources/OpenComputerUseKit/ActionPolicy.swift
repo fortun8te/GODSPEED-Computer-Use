@@ -145,6 +145,13 @@ struct ActionPolicy: Decodable, Sendable {
             || id.hasPrefix("com.vivaldi.vivaldi")
     }
 
+    /// A browser as an agent names it: its app name or bundle identifier.
+    static func namesBrowser(_ app: String) -> Bool {
+        let name = app.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return isBrowser(bundleID: name) || ["ardia", "arc", "opera", "vivaldi", "chromium", "firefox", "safari"].contains(name)
+            || ["google chrome", "microsoft edge", "brave browser"].contains { name.hasPrefix($0) } || name == "chrome"
+    }
+
     /// Context the driver can verify without input. Secure fields and HTML form semantics
     /// apply even to controls with an empty or innocuous display label.
     struct Target {

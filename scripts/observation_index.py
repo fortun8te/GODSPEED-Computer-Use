@@ -37,13 +37,93 @@ ACTIONS = TOOLS | {"paste", "list_apps", "clipboard", "local_decision", "hover",
 DELIVERY = {"verified", "acknowledged", "outcome_unknown", "not_sent"}
 SCHEMA_VERSION = 2
 # Additive tables only: readers must still accept an index without them.
-SCHEMA_MINOR = 1
+SCHEMA_MINOR = 2
 MAX_LINE_BYTES = 1024 * 1024
 MIN_EPISODE_CHARS = 8
 MAX_EPISODE_CHARS = 128
 MAX_DURATION_MS = 86_400_000
 _NAVIGATION_KEY = re.compile(r"[0-9a-f]{16,64}")
+_CHOOSER_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+CHOOSER_RESPONSES = frozenset({"act", "abstain", "busy", "invalid", "timeout"})
+CHOOSER_TOOLS = frozenset({"click", "set_value", "press_key", "scroll"})
+CHOOSER_OUTCOMES = frozenset({"verified", "abstained", "error", "reconcile", "unverified"})
+_CHOOSER_READBACKS = frozenset({"goal_verified", "changed", "unchanged", "unobserved"})
+_CHOOSER_OPTIONS = frozenset("abcdefghijkl")
 _UNREADABLE = object()
+SKY_COVERAGE = "coverage/sky"
+SKY_LINKS = "coverage/sky-links.json"
+SKY_SESSIONS_FILE = "sky-sessions.json"
+SKY_COUNTS = ("invoked", "saved", "dropped", "uncovered", "pending", "errors")
+SKY_ERRORS = frozenset({"timeout", "ambiguous_app", "app_not_found", "key_not_found", "capture_failed",
+                        "user_changed", "approval", "stale_element", "other"})
+# The host ends a Sky call within a few minutes. A snapshot still open after this lost its process.
+SKY_SETTLE_SECONDS = 600
+_HASH = re.compile(r"[0-9a-f]{64}")
+
+
+def interrupted_calls(row, now):
+    """Pending calls whose recorder can no longer answer: the host ended it mid-call."""
+    updated = row.get("updatedAt")
+    pending = row.get("pending")
+    if type(updated) not in (int, float) or type(pending) is not int or pending <= 0:
+        return 0
+    return pending if now - updated / 1000 > SKY_SETTLE_SECONDS else 0
+
+
+def _small_json(path):
+    if path.is_symlink() or not path.is_file():
+        return None
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as stream:
+        raw = stream.read(MAX_LINE_BYTES + 1)
+    try:
+        value = _parse_line(raw) if len(raw) <= MAX_LINE_BYTES else None
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def sky_sessions(root, rows, now):
+    """One entry per Sky recorder: its counts, its hashed Codex thread and any call that never ended.
+
+    `rows` maps a recorder's file stem to (saved rows, failed rows). Kept beside the index as its own file,
+    so the index schema that other local readers validate stays the same.
+    """
+    folder = root / SKY_COVERAGE
+    links = _small_json(root / SKY_LINKS) or {}
+    sessions, seen = [], set()
+
+    def entry(stem, thread, via, **values):
+        linked = isinstance(thread, str) and _HASH.fullmatch(thread) is not None
+        sessions.append(dict(file_id=digest("sky", stem), thread_hash=thread if linked else None,
+                             via=via if linked else None, **values))
+
+    for file in sorted(folder.glob("*.json")) if folder.is_dir() and not folder.is_symlink() else []:
+        row = _small_json(file)
+        if row is None or any(type(row.get(key)) is not int or not 0 <= row[key] < 2**53 for key in SKY_COUNTS):
+            continue
+        seen.add(file.stem)
+        lost = interrupted_calls(row, now)
+        opened = row.get("open") if isinstance(row.get("open"), list) else []
+        method = category(opened[0].get("method"), ACTIONS, "other") if opened and isinstance(opened[0], dict) else None
+        entry(file.stem, row.get("codexThreadHash"), "recorded", invoked=row["invoked"], saved=row["saved"],
+              errors=row["errors"], pending=row["pending"] - lost, interrupted=lost, open_method=method)
+    for stem, (saved, errors) in sorted(rows.items()):
+        if stem not in seen:
+            entry(stem, links.get(stem), "time_match", invoked=None, saved=saved, errors=errors,
+                  pending=0, interrupted=0, open_method=None)
+    return sessions
+
+
+def _write_private_json(path, value):
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".sky-")
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(value, stream)
+            stream.write("\n")
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def category(value, allowed, default="unknown"):
@@ -126,6 +206,94 @@ def _index_outcomes(db, source, file_id, line, tool, record):
     outcome = closed_label(record.get("handoff_category"), HANDOFF_CATEGORIES)
     if tool == "handoff" and outcome:
         db.execute("INSERT INTO handoff_outcomes VALUES (?,?,?,?)", (source, file_id, line, outcome))
+
+
+def _chooser_best(record):
+    options = record.get("options")
+    scores = record.get("probabilities")
+    if not isinstance(options, list) or not 1 <= len(options) <= len(_CHOOSER_OPTIONS):
+        return None
+    ids = [closed_label(item.get("id"), _CHOOSER_OPTIONS) if isinstance(item, dict) else None for item in options]
+    required = set(ids) | {"none"}
+    if (None in required or len(required) != len(ids) + 1 or not isinstance(scores, dict)
+            or scores.keys() != required
+            or any(type(score) not in (int, float) or not 0 <= score <= 1 for score in scores.values())):
+        return None
+    top = max(scores.values())
+    winners = [key for key, value in scores.items() if value == top]
+    if "none" in winners:
+        return "none"
+    return winners[0] if len(winners) == 1 else "tied"
+
+
+def _collect_chooser(links, file_id, line, record):
+    kind = closed_label(record.get("kind"), {"choose", "step", "choice_outcome"})
+    if kind is None:
+        return
+    run, episode, decision = (record.get(key) for key in ("run_id", "episode_id", "decision_id"))
+    if (not isinstance(run, str) or not 1 <= len(run) <= MAX_EPISODE_CHARS or not run.isprintable()
+            or not all(isinstance(value, str) and _CHOOSER_UUID.fullmatch(value) for value in (episode, decision))):
+        return
+    key = digest("chooser-link-v1", run, episode.lower(), decision.lower())
+    group = links.setdefault(key, {})
+    if group is None:
+        return
+    if kind in group:
+        # A visual tie-break may call the chooser twice on this decision ID.
+        # The driver can fall back to the first reply. Neither can be attributed.
+        links[key] = None
+        return
+    if kind == "choose":
+        payload = (file_id, line, closed_label(record.get("outcome"), CHOOSER_RESPONSES), _chooser_best(record))
+    elif kind == "step":
+        payload = (closed_label(record.get("tool"), CHOOSER_TOOLS),
+                   closed_label(record.get("delivery_state"), DELIVERY),
+                   category(record.get("failure_code"), {"failed", "refused"})
+                   if "failure_code" in record else None)
+    else:
+        payload = (closed_label(record.get("disposition"), {"attempted", "refused", "escalated", "not_dispatched"}),
+                   category(record.get("selected_option_id"), _CHOOSER_OPTIONS)
+                   if "selected_option_id" in record else None,
+                   category(record.get("delivery_state"), DELIVERY) if "delivery_state" in record else None,
+                   category(record.get("readback"), _CHOOSER_READBACKS) if "readback" in record else None)
+    group[kind] = payload
+
+
+def _chooser_review(group):
+    if group is None or list(group) not in (["choose", "step", "choice_outcome"], ["choose", "choice_outcome"]):
+        return None
+    file_id, line, response, best = group["choose"]
+    disposition, selected, delivery, readback = group["choice_outcome"]
+    if response is None:
+        return None
+    if disposition in {"escalated", "not_dispatched"}:
+        if "step" in group or any(v is not None for v in (selected, delivery, readback)):
+            return None
+        if (response == "abstain" and best != "none") or (response == "act" and best in {None, "none"}):
+            return None
+        outcome = "error" if response in {"busy", "invalid", "timeout"} else "abstained"
+        return file_id, line, response, None, outcome
+    if ("step" not in group or response != "act" or selected not in _CHOOSER_OPTIONS
+            or selected != best or readback not in _CHOOSER_READBACKS):
+        return None
+    tool, step_delivery, failure = group["step"]
+    if tool is None or step_delivery is None or step_delivery != delivery:
+        return None
+    if disposition == "refused" and delivery == "not_sent" and failure == "refused" and readback == "unobserved":
+        return file_id, line, response, tool, "abstained"
+    if disposition != "attempted" or failure not in {None, "failed"}:
+        return None
+    if readback == "goal_verified":
+        if delivery in {"acknowledged", "verified"} and failure is None:
+            return file_id, line, response, tool, "verified"
+        return None
+    if delivery == "outcome_unknown" or (failure == "failed" and delivery in {"acknowledged", "verified"}):
+        return file_id, line, response, tool, "reconcile"
+    if failure == "failed" and delivery == "not_sent" and readback == "unobserved":
+        return file_id, line, response, tool, "error"
+    if failure is None and delivery in {"acknowledged", "verified"}:
+        return file_id, line, response, tool, "unverified"
+    return None
 
 
 def _parse_line(line):
@@ -255,7 +423,11 @@ def build(root):
                        + "timeout_origin TEXT,PRIMARY KEY(source,file_id,line)) WITHOUT ROWID")
             db.execute("CREATE TABLE handoff_outcomes(source TEXT,file_id TEXT,line INTEGER,category TEXT,"
                        "PRIMARY KEY(source,file_id,line)) WITHOUT ROWID")
+            db.execute("CREATE TABLE chooser_reviews(link_id TEXT PRIMARY KEY,file_id TEXT NOT NULL,"
+                       "line INTEGER NOT NULL,response TEXT NOT NULL,tool TEXT,outcome TEXT NOT NULL) WITHOUT ROWID")
             db.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+            sky_rows, sky_failures = {}, {}
+            chooser_links = {}
             for source, sub in SOURCES.items():
                 folder = root / sub
                 if folder.is_symlink():
@@ -290,6 +462,15 @@ def build(root):
                             db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
                             if source in ("proxy", "driver"):
                                 _index_outcomes(db, source, row[1], n, row[6], record)
+                            if source == "sky":
+                                saved, errors = sky_rows.get(file.stem, (0, 0))
+                                failed = row[10] == "error"
+                                sky_rows[file.stem] = (saved + 1, errors + failed)
+                                if failed:
+                                    label = category(record.get("error"), SKY_ERRORS, "unrecorded")
+                                    sky_failures[label] = sky_failures.get(label, 0) + 1
+                            if source == "learning":
+                                _collect_chooser(chooser_links, row[1], n, record)
                             if source == "proxy" and row[6] == "handoff" and row[8] == "native":
                                 counts = handoff_counts(record.get("handoff_counts"))
                                 if counts is not None:
@@ -303,6 +484,11 @@ def build(root):
                             count += 1
                 stats[source] = dict(files=files, records=count, skipped=skipped, missing=0, latest_mtime=latest)
                 db.execute("INSERT INTO sources VALUES (?,?,?,?,?,?)", (source, files, count, latest, skipped, 0))
+            for key, group in chooser_links.items():
+                review = _chooser_review(group)
+                if review is not None:
+                    db.execute("INSERT INTO chooser_reviews VALUES (?,?,?,?,?,?)", (key, *review))
+            chooser_reviews = db.execute("SELECT COUNT(*) FROM chooser_reviews").fetchone()[0]
             db.execute("CREATE INDEX grouped ON observations(group_id,sequence)")
             db.execute("CREATE INDEX evidence_idx ON observations(evidence)")
             db.execute("CREATE VIEW review_queue AS SELECT * FROM observations"
@@ -327,6 +513,7 @@ def build(root):
                 ("skipped", str(total_skipped)),
                 ("review_candidates", str(review_candidates)),
                 ("workflow_candidates", str(workflow_candidates)),
+                ("chooser_reviews", str(chooser_reviews)),
                 ("previous_index", "unreadable" if previous is _UNREADABLE else "ok"),
             ])
             db.commit()
@@ -339,8 +526,10 @@ def build(root):
         require_quiet_index()
         os.replace(path, dest)
         _fsync_dir(out)
-    return dict(sources=stats, review_candidates=review_candidates,
-                workflow_candidates=workflow_candidates, built_at=built_at,
+    sessions = sky_sessions(root, sky_rows, time.time())
+    _write_private_json(out / SKY_SESSIONS_FILE, dict(schema=1, built_at=built_at, sessions=sessions, failures=sky_failures))
+    return dict(sky_sessions=len(sessions), sources=stats, review_candidates=review_candidates,
+                workflow_candidates=workflow_candidates, chooser_reviews=chooser_reviews, built_at=built_at,
                 schema_version=SCHEMA_VERSION, status=status, skipped=total_skipped)
 
 

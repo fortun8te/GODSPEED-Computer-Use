@@ -66,8 +66,9 @@ final class AXChangeMonitor: @unchecked Sendable {
         var subscription: Subscription?
         var attempted = false
         var lastActivity: TimeInterval
-        /// Bumped by every notification. A read started at generation N saw everything before N.
+        /// Bumped by notifications and possible action delivery.
         var generation: UInt64
+        var lastNotificationGeneration: UInt64?
         /// Bumped only when a sheet, dialog or document window appears.
         var surfaceGeneration: UInt64 = 0
         /// Generation of the first notification since the last clean read, if any.
@@ -144,7 +145,7 @@ final class AXChangeMonitor: @unchecked Sendable {
 
     // MARK: Waiting
 
-    /// Blocks up to `seconds` and returns true as soon as `pid` reports a change after `token`.
+    /// Blocks up to `seconds` and returns true as soon as `pid` reports a notification after `token`.
     /// Returns false on timeout, for an untracked app, or on cancellation. The caller keeps its
     /// own cap and its normal read, so a false return is the same as an ordinary sleep.
     @discardableResult
@@ -163,7 +164,7 @@ final class AXChangeMonitor: @unchecked Sendable {
             guard !RequestCancellation.requested, let app = apps[pid], app.identity == identity else { return false }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0 else { return false }
-            if app.generation != token {
+            if let notification = app.lastNotificationGeneration, notification > token {
                 apps[pid]?.wakes += 1
                 if let wakes = apps[pid]?.wakes { TimingLog.count("ax.wakes", wakes) }
                 return true
@@ -180,11 +181,9 @@ final class AXChangeMonitor: @unchecked Sendable {
     /// notification arrived during the read, so a change that landed mid-read stays dirty.
     func finishRead(pid: pid_t, startedAt token: UInt64, complete: Bool) {
         locked { apps in
-            guard apps[pid] != nil else { return }
-            if apps[pid]!.generation == token {
-                apps[pid]!.dirtySince = nil
-                apps[pid]!.reason = nil
-            }
+            guard apps[pid]?.generation == token else { return }
+            apps[pid]!.dirtySince = nil
+            apps[pid]!.reason = nil
             apps[pid]!.readGeneration = token
             apps[pid]!.readComplete = complete
         }
@@ -193,12 +192,13 @@ final class AXChangeMonitor: @unchecked Sendable {
     /// True only when an effect check may reuse its last read: the app has notified before, nothing has
     /// arrived since a complete read, and no action is awaiting its notification. A done_when proof is
     /// never allowed to reuse a read.
-    func mayReuseQuietRead(pid: pid_t, purpose: Purpose) -> Bool {
+    func mayReuseQuietRead(pid: pid_t, purpose: Purpose, generation expected: UInt64? = nil) -> Bool {
         guard purpose == .effectCheck else { return false }
         return locked { apps in
             resolveActions(pid, in: &apps)
             guard let app = apps[pid], app.support == .notifying, app.readComplete,
                   let token = app.readGeneration, app.generation == token, app.dirtySince == nil,
+                  expected == nil || expected == token,
                   app.pendingActionAt == nil
             else { return false }
             return true
@@ -207,21 +207,20 @@ final class AXChangeMonitor: @unchecked Sendable {
 
     // MARK: Action detection
 
-    /// Call after a delivered mutating step. A notification during the step or
-    /// within the grace window keeps the app `notifying`; none marks it `silent`.
+    /// Call after a mutating step that may have reached the app. Acknowledged
+    /// delivery also checks whether the app sends notifications after input.
     func noteAction(_ pid: pid_t, startedAt token: UInt64? = nil, deliveryState: DeliveryState = .acknowledged) {
-        guard deliveryState == .acknowledged || deliveryState == .verified else { return }
+        guard deliveryState != .notSent else { return }
         locked { apps in
             guard apps[pid] != nil else { return }
-            // The dispatch token also covers preparation. A notification and a
-            // clean tracked read during that preparation do not prove that the
-            // later input is represented. Only a read after this delivery may be
-            // reused, even when another action is already awaiting its event.
+            // A read started before the action reply can finish after it. Move the
+            // generation so that read cannot restore the invalidated observation.
+            apps[pid]!.generation = takeGenerationLocked()
             apps[pid]!.readComplete = false
-            guard apps[pid]!.pendingActionAt == nil else { return }
+            guard deliveryState != .outcomeUnknown, apps[pid]!.pendingActionAt == nil else { return }
             // The action itself can synchronously trigger an event before dispatch
             // returns. Do not start waiting for a second notification in that case.
-            if let token, apps[pid]!.generation != token { return }
+            if let token, let notification = apps[pid]!.lastNotificationGeneration, notification > token { return }
             apps[pid]!.pendingActionAt = now()
         }
     }
@@ -290,6 +289,7 @@ final class AXChangeMonitor: @unchecked Sendable {
         let count: Int? = locked { apps in
             guard apps[pid]?.identity == identity else { return nil }
             apps[pid]!.generation = takeGenerationLocked()
+            apps[pid]!.lastNotificationGeneration = apps[pid]!.generation
             if Self.opensSurface(name) { apps[pid]!.surfaceGeneration &+= 1 }
             if apps[pid]!.dirtySince == nil { apps[pid]!.dirtySince = apps[pid]!.generation }
             apps[pid]!.reason = Self.reason(for: name)

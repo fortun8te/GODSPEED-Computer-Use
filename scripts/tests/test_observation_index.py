@@ -87,6 +87,34 @@ class Evidence(unittest.TestCase):
         self.assertEqual(json.loads(contents.splitlines()[0])["passed_check_count"], 1)
         self.assertEqual(build(self.root)["review_candidates"], 0)
 
+    def test_sky_sessions_close_link_and_keep_failure_kinds(self):
+        now = int(time.time() * 1000)
+        thread = "a" * 64
+        counts = {"schema": 1, "invoked": 1, "saved": 0, "dropped": 0, "uncovered": 0, "pending": 1, "errors": 0}
+        folder = self.root / "coverage/sky"
+        folder.mkdir(parents=True)
+        opened = [{"method": "list_apps", "time": now}]
+        for name, age in (("dead", 3_600_000), ("live", 1000)):
+            (folder / f"{name}.json").write_text(json.dumps(
+                {**counts, "open": opened, "codexThreadHash": thread, "updatedAt": now - age}))
+        self._write(SOURCES["sky"], "old.jsonl", [
+            {"seq": 1, "method": "click", "ok": False, "error": "timeout"},
+            {"seq": 2, "method": "click", "ok": False, "error": "Private words"}])
+        self._write(SOURCES["sky"], "stray.jsonl", [{"seq": 1, "method": "click", "ok": True}])
+        (self.root / "coverage/sky-links.json").write_text(json.dumps({"old": "b" * 64, "stray": "Private words"}))
+        build(self.root)
+        path = self.root / "dataset/sky-sessions.json"
+        saved = json.loads(path.read_text())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        rows = {row["file_id"]: tuple(row[key] for key in ("thread_hash", "via", "pending", "interrupted", "open_method", "errors"))
+                for row in saved["sessions"]}
+        self.assertEqual(rows[digest("sky", "dead")], (thread, "recorded", 0, 1, "list_apps", 0))
+        self.assertEqual(rows[digest("sky", "live")], (thread, "recorded", 1, 0, "list_apps", 0))
+        self.assertEqual(rows[digest("sky", "old")], ("b" * 64, "time_match", 0, 0, None, 2))
+        self.assertEqual(rows[digest("sky", "stray")][:2], (None, None))
+        self.assertEqual(saved["failures"], {"timeout": 1, "unrecorded": 1})
+        self.assertNotIn(b"Private words", self.dest.read_bytes() + path.read_bytes())
+
     def test_malformed_lines_are_quarantined_and_counted(self):
         self._write("observations/codex", "fake.jsonl", [
             {"method": "click", "ok": True, "seq": 1, "ms": 5, "target": "PRIVATE_MARKER"},
@@ -354,7 +382,7 @@ class Evidence(unittest.TestCase):
         self.assertEqual(self._query("SELECT source,line,category FROM handoff_outcomes ORDER BY source"),
                          [("driver", 5, "needs_host"), ("proxy", 1, "verified")])
         self.assertEqual(self._query("SELECT key,value FROM meta WHERE key LIKE 'schema%' ORDER BY key"),
-                         [("schema_minor", "1"), ("schema_version", "2")])
+                         [("schema_minor", "2"), ("schema_version", "2")])
         self.assertNotIn(b"PRIVATE", self.dest.read_bytes())
 
     def test_pending_journal_preserves_both_files(self):

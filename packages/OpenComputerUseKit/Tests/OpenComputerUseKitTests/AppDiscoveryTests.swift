@@ -5,12 +5,34 @@ import XCTest
 final class AppDiscoveryTests: XCTestCase {
     /// list_apps asks Spotlight only for bundles used in the window and reads the values from the query. It must list
     /// what a scan of every application bundle, read item by item, lists.
-    func testRecentAppsMatchAFullSpotlightScan() {
+    func testRecentAppsMatchAFullSpotlightScan() throws {
         let cutoff = AppDiscovery.recentUsageCutoff()
-        let listed = AppDiscovery.SpotlightAppIndex.recentApps(cutoffDate: cutoff).map {
+        let listed = try XCTUnwrap(AppDiscovery.SpotlightAppIndex.queryRecentApps(cutoffDate: cutoff)).map {
             "\($0.bundleIdentifier) \($0.lastUsed.map { "\($0)" } ?? "-") \($0.uses ?? -1)"
         }
         XCTAssertEqual(listed, fullScan(cutoff: cutoff))
+    }
+
+    func testStalledSpotlightRefreshIsBoundedAndShared() {
+        let cache = AppDiscovery.SpotlightAppIndex.Cache()
+        let gate = DispatchSemaphore(value: 0)
+        let now = Date()
+        let start = ProcessInfo.processInfo.systemUptime
+        let first = cache.recent(cutoff: now, budget: .milliseconds(15)) {
+            _ = gate.wait(timeout: .now() + 3)
+            return [SpotlightAppRecord(name: "Fixture", bundleIdentifier: "test.fixture", lastUsed: now, uses: 3)]
+        }
+        XCTAssertTrue(first.isEmpty)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 1)
+        let unexpected: @Sendable () -> [SpotlightAppRecord]? = {
+            XCTFail("A pending or warm lookup must share the first refresh")
+            return nil
+        }
+        XCTAssertTrue(cache.recent(cutoff: now, budget: .milliseconds(0), load: unexpected).isEmpty)
+        gate.signal()
+        let warm = cache.recent(cutoff: now, budget: .seconds(2), load: unexpected)
+        XCTAssertEqual(warm.map(\.bundleIdentifier), ["test.fixture"])
+        XCTAssertTrue(cache.recent(cutoff: now.addingTimeInterval(1), load: unexpected).isEmpty)
     }
 
     private func fullScan(cutoff: Date) -> [String] {

@@ -388,6 +388,17 @@ final class BackgroundDragTests: XCTestCase {
         XCTAssertEqual(probe.events.map(\.type), [.leftMouseDown, .leftMouseUp])
     }
 
+    func testScrollStampsWindowRoutingFieldsForBackgroundTargets() throws {
+        let probe = Probe()
+        try BackgroundDragDispatcher.scroll(target: target, direction: "up", unit: .lines, size: 5,
+            io: probe.io, validateSession: {})
+        XCTAssertEqual(probe.events.count, 1)
+        let event = probe.events[0]
+        XCTAssertEqual(event.getIntegerValueField(CGEventField(rawValue: 40)!), Int64(target.pid))
+        XCTAssertEqual(event.getIntegerValueField(CGEventField(rawValue: 51)!), Int64(target.windowID))
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis1), 5)
+    }
+
     func testScrollDeadlineExpiresInsideWindowValidation() {
         let probe = Probe()
         var remaining: TimeInterval = 1

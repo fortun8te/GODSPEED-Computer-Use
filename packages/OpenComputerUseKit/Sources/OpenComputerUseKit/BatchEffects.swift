@@ -367,6 +367,8 @@ enum BatchEffects {
 
         let kind: Kind
         let timeoutMs: Int
+        /// A plain "wait 1500 ms": when the time is up the wait is done, whether or not the screen still moves.
+        var isPause = false
 
         /// Whole milliseconds for a number a model sent. Clamped to 0...maxTimeoutMs before the Int conversion,
         /// which traps on huge values; non-finite input is rejected.
@@ -395,6 +397,13 @@ enum BatchEffects {
             "disappears": "gone", "until_gone": "gone", "absent": "gone", "not_visible": "gone",
             "ms": "timeout_ms", "duration_ms": "timeout_ms", "milliseconds": "timeout_ms", "max_ms": "timeout_ms",
         ]
+
+        /// Whether these arguments say what to wait for: a text, a window or something to go away.
+        static func namesTarget(_ arguments: [String: Any]) -> Bool {
+            arguments.contains { key, value in
+                ["window", "text", "gone"].contains(keyAliases[key] ?? key) && (value as? String)?.isEmpty == false
+            }
+        }
 
         init(arguments rawArguments: [String: Any]) throws {
             var arguments = rawArguments
@@ -441,6 +450,7 @@ enum BatchEffects {
                 )
             }
             timeoutMs = min(max(given ?? Self.defaultTimeoutMs, 100), Self.maxTimeoutMs)
+            isPause = kind == .settle && given != nil && arguments["pause"] as? Bool == true
         }
 
         /// Words for the step line: `window "Save"`, `settle`.

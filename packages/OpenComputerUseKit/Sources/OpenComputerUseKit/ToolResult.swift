@@ -238,11 +238,17 @@ public struct ToolCallResult: @unchecked Sendable {
         )
     }
 
+    static let readTools: Set<String> = ["get_app_state", "query", "list_apps"]
+
     /// A thrown failure as the agent reads it: the message plus one plain sentence on whether anything
     /// reached the app, unless the message already says so. Agents read the text, not `_meta`; an error
     /// must never read as proof that nothing happened (30 Nov 2026 audit).
-    static func failureReply(_ error: Error) -> ToolCallResult {
-        let base = failure(error)
+    static func failureReply(_ error: Error, tool: String? = nil, movesWindow: Bool = false) -> ToolCallResult {
+        var base = failure(error)
+        // A read sends no input, so a failed one has nothing to check for before trying again.
+        if let tool, readTools.contains(tool), !movesWindow, base.deliveryState == .outcomeUnknown {
+            base = base.replacingContent(base.content, deliveryState: .notSent)
+        }
         guard let text = base.primaryText else { return base }
         let noted = DeliveryState.withNote(text, base.deliveryState)
         guard noted != text else { return base }

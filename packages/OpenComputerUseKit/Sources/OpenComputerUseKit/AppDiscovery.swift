@@ -623,36 +623,47 @@ enum AppDiscovery {
     }
 
     enum SpotlightAppIndex {
-        private static let cacheLock = NSLock()
-        private static let cacheTTL: TimeInterval = 60
-        nonisolated(unsafe) private static var cachedRecords: [SpotlightAppRecord]?
-        nonisolated(unsafe) private static var cacheExpiresAt: TimeInterval = 0
+        /// Running applications are authoritative. A stalled metadata server should only
+        /// delay the optional recent-app hints, never tie up every MCP discovery request.
+        final class Cache: @unchecked Sendable {
+            private let lock = NSLock()
+            private var records: [SpotlightAppRecord]?
+            private var expiresAt: TimeInterval = 0
+            private var refresh: DispatchGroup?
 
-        static func resetCacheForTesting() {
-            cacheLock.lock()
-            cachedRecords = nil
-            cacheExpiresAt = 0
-            cacheLock.unlock()
+            func recent(cutoff: Date, budget: DispatchTimeInterval = .milliseconds(180),
+                        load: @escaping @Sendable () -> [SpotlightAppRecord]?) -> [SpotlightAppRecord] {
+                let deadline = DispatchTime.now() + budget
+                let pending: DispatchGroup? = lock.withLock {
+                    if ProcessInfo.processInfo.systemUptime < expiresAt { return nil }
+                    if let refresh { return records == nil ? refresh : nil }
+                    let flight = DispatchGroup()
+                    flight.enter()
+                    refresh = flight
+                    DispatchQueue.global(qos: .utility).async { [self] in
+                        let result = autoreleasepool(invoking: load)
+                        lock.withLock {
+                            if let result { records = result }
+                            expiresAt = ProcessInfo.processInfo.systemUptime + (result == nil ? 5 : 60)
+                            refresh = nil
+                        }
+                        flight.leave()
+                    }
+                    return records == nil ? flight : nil
+                }
+                _ = pending?.wait(timeout: deadline)
+                let snapshot = lock.withLock { records ?? [] }
+                return snapshot.filter { ($0.lastUsed ?? .distantPast) >= cutoff }
+            }
         }
+
+        private static let cache = Cache()
 
         static func recentApps(cutoffDate: Date) -> [SpotlightAppRecord] {
-            let now = ProcessInfo.processInfo.systemUptime
-            cacheLock.lock()
-            if let cached = cachedRecords, now < cacheExpiresAt {
-                cacheLock.unlock()
-                return cached
-            }
-            cacheLock.unlock()
-
-            let records = queryRecentApps(cutoffDate: cutoffDate)
-            cacheLock.lock()
-            cachedRecords = records
-            cacheExpiresAt = ProcessInfo.processInfo.systemUptime + cacheTTL
-            cacheLock.unlock()
-            return records
+            cache.recent(cutoff: cutoffDate) { queryRecentApps(cutoffDate: cutoffDate) }
         }
 
-        private static func queryRecentApps(cutoffDate: Date) -> [SpotlightAppRecord] {
+        static func queryRecentApps(cutoffDate: Date) -> [SpotlightAppRecord]? {
             let sortingAttributes = [
                 lastUsedDateRankingAttribute as CFString,
                 useCountAttribute as CFString,
@@ -674,7 +685,7 @@ enum AppDiscovery {
                 valueListAttributes,
                 sortingAttributes
             ) else {
-                return []
+                return nil
             }
 
             MDQuerySetSearchScope(query, standardSearchScopes() as CFArray, 0)
@@ -682,7 +693,7 @@ enum AppDiscovery {
             MDQuerySetSortOptionFlagsForAttribute(query, useCountAttribute as CFString, kMDQueryReverseSortOrderFlag.rawValue)
 
             guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else {
-                return []
+                return nil
             }
 
             var seen: Set<String> = []

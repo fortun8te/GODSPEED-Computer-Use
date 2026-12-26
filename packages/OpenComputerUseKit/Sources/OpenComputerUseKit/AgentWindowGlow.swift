@@ -272,12 +272,16 @@ final class AgentWindowGlowStage {
 
         // The watcher already checks visibility and stack order for an active
         // rim. Actions only need a fresh probe when presenting it again.
-        guard needsPresentation else { return }
+        guard needsPresentation else {
+            view?.illuminate()
+            return
+        }
         visibilityGeneration &+= 1
         guard let info = readWindowInfo(target.windowID),
               let onScreen = info[kCGWindowIsOnscreen as String] as? Bool else {
             // Periodic visibility checks will confirm departure. Keep the existing rim
             // during a single unanswered read so a rapid batch cannot flash it.
+            resumeInterruptedFade()
             return
         }
         guard stillOwnsWindow(WindowStatus(info)) else { targetGone(); return }
@@ -287,20 +291,28 @@ final class AgentWindowGlowStage {
             return
         }
         present(layer: (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? target.layer)
+        if lit { view?.illuminate() }
+    }
+
+    /// A new action can arrive while the old fade's completion is already queued.
+    /// Invalidate that completion before replacing the animation, even on a missed read.
+    private func resumeInterruptedFade() {
+        guard lit, fadingOut, !retired else { return }
+        fadeGeneration &+= 1
+        fadingOut = false
+        view?.fade(to: 1, duration: appearance.reducedMotion ? 0 : Self.fadeIn, completion: nil)
     }
 
     func setHeld(_ value: Bool) {
         guard !retired else { return }
+        let startedHolding = value && !held
         held = value
         if value {
             lastAction = Date()
             lingerTimer?.invalidate()
             lingerTimer = nil
-            if fadingOut {
-                fadeGeneration &+= 1
-                fadingOut = false
-                view?.fade(to: 1, duration: appearance.reducedMotion ? 0 : Self.fadeIn, completion: nil)
-            }
+            resumeInterruptedFade()
+            if startedHolding, lit { view?.illuminate() }
         } else if lingerTimer == nil, !fadingOut { scheduleLinger() }
     }
 
@@ -405,7 +417,8 @@ final class AgentWindowGlowStage {
         lingerTimer = timer
     }
 
-    private func fadeOut() {
+    func fadeOut() {
+        lingerTimer?.invalidate()
         lingerTimer = nil
         guard !held else { return }
         guard lit, let view else { finish(); return }
@@ -648,13 +661,18 @@ private final class AgentGlowPanel: NSPanel {
     }
 }
 
-/// A static rim and soft bloom. The artwork is stretched as a nine-part image,
-/// so resizing only changes its frame and does not restart an animation.
+/// A quiet glass rim with a short specular pass. The nine-part base retains its
+/// optical profile as the window resizes. The pass runs in the compositor.
 final class AgentGlowView: NSView {
+    private static let passKey = "specularPass"
+    private static let passDuration: CFTimeInterval = 1.15
     private let container = CALayer()
     private let rim = CALayer()
+    private let specular = CAGradientLayer()
+    private let specularEdge = CAShapeLayer()
     private var imageKey: (radius: CGFloat, scale: CGFloat, solid: Bool)?
     private var reducedMotion = false
+    private var solid = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -665,6 +683,20 @@ final class AgentGlowView: NSView {
         container.opacity = 0
         root.addSublayer(container)
         container.addSublayer(rim)
+        rim.addSublayer(specular)
+        specular.type = .radial
+        specular.colors = [
+            CGColor(red: 1, green: 1, blue: 1, alpha: 0.96),
+            CGColor(red: 0.72, green: 0.90, blue: 1, alpha: 0.58),
+            CGColor(red: 0.81, green: 0.73, blue: 1, alpha: 0.18),
+            CGColor(red: 0.81, green: 0.73, blue: 1, alpha: 0)
+        ]
+        specular.locations = [0, 0.25, 0.60, 1]
+        specular.opacity = 0
+        specular.mask = specularEdge
+        specularEdge.fillColor = nil
+        specularEdge.strokeColor = CGColor(gray: 1, alpha: 1)
+        specularEdge.lineWidth = 1.15
     }
 
     required init?(coder: NSCoder) { nil }
@@ -676,6 +708,7 @@ final class AgentGlowView: NSView {
 
     func applyMotion(_ reduced: Bool) {
         reducedMotion = reduced
+        if reduced { specular.removeAnimation(forKey: Self.passKey) }
     }
 
     func configure(windowSize: CGSize, radius: CGFloat, scale: CGFloat,
@@ -685,7 +718,9 @@ final class AgentGlowView: NSView {
         defer { CATransaction.commit() }
         applyMotion(appearance.reducedMotion)
         // Keep the OS accessibility treatment opaque.
-        let strength: Float = appearance.solid ? 1 : 0.62
+        solid = appearance.solid
+        if solid { specular.removeAnimation(forKey: Self.passKey) }
+        let strength: Float = solid ? 1 : 0.57
         if rim.opacity != strength {
             rim.opacity = strength
         }
@@ -694,6 +729,16 @@ final class AgentGlowView: NSView {
         container.frame = bounds
         rim.frame = edges.inset(bounds, by: AgentWindowGlowStage.rimOffset + 1)
         let fitted = min(radius, max(0, (min(windowSize.width, windowSize.height) - 2) / 2))
+        let contour = rim.bounds.insetBy(dx: m - AgentWindowGlowStage.rimOffset,
+                                        dy: m - AgentWindowGlowStage.rimOffset)
+        let corner = min(fitted + AgentWindowGlowStage.rimOffset, min(contour.width, contour.height) / 2)
+        if !contour.isEmpty, (specular.frame != rim.bounds || specularEdge.contentsScale != scale
+            || imageKey?.radius != fitted) {
+            specular.frame = rim.bounds
+            specularEdge.frame = specular.bounds
+            specularEdge.contentsScale = scale
+            specularEdge.path = CGPath(roundedRect: contour, cornerWidth: corner, cornerHeight: corner, transform: nil)
+        }
         guard imageKey?.radius != fitted || imageKey?.scale != scale || imageKey?.solid != appearance.solid else { return }
         imageKey = (fitted, scale, appearance.solid)
         let piece = AgentGlowArt.image(radius: fitted, scale: scale, solid: appearance.solid)
@@ -702,7 +747,40 @@ final class AgentGlowView: NSView {
         rim.contentsCenter = piece.center
     }
 
+    func illuminate() {
+        guard !reducedMotion, !solid, specularEdge.path != nil, specular.animation(forKey: Self.passKey) == nil else { return }
+        let inset = AgentWindowGlowStage.margin - AgentWindowGlowStage.rimOffset
+        let size = specular.bounds.size
+        let left = inset / size.width, right = 1 - left
+        let bottom = inset / size.height, top = 1 - bottom
+        let points = [
+            CGPoint(x: left, y: 0.50), CGPoint(x: left, y: top), CGPoint(x: right, y: top),
+            CGPoint(x: right, y: bottom), CGPoint(x: 0.57, y: bottom)
+        ]
+        let radius = min(110, max(36, 0.16 * size.width))
+        func keyframes(_ property: String, _ points: [CGPoint]) -> CAKeyframeAnimation {
+            let animation = CAKeyframeAnimation(keyPath: property)
+            animation.values = points.map { NSValue(point: $0) }
+            animation.keyTimes = [0, 0.23, 0.64, 0.89, 1]
+            animation.duration = Self.passDuration
+            return animation
+        }
+        let start = keyframes("startPoint", points)
+        let end = keyframes("endPoint", points.map {
+            CGPoint(x: $0.x + radius / size.width, y: $0.y + radius / size.height)
+        })
+        let energy = CAKeyframeAnimation(keyPath: "opacity")
+        energy.values = [0, 0.47, 0.40, 0]
+        energy.keyTimes = [0, 0.20, 0.61, 1]
+        energy.duration = Self.passDuration
+        let pass = CAAnimationGroup()
+        pass.animations = [start, end, energy]
+        pass.duration = Self.passDuration
+        specular.add(pass, forKey: Self.passKey)
+    }
+
     func fade(to value: Float, duration: CFTimeInterval, completion: (() -> Void)?) {
+        if value == 0 { specular.removeAnimation(forKey: Self.passKey) }
         let from = container.presentation()?.opacity ?? container.opacity
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -723,6 +801,7 @@ final class AgentGlowView: NSView {
 
     /// Test seam: the layer tree to render offscreen.
     var glowLayerForTesting: CALayer { container }
+    var specularPassForTesting: CAAnimation? { specular.animation(forKey: Self.passKey) }
 }
 
 /// The rounded rim has a transparent center. Image geometry is device-pixel aligned:
@@ -772,12 +851,12 @@ enum AgentGlowArt {
             rgba = rgba * (1 - alpha) + SIMD4(r, g, b, 1) * alpha
         }
         // Neutral falloff. Chromatic energy is confined to the bevel, never a colored halo.
-        coat(0.97, 0.98, 1, (0.105 + 0.051 * light) * band(1.7, 7.4))
-        coat(0.055, 0.06, 0.07, 0.32 * band(crest + 1.62, 1.03) + 0.23 * band(0, 0.35))
-        coat(0.77, 0.74, 1, 0.38 * band(crest + 0.98, 0.79))
-        coat(0.55, 0.93, 1, (0.40 + 0.28 * light) * band(crest + 0.59, 0.56))
-        coat(1, 0.72, 0.48, (0.63 - 0.16 * light) * band(crest - 0.64, 0.55))
-        coat(1, 1, 1, (0.81 + 0.17 * light) * band(crest, 0.60))
+        coat(0.97, 0.98, 1, (0.045 + 0.023 * light) * band(crest, 3.9))
+        coat(0.075, 0.08, 0.10, 0.31 * band(crest + 1.16, 0.50) + 0.28 * band(0.25, 0.38))
+        coat(0.76, 0.81, 1, 0.23 * band(crest + 0.87, 0.48))
+        coat(0.64, 0.96, 1, (0.26 + 0.18 * light) * band(crest + 0.57, 0.43))
+        coat(1, 0.80, 0.64, (0.42 - 0.13 * light) * band(crest - 0.60, 0.41))
+        coat(1, 1, 1, (0.81 + 0.15 * light) * band(crest, 0.58))
         return rgba
     }
 

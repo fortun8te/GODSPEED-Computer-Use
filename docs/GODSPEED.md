@@ -61,11 +61,13 @@ To suppress both native overlays, set `cursor_visible` and `appGlow` to false in
 
 With the pointer enabled, the default arrow briefly tilts and stretches along its path. The hotspot stays fixed. Reduced Motion and delivered drags skip the deformation. The idle timeout is the delay before fading, not the total time on screen.
 
-With feedback on and the name off, a small mark beside the cursor distinguishes a pending action, delivery, verified completion, uncertainty and failure. Weak checks and clicks with no observed effect remain uncertain unless a strong final check resolves them. Hover shows a local ring. Reads and hidden browser batches do not request the Mac window rim. A normal rim uses 62% layer opacity, stays for 420 ms after release and fades over 230 ms. High contrast and Reduce Transparency preserve full strength.
+With feedback on and the name off, a small mark beside the cursor distinguishes a pending action, delivery, verified completion, uncertainty and failure. Weak checks and clicks with no observed effect remain uncertain unless a strong final check resolves them. Hover shows a local ring. Reads and hidden browser batches do not request the Mac window rim. Native input lights a fine edge around the target window. A highlight travels along it once, then the edge stays still. Reduce Motion, Increase Contrast and Reduce Transparency suppress that pass.
 
 For form actions use `compact: true` and finish with a `wait_for` that identifies the new state. The adapter classifies operations locally and removes redundant acknowledgements only on completed batches. Explicit reads and checks remain available. A passing wait establishes the condition it observed, not causation. Inspect unchecked writes and failures before deciding whether to retry.
 
 ## How a call flows
+
+![Find the window, act in the background, check the result](media/how-it-works.svg)
 
 ```
 MCP client
@@ -103,7 +105,7 @@ GODSPEED agent (the app, started by macOS so grants stick to it)
 | `wait_for` | Wait for a control to appear, disappear or change value. |
 | `press_menu` | Chooses a menu item in one call, e.g. `path: "File > Save"`, through accessibility. |
 | `query` | Finds elements by text or role. |
-| `list_apps` | Recently used apps. |
+| `list_apps` | Running apps and up to ten recent apps. On a cold cache, the optional Spotlight lookup waits up to 180 ms. If it is slow, running apps remain available while the index refreshes. |
 
 ## Minimized windows and apps without a window
 
@@ -162,6 +164,8 @@ The built-in Chrome bridge and the optional [Ardia workflow adapter](../integrat
 - **Fill**: `{"tool": "fill", "fields": {"To": "sam@x.com"}, "submit": "Send"}` becomes one `set_value` per field and a click. Add `"web": true` for a page.
 - **Goal**: `goal` is one sentence. The reply may add a `Check:` line (done, stuck, or still loading) from the referee. Treat it as a hint.
 - **Final reads**. `return_state: false` can skip the final tree when a direct file, exact native field, or URL check supplies the requested evidence. Missing evidence triggers a recovery read. A presence check that was already true before the batch remains weak evidence.
+- **Timed pauses**. `{"tool":"wait","ms":1500}` waits for a still screen and moves on after that time even if something keeps moving. `settle: true` still requires a still screen. In a native app `{"tool":"wait_for","text":"Done"}` is the same as `wait` with `text`.
+- **Labels in a pinned window**. When a label is missing from the last observation, Godspeed reads the same window again before it reports a miss, and once more if the view was still changing. It never moves to another window, and a browser window that shows another page has to be read first.
 - **Wait steps**. Godspeed can check for a window, matching text, or busy indicator before taking a full read. The full read still confirms the wait. Busy checks make up to four accessibility reads at a time.
 - **Action readback**. The dialog check reuses the action's window read when available. A verified field write can use the next scheduled read. Batch effect checks can reuse a complete read of the same window when it shows a change. A delayed result or a change of window can require another read.
 - **Unexpected dialogs**. A batch stops before the next input when a sheet or dialog opened after a step that should stay in its field (typing without a newline, `set_value`, `scroll`, arrow and editing keys). The step that caused it was delivered; later steps are not sent and the reply says `window_changed`. Clicks, menus, shortcuts and Return are still followed into the dialog they open. A `wait` or read step in between resets the check. Apps without accessibility notifications keep the old behaviour.
@@ -679,3 +683,5 @@ Use `press_key` with `hold_ms` up to 1000 to send one key-down and key-up with a
 Use `gesture` for pinch, zoom, rotate, or history navigation. In a Mac app, give a zoom control that exposes increment or decrement, or the app's explicit `menu_path` for an equivalent action. Menu commands act at app level. Pair them with a check when the resulting state matters.
 
 In Chrome use `swipe_back` or `swipe_forward` for the tab's history. Use `pinch_out` or `zoom_in` to increase the page scale and `pinch_in` or `zoom_out` to decrease it. The reply verifies the resulting scale. Raw multitouch, smart zoom and rotation need an app command or real trackpad input. The tool returns `BACKGROUND_UNSUPPORTED` when it has no safe route. [Apple trackpad events](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/EventOverview/HandlingTouchEvents/HandlingTouchEvents.html), [Chrome page scale command](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/#method-setPageScaleFactor)
+
+For local learning, start with [workflow evidence](learning-export.md). Only the [headless fixture package](../scripts/flywheel/README.md) provides reviewed labels and evaluation splits.
