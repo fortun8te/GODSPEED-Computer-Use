@@ -200,8 +200,8 @@ enum NativeStepValidation {
 
     static func validate(_ tool: String, arguments: [String: Any]) throws {
         let args = ArgumentNormalizer.normalize(tool: tool, arguments: arguments, lastApp: nil)
-        guard ArgumentNormalizer.problem(tool: tool, arguments: args) == nil else {
-            throw ComputerUseError.invalidArguments("missing required inputs for \(tool)")
+        if let problem = ArgumentNormalizer.problem(tool: tool, arguments: args) {
+            throw ComputerUseError.invalidArguments(problem)
         }
         if let app = args["app"], !(app is String) {
             throw ComputerUseError.invalidArguments("app must be a string.")

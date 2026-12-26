@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Find a label that appeared after the last read of a pinned window. Godspeed reads the same window once more, and a second time only if the view was still changing. On a test app that changes its view on each click, 5 of 5 label clicks landed; before, none of 5 did.
+- Say "Nothing was sent" when a read-only tool fails or the requested window does not exist. These replies used to say the call may have acted, which cost an extra check.
+- Treat `wait` with only `ms` or `seconds` as a pause. It no longer fails a batch because something on screen kept moving.
+- Accept `wait_for` with `text` in a native batch, and name the missing input when a step is refused.
+- Scroll part of a page in a background window. The wheel event now carries the target process and a real event source.
+- Keep `list_apps` answering when Spotlight is slow. Running apps come back after at most 180 ms while the recent-app index refreshes.
+- Keep the window edge lit when a new action starts during its fade, with one short highlight per activity instead of a brighter constant rim.
+- Close interrupted calls in the content-free computer-use index, and record a closed failure label with each failed call. Add a read-only [workflow evidence export](docs/learning-export.md).
 - Land background mouse clicks in Electron apps. The gaps between click events had been cut to a fifth after a Chrome-only benchmark, and Discord then missed about half of the clicks while the reply said ok. The full gaps are back, at about 240 ms per click.
 - Stop the window border from flashing. It now stays lit across the pause between two actions and no longer pulses on each one.
 - Close browser sessions left behind by Godspeed processes that were killed. They filled Ardia's connection slots, and new tabs then stayed visible in the sidebar. A tab that cannot be hidden is now closed again before anything loads.

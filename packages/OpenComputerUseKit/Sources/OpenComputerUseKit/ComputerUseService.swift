@@ -1290,7 +1290,7 @@ public final class ComputerUseService {
             try refuseDisabledControl(record, elementIndex: elementIndex)
             guard let control = visibleControlFrame(clickFrame(for: record, snapshot: snapshot), in: snapshot.windowBounds),
                   let windowPoint = localClickActionPoints(frame: control, isSyntheticText: record.isSyntheticText).first else {
-                throw ComputerUseError.stateUnavailable("element \(elementIndex) has no clickable frame")
+                throw ComputerUseError.notSent("element \(elementIndex) has no clickable frame")
             }
             let targetPoint = try windowPointToGlobalPoint(snapshot: snapshot, point: windowPoint)
             let cursorTarget = makeVisualCursorTarget(
@@ -1625,7 +1625,9 @@ public final class ComputerUseService {
                     return false
                 }
             }
-            guard !StrictBackground.enabled(), Self.requiredWindowID == nil else {
+            let canWindowScroll = !StrictBackground.enabled()
+                && (Self.requiredWindowID == nil || (snapshot.targetWindowID == Self.requiredWindowID && snapshot.windowBounds != nil && SkyLightSPI.shared.dragWindowLocationCapability.isAvailable))
+            guard canWindowScroll else {
                 throw ComputerUseError.backgroundUnsupported("No accessibility page action or usable page button in this scroll area. Try press_key Page_Down or Page_Up with key_method sky_key.")
             }
             guard let point = try globalPoint(for: record, snapshot: snapshot) else {
@@ -3690,6 +3692,22 @@ public final class ComputerUseService {
         rememberSnapshot(fresh, for: query)
     }
 
+    /// The pinned window as it is now: the same process, window number and accessibility root, never a
+    /// replacement. Nil when that cannot be shown, and for refs, which belong to one observation.
+    /// A browser window whose title changed shows another page, so the agent has to read it first.
+    private func rereadPinnedWindow(_ query: String, observed: AppSnapshot, windowID: CGWindowID) throws -> AppSnapshot? {
+        guard Self.requiredRefGeneration == nil, observed.mode != .fixture, let root = observed.windowElement else { return nil }
+        try RequestCancellation.check(delivery: .notSent)
+        guard let fresh = try? SnapshotBuilder.build(for: observed.app, recoveryPolicy: .readOnly,
+                  observation: SnapshotObservationOptions(includeAX: true, includeScreenshot: false), windowID: windowID),
+              let element = fresh.windowElement, fresh.observedWindowID == windowID, CFEqual(element, root),
+              fresh.windowTitle == observed.windowTitle
+                || !ActionPolicy.isBrowser(bundleID: observed.app.bundleIdentifier ?? "") else { return nil }
+        try RequestCancellation.check(delivery: .notSent)
+        rememberSnapshot(fresh, for: query)
+        return fresh
+    }
+
     /// Element index for the first of `labels` (a title, AX identifier, or value-as-title; then aliases)
     /// in the app's current window. Clickable roles win over others; a partial match (3+ characters)
     /// is the last resort. A miss re-reads the window once, so an item that appeared after an earlier
@@ -3847,8 +3865,13 @@ public final class ComputerUseService {
                let hit = try? find(in: cached), !writingValue || !Self.isToggleRole(hit.role) {
                 return hit
             }
-            fresh = try currentSnapshot(for: query, needScreenshot: false, requireStableBounds: false)
-            if let hit = try find(in: fresh) { return hit }
+            let observed = try currentSnapshot(for: query, needScreenshot: false, requireStableBounds: false)
+            let outcome = try PinnedLabelSearch.run(
+                observed: observed, find: { try find(in: $0) },
+                reread: { try self.rereadPinnedWindow(query, observed: observed, windowID: windowID) },
+                changed: { $0.treeLines != $1.treeLines })
+            if let hit = outcome.hit { return hit }
+            fresh = outcome.state
         } else {
             // The expensive fresh read is skipped when this same label already missed on the current snapshot
             // generation, provided AX has reported no change since then. A new read or notification searches again.
@@ -3881,7 +3904,8 @@ public final class ComputerUseService {
             if areas.isEmpty, fields.count == 1 { return fields[0] }
         }
         let avail = Set(fresh.elements.values.filter { clickable.contains(roleKey($0.role)) }
-            .map { norm($0.title).isEmpty ? norm($0.identifier) : norm($0.title) }.filter { !$0.isEmpty }).sorted()
+            .map { record in [record.title, record.identity?.name, record.identifier].map(norm).first { !$0.isEmpty } ?? "" }
+            .filter { !$0.isEmpty }).sorted()
         if LabelSpellings.menuBarTitles.contains(given[0]) {
             throw ComputerUseError.invalidArguments("'\(labels[0])' is a menu bar menu, not a window control. Use press_menu, e.g. {\"app\": \"\(query)\", \"path\": \"\(labels[0]) > Save\"}; press_menu with just \"\(labels[0])\" lists its items.")
         }
@@ -5129,11 +5153,11 @@ public final class ComputerUseService {
 
     private func screenshotPixelToWindowPointInSnapshot(snapshot: AppSnapshot, point: CGPoint) throws -> CGPoint {
         if snapshot.screenshotData == nil, let note = snapshot.screenshotNote {
-            throw ComputerUseError.stateUnavailable(note + "; coordinate input requires a delivered screenshot")
+            throw ComputerUseError.notSent(note + "; coordinate input requires a delivered screenshot")
         }
         let pixelSize = screenshotPixelSize(snapshot: snapshot)
         if Self.requiredWindowID != nil, pixelSize == nil {
-            throw ComputerUseError.stateUnavailable("Bound coordinate input requires a delivered screenshot.")
+            throw ComputerUseError.notSent("Bound coordinate input requires a delivered screenshot.")
         }
         return screenshotPixelToWindowPoint(
             point,
@@ -5340,6 +5364,19 @@ public final class ComputerUseService {
             )
             try raiseForGlobalPointerInput(snapshot.app)
             try InputSimulation.scrollGlobally(at: eventPoint, direction: direction, pages: pages)
+            return
+        }
+
+        if snapshot.mode != .fixture,
+           let windowID = snapshot.targetWindowID,
+           let bounds = snapshot.windowBounds,
+           bounds.contains(eventPoint),
+           SkyLightSPI.shared.dragWindowLocationCapability.isAvailable {
+            let lines = max(1, min(10_000, Int(InputSimulation.scrollWheelDelta(for: pages))))
+            let target = BackgroundDragTarget(
+                start: eventPoint, end: eventPoint, windowBounds: bounds, windowID: windowID, pid: snapshot.app.pid
+            )
+            try BackgroundDragDispatcher.scroll(target: target, direction: direction, unit: .lines, size: lines)
             return
         }
 

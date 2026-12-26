@@ -189,7 +189,8 @@ enum InputSimulation {
         let delivery = NativeInputDelivery()
         try delivery.check()
         try requireUsableComputerUseSession()
-        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: wheel1(direction: direction, pages: pages), wheel2: wheel2(direction: direction, pages: pages), wheel3: 0) else {
+        guard let source = BackgroundEventSource.make(.hidSystemState),
+              let event = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: wheel1(direction: direction, pages: pages), wheel2: wheel2(direction: direction, pages: pages), wheel3: 0) else {
             throw ComputerUseError.message("Failed to create scroll event.")
         }
 
@@ -616,7 +617,7 @@ enum InputSimulation {
         }
     }
 
-    private static func scrollWheelDelta(for pages: Double) -> Int32 {
+    static func scrollWheelDelta(for pages: Double) -> Int32 {
         let rawValue = (12.0 * pages).rounded(.toNearestOrAwayFromZero)
         let clamped = min(Double(Int32.max), max(1, rawValue))
         return Int32(clamped)

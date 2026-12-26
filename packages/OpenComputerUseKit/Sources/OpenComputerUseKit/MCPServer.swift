@@ -170,7 +170,8 @@ public final class StdioMCPServer {
                         telemetry.noteHandoff(HandoffCategory(error: error))
                     }
                     if TrajectoryLog.failureCode(error: error) == .timeout { telemetry.noteTimeout(.host) }
-                    let reply = telemetry.reply(ToolCallResult.failureReply(error), startedAt: startedAt, admissionMs: admissionMs)
+                    let reply = telemetry.reply(ToolCallResult.failureReply(
+                        error, tool: name, movesWindow: arguments["window_placement"] != nil), startedAt: startedAt, admissionMs: admissionMs)
                     trajectory.recordFailedToolCall(name: name, arguments: arguments, error: error, startedAt: startedAt,
                                                     admissionMs: admissionMs, telemetry: telemetry.snapshot(),
                                                     summary: telemetry.summary(admissionMs: admissionMs))

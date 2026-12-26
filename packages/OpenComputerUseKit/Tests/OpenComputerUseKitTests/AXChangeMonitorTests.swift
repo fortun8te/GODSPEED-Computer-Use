@@ -207,7 +207,7 @@ final class AXChangeMonitorTests: XCTestCase {
         monitor.noteAction(8, startedAt: beforeAction, deliveryState: .acknowledged)
         XCTAssertFalse(monitor.mayReuseQuietRead(pid: 8, purpose: .effectCheck),
                        "A delivered action invalidates a clean read made before noteAction")
-        monitor.finishRead(pid: 8, startedAt: observedAfter, complete: true)
+        monitor.finishRead(pid: 8, startedAt: monitor.generation(8), complete: true)
         XCTAssertTrue(monitor.mayReuseQuietRead(pid: 8, purpose: .effectCheck),
                       "A fresh read after delivery may be reused without another notification")
         clock.time = 3
@@ -215,18 +215,40 @@ final class AXChangeMonitorTests: XCTestCase {
                        "A synchronous event must not be forgotten when dispatch returns")
     }
 
-    func testUnsentOrUncertainActionDoesNotStartANotificationGraceWait() {
+    func testUnsentActionPreservesReadButUncertainActionRequiresAFreshRead() {
         let (monitor, source, clock) = makeMonitor()
         monitor.track(8)
         source.emit(8)
         let token = monitor.generation(8)
         monitor.finishRead(pid: 8, startedAt: token, complete: true)
-        for delivery in [DeliveryState.notSent, .outcomeUnknown] {
-            monitor.noteAction(8, startedAt: token, deliveryState: delivery)
-            XCTAssertTrue(monitor.mayReuseQuietRead(pid: 8, purpose: .effectCheck))
-        }
+        monitor.noteAction(8, startedAt: token, deliveryState: .notSent)
+        XCTAssertTrue(monitor.mayReuseQuietRead(pid: 8, purpose: .effectCheck, generation: token))
+
+        monitor.noteAction(8, startedAt: token, deliveryState: .outcomeUnknown)
+        monitor.finishRead(pid: 8, startedAt: token, complete: true)
+        XCTAssertFalse(monitor.mayReuseQuietRead(pid: 8, purpose: .effectCheck),
+                       "A read started before possible delivery cannot clear the invalidation")
+
+        let fresh = monitor.generation(8)
+        monitor.finishRead(pid: 8, startedAt: fresh, complete: true)
+        monitor.finishRead(pid: 8, startedAt: token, complete: false)
+        XCTAssertTrue(monitor.mayReuseQuietRead(pid: 8, purpose: .effectCheck, generation: fresh),
+                      "A late outdated read cannot overwrite a fresh read")
+        XCTAssertFalse(monitor.mayReuseQuietRead(pid: 8, purpose: .effectCheck, generation: token),
+                       "A fresh read of the app cannot make an older batch baseline reusable")
         clock.time = 3
         XCTAssertEqual(monitor.support(8), .notifying)
+    }
+
+    func testAnotherActionIsNotAnAccessibilityNotification() {
+        let (monitor, source, clock) = makeMonitor()
+        monitor.track(8)
+        source.emit(8)
+        let beforeBothActions = monitor.generation(8)
+        monitor.noteAction(8, startedAt: beforeBothActions, deliveryState: .outcomeUnknown)
+        monitor.noteAction(8, startedAt: beforeBothActions, deliveryState: .acknowledged)
+        clock.time = 3
+        XCTAssertEqual(monitor.support(8), .silent)
     }
 
     func testIdleAppLosesItsObserverAfterSixtySeconds() {

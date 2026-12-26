@@ -95,6 +95,7 @@ struct BackgroundDragIO {
 /// drag recipe and can create extra presses or move selected annotations.
 enum BackgroundDragDispatcher {
     private static let dispatchLock = NSLock()
+    private static let targetPIDField = CGEventField(rawValue: 40)!
     private static let windowNumberField = CGEventField(rawValue: 51)!
     private static let eventDelay: TimeInterval = 0.03
 
@@ -212,6 +213,7 @@ enum BackgroundDragDispatcher {
         }
         let event = try scrollEvent(direction: direction, unit: unit, size: size)
         event.location = target.start
+        event.setIntegerValueField(targetPIDField, value: Int64(target.pid))
         event.setIntegerValueField(windowNumberField, value: Int64(target.windowID))
         try io.setWindowLocation(event, CGPoint(x: target.start.x - target.windowBounds.minX,
                                                 y: target.start.y - target.windowBounds.minY))
@@ -232,7 +234,8 @@ enum BackgroundDragDispatcher {
         let amount = Int32(size)
         let y = direction == "up" ? amount : direction == "down" ? -amount : 0
         let x = direction == "left" ? amount : direction == "right" ? -amount : 0
-        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: unit == .lines ? .line : .pixel,
+        guard let source = BackgroundEventSource.make(.hidSystemState),
+              let event = CGEvent(scrollWheelEvent2Source: source, units: unit == .lines ? .line : .pixel,
                                   wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0) else {
             throw ComputerUseError.stateUnavailable("Could not create a scroll event.")
         }

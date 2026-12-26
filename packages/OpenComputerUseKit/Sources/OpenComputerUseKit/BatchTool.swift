@@ -529,7 +529,10 @@ enum BatchTool {
                 throw ComputerUseError.invalidArguments("step \(number): unsupported browser action")
             }
             let nativeWait = (arguments["condition"] as? String).flatMap(ControlWait.Condition.init(rawValue:)) != nil
-            let tabWait = lowered == "wait_for" && (!nativeWait || (defaultApp == nil && arguments["app"] == nil))
+            let namedApp = (arguments["app"] as? String) ?? defaultApp
+            let tabWait = lowered == "wait_for" && (namedApp == nil
+                || (!nativeWait && (arguments["label"] != nil || !BatchEffects.Wait.namesTarget(arguments)
+                                    || namedApp.map(ActionPolicy.namesBrowser) == true)))
             let tabHover = lowered == "hover" && defaultApp == nil && arguments["app"] == nil
             // An explicit web step must never fall through to a native app when Chrome is unavailable.
             if lowered != "browser",
@@ -544,7 +547,10 @@ enum BatchTool {
                 return [Step(tool: "browser", arguments: arguments)]
             }
 
-            let tool = canonicalToolName(rawTool)
+            // {"tool": "wait_for", "text": "Done"} in a native app names no control or condition: it is the batch's own wait.
+            let textWait = lowered == "wait_for" && arguments["condition"] == nil && arguments["label"] == nil
+                && BatchEffects.Wait.namesTarget(arguments)
+            let tool = textWait ? waitName : canonicalToolName(rawTool)
             let spelling = rawTool.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if tool == "click" {
                 try ArgumentNormalizer.validateClickIntent(arguments, spelling: spelling, number: number)
@@ -570,6 +576,8 @@ enum BatchTool {
                     arguments["timeout_ms"] = try BatchEffects.Wait.milliseconds(seconds, perUnit: 1000)
                 }
                 arguments["settle"] = true
+                // The caller asked for time to pass, not for a still screen: a playing video never settles.
+                arguments["pause"] = true
                 arguments.removeValue(forKey: "seconds")
             }
             guard tool != name else {
@@ -1328,8 +1336,7 @@ extension ComputerUseToolDispatcher {
                   let current = BatchTool.windowIdentity(app: app),
                   let sig = BatchEffects.Watch.resumeSignature(
                     state: state, liveWindowID: current.id,
-                    quiet: AXChangeMonitor.shared.generation(pid) == token
-                        && AXChangeMonitor.shared.mayReuseQuietRead(pid: pid, purpose: .effectCheck)
+                    quiet: AXChangeMonitor.shared.mayReuseQuietRead(pid: pid, purpose: .effectCheck, generation: token)
                   ) else { return nil }
             return (state, sig)
         }
@@ -1581,6 +1588,15 @@ extension ComputerUseToolDispatcher {
                     receipt.steps.append(.init(durationMs: Double(waited)))
                     continue
                 }
+                // A plain pause is over when its time is, unless the batch budget cut it short.
+                if wait.isPause, waitReadRefusal == nil, !budgetCut {
+                    successfulCheckpoints[lines.count] = number
+                    lines.append("\(number). \(lastStepText): ok (\(waited) ms, the screen is still changing)")
+                    lastResultText = "ok"
+                    stepResults.append((lastStepText, "ok"))
+                    receipt.steps.append(.init(durationMs: Double(waited)))
+                    continue
+                }
                 let detail = observed ? wait.timeoutReason : "the app state could not be read"
                 let reason = waitReadRefusal?.primaryText
                     ?? "timed out after \(waited) ms: \(detail)" + (budgetCut ? " (the batch action budget was nearly used up)" : "")
@@ -1779,6 +1795,11 @@ extension ComputerUseToolDispatcher {
                 }
             }
             let durationMs = ((clock.systemUptime - dispatchStarted) * 1000).rounded()
+            // Cancelled and failed writes can reach the app before their result returns.
+            if let actionPid, let actionGeneration {
+                let delivery = result.failureCode?.isActionRefusal == true ? .notSent : result.deliveryState
+                AXChangeMonitor.shared.noteAction(actionPid, startedAt: actionGeneration, deliveryState: delivery)
+            }
             lastBrowserContinuationTab = result.browserContinuationTabID
             if step.tool == "browser" { resumeBrowserTabs[offset] = result.browserContinuationTabID }
             if step.tool == HandoffTool.name {
@@ -1868,11 +1889,6 @@ extension ComputerUseToolDispatcher {
             // read as a clean write, which is how an appended note was once reported as a replacement.
             if let note = result.writeReport?.addedToExistingNote { lines.append("   " + note) }
 
-            // Include notifications delivered during dispatch, and do not infer an
-            // action from a successful result that explicitly says no input was sent.
-            if let actionPid, let actionGeneration {
-                AXChangeMonitor.shared.noteAction(actionPid, startedAt: actionGeneration, deliveryState: result.deliveryState)
-            }
             // What this step changed. The last step is judged against the final read below.
             if effectsOn, !effectBudget.exhausted, isMutating, let app = stepApp, watchApp == app, let before = watchState {
                 if isLastStep {

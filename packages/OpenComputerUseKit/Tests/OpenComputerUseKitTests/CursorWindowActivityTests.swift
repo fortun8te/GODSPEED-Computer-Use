@@ -264,18 +264,41 @@ final class CursorWindowActivityTests: XCTestCase {
         let start = CGRect(x: 125, y: 120, width: 265, height: 190)
         let target = AgentGlowTarget(windowID: id, layer: 0, bounds: start, element: nil)
         var screenFrame = start, retirements = 0
+        var missNextRead = false
         CursorWindowFrameTracker.installFrameOverrideForTesting { _ in screenFrame }
         let stage = AgentWindowGlowStage(target: target, readWindowInfo: { _ in
-            [kCGWindowIsOnscreen as String: true]
+            if missNextRead { missNextRead = false; return nil }
+            return [kCGWindowIsOnscreen as String: true]
         }, onFinished: { _ in retirements += 1 })
         defer { stage.teardown(); CursorWindowFrameTracker.installFrameOverrideForTesting(nil) }
         stage.light(target: target, held: false)
         let number = try XCTUnwrap(stage.panelWindowNumber)
-        RunLoop.main.run(until: Date().addingTimeInterval(AgentWindowGlowStage.linger + 0.11))
+        let rim = try XCTUnwrap(stage.visiblePanel?.contentView as? AgentGlowView).glowLayerForTesting
+        // Enter the timer's transition directly so a busy run loop cannot pass both
+        // the linger deadline and the fade deadline before we reacquire the window.
+        stage.fadeOut()
+        XCTAssertEqual(rim.opacity, 0)
         stage.setHeld(true)
+        XCTAssertEqual(rim.opacity, 1)
+        // A resize can make the first read of the reacquiring action unavailable.
+        // The previous fade must not retire this new action, even if it is not held.
+        stage.setHeld(false)
+        stage.fadeOut()
+        missNextRead = true
+        stage.light(target: target, held: false)
+        XCTAssertFalse(missNextRead)
+        XCTAssertEqual(rim.opacity, 1)
         RunLoop.main.run(until: Date().addingTimeInterval(AgentWindowGlowStage.fadeOut + 0.12))
         XCTAssertEqual(retirements, 0)
         XCTAssertEqual(stage.panelWindowNumber, number)
+        stage.fadeOut()
+        missNextRead = true
+        var reduced = target
+        reduced.reducedMotion = true
+        stage.light(target: reduced, held: true)
+        XCTAssertFalse(missNextRead)
+        XCTAssertEqual(rim.opacity, 1)
+        XCTAssertNil(rim.animation(forKey: "fade"))
         screenFrame = start.offsetBy(dx: 500_000, dy: 100_000)
         stage.light(target: target, held: true)
         XCTAssertNil(stage.panelWindowNumber, "An off-screen window must not leave the old rim in place")
