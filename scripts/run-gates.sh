@@ -104,6 +104,14 @@ add_gate "scripts/tests test_godspeed_receipt.py" \
   "scripts/tests/test_godspeed_receipt.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_receipt.py'
 
+add_gate "scripts/tests test_godspeed_taskset.py" \
+  "scripts/tests/test_godspeed_taskset.py" \
+  "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_taskset.py'
+
+add_gate "scripts/tests test_godspeed_autoupdate.py" \
+  "scripts/tests/test_godspeed_autoupdate.py" \
+  "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_autoupdate.py'
+
 add_gate "scripts/tests test_godspeed_sentinel.py" \
   "scripts/tests/test_godspeed_sentinel.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_sentinel.py'

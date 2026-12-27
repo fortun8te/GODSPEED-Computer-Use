@@ -48,6 +48,42 @@ final class SharedWorkspaceTests: XCTestCase {
         }
     }
 
+    /// A person who stops after `busyFor` seconds. `place` is what their work left behind.
+    private func pause(busyFor: TimeInterval, tool: String = "type_text", arguments: [String: Any] = ["app": "test-app"],
+                       longest: TimeInterval = 20, moves: Bool = false) throws -> (SharedWorkspace.Pause, TimeInterval) {
+        let probe = Probe()
+        var time = 0.0
+        var observation = probe.observation
+        observation.longestPause = longest
+        observation.pause = { time += $0; if time >= busyFor { probe.idle = 4 } }
+        observation.place = { _ in SharedWorkspace.Place(window: moves && time > 0 ? 11 : 10) }
+        let pause = try SharedWorkspace.waitForPerson(tool: tool, arguments: arguments, backgroundOnly: true,
+                                                      pinnedWindowID: nil, observation: observation, now: { time })
+        return (pause, time)
+    }
+
+    func testAStepWaitsForThePersonAndThenLooksAgain() throws {
+        XCTAssertEqual(try pause(busyFor: 3).0, .sameAsBefore)
+        XCTAssertEqual(try pause(busyFor: 3).1, 3, accuracy: 0.3)
+        XCTAssertEqual(try pause(busyFor: 3, moves: true).0, .changed)
+        let never = try pause(busyFor: 999)
+        XCTAssertEqual(never.0, .stillBusy)
+        XCTAssertEqual(never.1, 20, accuracy: 0.3)
+        XCTAssertEqual(try pause(busyFor: 3, longest: 0).1, 0)
+        XCTAssertEqual(try pause(busyFor: 3, tool: "get_app_state").0, .notNeeded)
+    }
+
+    func testOnlyNamedStepsSurviveAChangedWindow() {
+        for (tool, arguments) in [("type_text", ["text": "x"]), ("press_key", ["key": "a"]), ("click", ["x": 1, "y": 1]),
+                                  ("scroll", ["element_index": "4"]), ("click", ["label": "Save", "element_index": "4"]),
+                                  ("set_value", ["label": "Note", "value": "x"]), ("select_text", ["label": "Note", "text": "x"])] as [(String, [String: Any])] {
+            XCTAssertTrue(SharedWorkspace.needsUnchangedWindow(tool: tool, arguments: arguments), tool)
+        }
+        for (tool, arguments) in [("scroll", ["label": "List"]), ("press_menu", ["path": "File > Save"])] as [(String, [String: Any])] {
+            XCTAssertFalse(SharedWorkspace.needsUnchangedWindow(tool: tool, arguments: arguments), tool)
+        }
+    }
+
     func testOtherAppsContinueWithoutReadingTheirFocusedWindows() throws {
         let probe = Probe()
         probe.foreground = 100

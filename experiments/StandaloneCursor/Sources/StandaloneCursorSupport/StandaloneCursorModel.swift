@@ -398,16 +398,17 @@ public struct StandaloneCursorTimeline: Equatable, Sendable {
 }
 
 public enum StandaloneCursorBinaryGuidedModel {
-    public static let guideVectorInLocalBasis = CGVector(dx: -0.6946583704589973, dy: 0.7193398003386512)
+    // Our own round values, tuned by eye in this lab: the path leaves on a plain diagonal.
+    public static let guideVectorInLocalBasis = CGVector(dx: -CGFloat(0.5).squareRoot(), dy: CGFloat(0.5).squareRoot())
     public static let tableA: [CGFloat] = [0.55, 0.8, 1.05]
     public static let tableB: [CGFloat] = [0.65, 1.0, 1.35]
 
     private static let normalizationEpsilon: CGFloat = 0.001
     private static let sideBiasScale: CGFloat = 0.65
-    private static let primaryDistanceScale: CGFloat = 0.41960295031576633
+    private static let primaryDistanceScale: CGFloat = 0.42
     private static let directSpanScale: CGFloat = 0.9
-    private static let secondaryDistanceScale: CGFloat = 0.2765523188064277
-    private static let arcDistanceScale: CGFloat = 0.5783555327868779
+    private static let secondaryDistanceScale: CGFloat = 0.28
+    private static let arcDistanceScale: CGFloat = 0.58
     private static let candidateArcMin: CGFloat = 38
     private static let candidateArcMax: CGFloat = 440
     private static let scoreExcessLengthWeight: CGFloat = 320

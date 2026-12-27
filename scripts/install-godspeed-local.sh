@@ -6,14 +6,14 @@
 set -euo pipefail
 
 case "${1:-}" in
-  ""|--stage-only) ;;
+  ""|--stage-only|--offer) ;;
   --install-staged) [[ $# == 2 ]] || { echo "Supply the path to a staged GODSPEED.app" >&2; exit 2; } ;;
-  *) echo "Usage: $0 [--stage-only | --install-staged GODSPEED.app]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [--stage-only | --offer | --install-staged GODSPEED.app]" >&2; exit 2 ;;
 esac
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-DEST=/Applications/GODSPEED.app
+DEST="${GODSPEED_INSTALL_DIR:-/Applications}/GODSPEED.app" # another folder only for update tests
 KC="$HOME/Library/Keychains/godspeed-sign.keychain-db"
 IDENT=1F60B31775FF42888E1C427FD237504A8DF87715 # "OCU Fast Local Signing"
 ENTITLEMENTS="$HOME/Projects/ocu-src/godspeed-sign/godspeed.entitlements"
@@ -36,7 +36,7 @@ else
   OPEN_COMPUTER_USE_CODESIGN_KEYCHAIN="$KC" \
   OPEN_COMPUTER_USE_APP_OUTPUT_DIR="$stage" \
     nice -n 10 "$repo_root/scripts/build-open-computer-use-app.sh" --configuration release --arch native >"$LOG" 2>&1 \
-    || { grep -E "error:" "$LOG" | head -10; echo "build failed; see $LOG"; exit 1; }
+    || { grep -E "error:" "$LOG" | head -10 || true; echo "build failed; see $LOG" >&2; exit 1; }
   if grep -q "error: " "$LOG"; then grep -E "error: " "$LOG" | head -10; exit 1; fi
   app="$stage/GODSPEED.app"
   test -x "$app/Contents/MacOS/OpenComputerUse"
@@ -54,6 +54,10 @@ fi
 codesign --verify --strict --deep "$app"
 codesign --verify --strict -R "=identifier \"com.michael.godspeed\" and certificate leaf = H\"$IDENT\"" "$app"
 
+if [[ "${1:-}" == "--offer" ]]; then
+  # The updater installs it when nobody is at the Mac and the task set says it is not worse.
+  exec /usr/bin/python3 "$repo_root/scripts/godspeed_autoupdate.py" offer "$app"
+fi
 if [[ "${1:-}" == "--stage-only" ]]; then
   printf 'Staged signed app at %s\n' "$app"
   exit 0
@@ -62,7 +66,7 @@ fi
 # Stop only Godspeed's app agent so the next call picks up the new binary. The `mcp` processes belong to
 # connected agents (Claude, Codex, PURE): since 30 Nov 2026 they reconnect to the new agent by themselves,
 # so killing them would only cut those agents off.
-pkill -f "GODSPEED.app/Contents/MacOS/OpenComputerUse __open-computer-use-app-agent" 2>/dev/null || true
+pkill -f "$DEST/Contents/MacOS/OpenComputerUse __open-computer-use-app-agent" 2>/dev/null || true
 if [ -e "$DEST" ]; then
   $LSR -u "$DEST" 2>/dev/null || true
   mv "$DEST" "$HOME/.Trash/GODSPEED old $(date +%Y%m%d-%H%M%S).app"
@@ -73,6 +77,6 @@ $LSR -u "$app" 2>/dev/null || true
 if [[ "${1:-}" != "--install-staged" ]]; then
   mv "$stage" "$HOME/.Trash/godspeed-build $(date +%Y%m%d-%H%M%S)"
 fi
-$LSR -f "$DEST"
+[[ "$DEST" == /Applications/* ]] && $LSR -f "$DEST"
 codesign -d -r- "$DEST" 2>&1 | grep designated
 echo "installed $DEST $(cat "$repo_root/VERSION")"

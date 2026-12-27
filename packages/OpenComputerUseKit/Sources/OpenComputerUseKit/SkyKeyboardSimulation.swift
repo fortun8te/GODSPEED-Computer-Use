@@ -314,6 +314,23 @@ enum SkyKeyboardDispatcher {
         }
     }
 
+    /// Types `letters` one key at a time and keeps the target focused until `settled` is true or `limit` has passed.
+    /// AppKit chooses the item of a closed popup button only after the typing pauses for about a second, and only
+    /// while the app still has the keyboard.
+    static func typeSelect(target: SkyKeyboardTarget, letters: String, limit: TimeInterval = 1.8,
+                           beforeKeys: () throws -> Void, settled: () -> Bool) throws -> Bool {
+        let delivery = NativeInputDelivery()
+        var chosen = false
+        try deliver(to: target, spi: .shared, delivery: delivery) { recipient in
+            try beforeKeys()
+            for letter in letters {
+                try InputSimulation.typeText(String(letter), pid: recipient, authenticated: true, delivery: delivery)
+            }
+            chosen = ComputerUseService.waitUntil(limit: limit) { settled() ? true : nil } ?? false
+        }
+        return chosen
+    }
+
     /// A keypad needs separate key events, but can reuse one target focus for a short group.
     static func typeKeypad(target: SkyKeyboardTarget, keys: String) throws {
         let delivery = NativeInputDelivery()

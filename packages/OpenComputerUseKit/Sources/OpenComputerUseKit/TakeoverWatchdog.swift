@@ -86,13 +86,14 @@ protocol PhysicalInputSource: AnyObject {
     func stop()
 }
 
-/// Off unless asked for: a watchdog that stops jobs has to be a choice.
+/// On unless switched off. It only watches while Godspeed itself holds the real pointer or keyboard focus, and it
+/// does nothing without the Input Monitoring permission.
 enum TakeoverWatchdog {
     static let environmentKey = "OPEN_COMPUTER_USE_TAKEOVER_WATCHDOG"
 
     static func isEnabled(environment: [String: String]) -> Bool {
         let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["1", "true", "yes", "on"].contains(raw ?? "")
+        return !["0", "false", "no", "off"].contains(raw ?? "")
     }
 }
 

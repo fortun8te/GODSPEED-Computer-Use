@@ -56,6 +56,41 @@ final class NativePageScrollTests: XCTestCase {
         XCTAssertLessThan(time, 0.55)
     }
 
+    func testARefusedPageButtonFallsBackToOneAbsolutePlace() throws {
+        for direction in ["down", "up"] {
+            var time = 0.0, presses = 0, places = [Double]()
+            try NativePageScroll(direction: direction).perform(count: 1, position: { places.last ?? 0.5 }, press: {
+                presses += 1
+                return .attributeUnsupported
+            }, place: { places.append($0); return .success }, pageFraction: { 0.2 },
+               now: { time }, pause: { time += $0 })
+            XCTAssertEqual(presses, 1)
+            XCTAssertEqual(places, [direction == "down" ? 0.7 : 0.3])
+            XCTAssertLessThan(time, 0.25)
+        }
+    }
+
+    func testOnlyARefusalThatMovedNothingMayPlaceTheBar() {
+        for response: AXError in [.success, .cannotComplete, .failure] {
+            var time = 0.0
+            XCTAssertThrowsError(try NativePageScroll(direction: "down").perform(count: 1, position: { 0.5 },
+                press: { response }, place: { _ in XCTFail("\(response.rawValue) may still act"); return .success },
+                pageFraction: { 0.2 }, now: { time }, pause: { time += $0 }))
+        }
+        var time = 0.0
+        XCTAssertNoThrow(try NativePageScroll(direction: "down").perform(count: 1, position: { time < 0.07 ? 0 : 0.13 },
+            press: { .actionUnsupported }, place: { _ in XCTFail("The press did move it"); return .success },
+            pageFraction: { 0.2 }, now: { time }, pause: { time += $0 }))
+    }
+
+    func testAPageKeepsATenthInSightAndNeverPassesTheEnd() throws {
+        XCTAssertEqual(try XCTUnwrap(NativePageScroll.pageFraction(visible: 100, content: 1000)), 0.1, accuracy: 0.0001)
+        XCTAssertEqual(NativePageScroll.pageFraction(visible: 100, content: 110), 1)
+        for (visible, content) in [(100.0, 100.0), (0, 50), (100, .infinity)] {
+            XCTAssertNil(NativePageScroll.pageFraction(visible: visible, content: content))
+        }
+    }
+
     func testPartialCancellationNeverUndoesAnAcknowledgement() {
         var time = 0.0, sends = 0
         XCTAssertThrowsError(try NativePageScroll(direction: "down").perform(count: 3, position: {

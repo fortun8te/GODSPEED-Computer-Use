@@ -13,7 +13,21 @@ struct NativePageScroll {
         direction == "left" || direction == "right" ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute
     }
 
+    /// How far one page moves the scroll bar, 0...1. A tenth of the old page stays in sight, as with Page Down.
+    static func pageFraction(visible: Double, content: Double) -> Double? {
+        guard visible > 0, content > visible, content.isFinite else { return nil }
+        return min(1, visible * 0.9 / (content - visible))
+    }
+
+    /// The app said it does not know this action. That is a refusal, unlike a timeout.
+    static func refused(_ response: AXError) -> Bool {
+        [.attributeUnsupported, .actionUnsupported, .notImplemented].contains(response)
+    }
+
+    /// `place` sets the bar to one absolute position. It is used only after a refusal that moved nothing, and because
+    /// it names a place and not a distance, a late answer to the first press cannot add a second page.
     func perform(count: Int, position: () throws -> Double?, press: () throws -> AXError,
+                 place: (Double) throws -> AXError = { _ in .attributeUnsupported }, pageFraction: () -> Double? = { nil },
                  now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                  pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) throws {
         var sent = 0
@@ -29,11 +43,12 @@ struct NativePageScroll {
                 guard (BrowserCallBudget.activeRemaining ?? 1) > 0 else {
                     throw ComputerUseError.notSent("The scroll time budget ended.")
                 }
-                let response = try press()
+                var response = try press()
                 // Some AppKit scroll areas move and then return actionUnsupported.
                 // Reconcile on this exact scrollbar before deciding, never by pressing again.
                 sent += 1
-                let end = now() + min(0.55, max(0, BrowserCallBudget.activeRemaining ?? 0.55))
+                var end = now() + min(0.55, max(0, BrowserCallBudget.activeRemaining ?? 0.55))
+                var fallbackAt = Self.refused(response) ? now() + 0.1 : .infinity
                 var previous = before, settled = false
                 while now() < end {
                     pause(min(0.035, max(0, end - now())))
@@ -45,6 +60,12 @@ struct NativePageScroll {
                         break
                     }
                     previous = next
+                    if next == before, now() >= fallbackAt {
+                        fallbackAt = .infinity
+                        guard let step = pageFraction() else { continue }
+                        response = try place(increasing ? min(1, before + step) : max(0, before - step))
+                        end = now() + min(0.55, max(0, BrowserCallBudget.activeRemaining ?? 0.55))
+                    }
                 }
                 guard settled else {
                     if response != .success {
