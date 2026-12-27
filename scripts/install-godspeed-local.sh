@@ -36,7 +36,7 @@ else
   OPEN_COMPUTER_USE_CODESIGN_KEYCHAIN="$KC" \
   OPEN_COMPUTER_USE_APP_OUTPUT_DIR="$stage" \
     nice -n 10 "$repo_root/scripts/build-open-computer-use-app.sh" --configuration release --arch native >"$LOG" 2>&1 \
-    || { grep -E "error:" "$LOG" | head -10; echo "build failed; see $LOG"; exit 1; }
+    || { grep -E "error:" "$LOG" | head -10 || true; echo "build failed; see $LOG" >&2; exit 1; }
   if grep -q "error: " "$LOG"; then grep -E "error: " "$LOG" | head -10; exit 1; fi
   app="$stage/GODSPEED.app"
   test -x "$app/Contents/MacOS/OpenComputerUse"
