@@ -1439,9 +1439,8 @@ extension ComputerUseToolDispatcher {
             let window = replayed?.window?.id ?? pinnedWindow ?? (try? validatedQueryWindowID(finalStep?.arguments["window_id"]))
                 ?? finalStep.flatMap { observedNativeRefWindow(in: $0.arguments) }
             let tab = try? Self.validatedBrowserTabID(finalStep?.arguments["tab_id"])
-            // The pin read was taken before input, on the same target. Incomplete trees still get a private read.
-            let before = pinObservation.flatMap { $0.canProveAbsence ? $0 : nil }
-                ?? ToolTelemetry.measure(.verify) {
+            // The pin read was taken before input, on the same target.
+            let before = pinObservation ?? ToolTelemetry.measure(.verify) {
                     completionObservation(step: finalStep, app: finalApp, window: window, tab: tab)
                 }
             completionBaseline = BatchCompletion(conditions: doneConditions, startedAt: startedOnDisk, before: before)
@@ -1614,6 +1613,27 @@ extension ComputerUseToolDispatcher {
 
             let isMutating = plannedStep.tool != "browser" && !BatchTool.readOnlyTools.contains(plannedStep.tool)
             let stepApp = (plannedStep.arguments["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            // The person came back to this window: wait until they pause, then look again before going on.
+            if isMutating, stepApp != nil,
+               !SharedWorkspace.accessibilityOnlyEligible(tool: plannedStep.tool, arguments: plannedStep.arguments) {
+                let waitBegan = clock.systemUptime
+                let pin = normalizedElementIndexArgument(plannedStep.arguments["window_id"]).flatMap(UInt32.init)
+                let pause = BrowserCallBudget.withDeadline(actionDeadline) {
+                    (try? waitForPerson(name: plannedStep.tool, arguments: plannedStep.arguments, pinnedWindowID: pin)) ?? .notNeeded
+                }
+                if pause == .sameAsBefore || pause == .changed {
+                    watchState = nil
+                    surfaceBaseline = nil
+                    ToolTelemetry.current?.add("person_pauses")
+                    lines.append("Waited \(Int((clock.systemUptime - waitBegan).rounded())) s for the person to pause in this window.")
+                }
+                if pause == .changed, SharedWorkspace.needsUnchangedWindow(tool: plannedStep.tool, arguments: plannedStep.arguments) {
+                    lines.append("\(SharedWorkspace.changedByPerson) Steps \(remainingNumbers(from: offset)) were not run.")
+                    stoppedForTime = true
+                    receipt.stop = .windowChanged
+                    break
+                }
+            }
             // The batch's numbers belong to the window it started in: stop before an element step that
             // would act on another window (a dialog the previous step opened itself is followed, not a stop).
             let elementStep = normalizedElementIndexArgument(plannedStep.arguments["element_index"]) != nil
@@ -2042,7 +2062,9 @@ extension ComputerUseToolDispatcher {
         }
         func temporalEvidence(using finalNative: BatchCompletion.Observation? = nil) -> BatchCompletion.Observation? {
             guard clock.systemUptime < deadline, let before = completionBaseline?.before else { return nil }
-            if let finalNative, finalNative.target == before.target, finalNative.canProveAbsence {
+            // The final read already is the state after the last step. A second read of the same window sees no
+            // more: when the window is covered, both say that they cannot prove something is gone.
+            if let finalNative, finalNative.target == before.target {
                 return finalNative
             }
             return completionObservation(step: lastAttemptedStep, app: lastApp, window: verificationWindow,
@@ -2281,7 +2303,7 @@ extension ComputerUseToolDispatcher {
                         ? (observation?.observedFields ?? []) : [],
                     directlyVerified: browserTextChecks.filter { $0.1 == observation?.browserEvidenceScope }.map(\.0)
                 )
-                let after = temporalEvidence(using: (automaticPin || pinArithmetic) ? observation?.nativeCompletion : nil)
+                let after = temporalEvidence(using: observation?.nativeCompletion)
                 if replayed != nil {
                     return recipeRun.checkReplay(evidence: evidence, baseline: completionBaseline, after: after)
                 }

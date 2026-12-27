@@ -250,7 +250,9 @@ struct OperationJournal: Sendable {
         }
         // Start on a new line even when the last writer died mid-append.
         try handle.write(contentsOf: Data([10]) + json + Data([10]))
-        try flushToDisk(handle.fileDescriptor)
+        // The intent must survive a power cut before anything is sent. An outcome need not: losing it
+        // leaves the operation unknown, which is the careful answer, and the next intent flushes it too.
+        if entry.phase == .intent { try flushToDisk(handle.fileDescriptor) }
         // A new file is only durable once its directory entry is durable too.
         if created { try syncDirectory() }
     }

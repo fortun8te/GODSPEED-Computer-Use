@@ -217,15 +217,15 @@ final class TakeoverWatchdogTests: XCTestCase {
         XCTAssertFalse(watchdog.isArmed)
     }
 
-    // MARK: Opt-in
+    // MARK: Switch
 
-    func testWatchdogIsOptIn() {
+    func testWatchdogRunsUnlessSwitchedOff() {
         let name = "OPEN_COMPUTER_USE_TAKEOVER_WATCHDOG"
-        XCTAssertFalse(TakeoverWatchdog.isEnabled(environment: [:]))
-        for value in ["1", "true", "YES", " On \n"] {
+        XCTAssertTrue(TakeoverWatchdog.isEnabled(environment: [:]))
+        for value in ["1", "true", "YES", " On \n", ""] {
             XCTAssertTrue(TakeoverWatchdog.isEnabled(environment: [name: value]), value)
         }
-        for value in ["", "0", "false", "off", "2", "enabled"] {
+        for value in ["0", "false", " OFF", "no"] {
             XCTAssertFalse(TakeoverWatchdog.isEnabled(environment: [name: value]), value)
         }
     }

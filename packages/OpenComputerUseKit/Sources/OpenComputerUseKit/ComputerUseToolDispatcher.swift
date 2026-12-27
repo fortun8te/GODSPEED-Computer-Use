@@ -802,7 +802,16 @@ public final class ComputerUseToolDispatcher {
         }
     }
 
+    func waitForPerson(name: String, arguments: [String: Any], pinnedWindowID: CGWindowID?) throws -> SharedWorkspace.Pause {
+        try SharedWorkspace.waitForPerson(tool: name, arguments: arguments, backgroundOnly: backgroundOnlyMode(),
+                                          pinnedWindowID: pinnedWindowID, observation: workspaceObservation)
+    }
+
     private func requireSharedWorkspace(name: String, arguments: [String: Any]) throws {
+        if try waitForPerson(name: name, arguments: arguments, pinnedWindowID: ComputerUseService.requiredWindowID) == .changed,
+           SharedWorkspace.needsUnchangedWindow(tool: name, arguments: arguments) {
+            throw ComputerUseError.notSent(SharedWorkspace.changedByPerson)
+        }
         try SharedWorkspace.requireAvailable(tool: name, arguments: arguments,
             backgroundOnly: backgroundOnlyMode(), pinnedWindowID: ComputerUseService.requiredWindowID,
             observation: workspaceObservation)

@@ -1211,8 +1211,9 @@ private struct TreeRenderer {
             hasWebArea = true
         }
         let subrole = stringValue(of: root, attribute: kAXSubroleAttribute)
-        if AXLabelAndStaleGuard.shouldSkipWindowChromeButtons(),
-           AXLabelAndStaleGuard.isWindowChromeButton(subrole: subrole) {
+        // The subrole is already known. Reading the process environment costs more, and this runs per element.
+        if AXLabelAndStaleGuard.isWindowChromeButton(subrole: subrole),
+           AXLabelAndStaleGuard.shouldSkipWindowChromeButtons() {
             return
         }
         let baseRoleText = roleDescription(of: root, role: role, subrole: subrole)

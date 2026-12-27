@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -11,6 +12,10 @@ enum SharedWorkspace {
         var targetPID: (String) -> pid_t?
         var foregroundPID: () throws -> pid_t
         var focusedWindowID: (pid_t) -> CGWindowID?
+        /// How long a step may wait for the person to pause. Zero refuses at once.
+        var longestPause: TimeInterval = 0
+        var place: (pid_t) -> Place = { _ in Place() }
+        var pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
 
         static var system: Observation {
             Observation(
@@ -18,10 +23,59 @@ enum SharedWorkspace {
                 idleThreshold: { FocusBorrowController.userIdleNeeded },
                 targetPID: { (try? AppDiscovery.resolveRunning($0))?.pid },
                 foregroundPID: ForegroundApplication.pid,
-                focusedWindowID: { UserKeyWindow.focusedWindowID(pid: $0, spi: .shared) }
+                focusedWindowID: { UserKeyWindow.focusedWindowID(pid: $0, spi: .shared) },
+                longestPause: 20,
+                place: { Place(window: UserKeyWindow.focusedWindowID(pid: $0, spi: .shared),
+                               focus: ComputerUseService.currentInputFocus(pid: $0)) }
             )
         }
     }
+
+    /// Where the keyboard is in an app, and what that field holds.
+    struct Place: Equatable {
+        var window: CGWindowID?
+        var focus: AXUIElement?
+        var value: String?
+
+        init(window: CGWindowID? = nil, focus: AXUIElement? = nil) {
+            self.window = window
+            self.focus = focus
+            var raw: CFTypeRef?
+            if let focus, AXUIElementCopyAttributeValue(focus, kAXValueAttribute as CFString, &raw) == .success { value = raw as? String }
+        }
+    }
+
+    enum Pause: Equatable { case notNeeded, sameAsBefore, changed, stillBusy }
+
+    /// The person works in the window this step needs. Their hands come first: wait until they pause, then look
+    /// whether the window is still as it was. Nothing is sent or read from the window's contents while waiting.
+    static func waitForPerson(tool: String, arguments: [String: Any], backgroundOnly: Bool, pinnedWindowID: CGWindowID?,
+                              observation: Observation, now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> Pause {
+        func busy() -> Bool {
+            decide(tool: tool, arguments: arguments, backgroundOnly: backgroundOnly,
+                   pinnedWindowID: pinnedWindowID, observation: observation) == .yield(unknownForeground: false)
+        }
+        guard observation.longestPause > 0, !accessibilityOnly, busy(),
+              let app = arguments["app"] as? String, let pid = observation.targetPID(app) else { return .notNeeded }
+        let before = observation.place(pid)
+        // Two seconds stay for the step itself.
+        let end = now() + min(observation.longestPause, (RequestDeadline.remaining ?? .infinity) - 2)
+        while now() < end {
+            try RequestCancellation.check(delivery: .notSent)
+            observation.pause(0.25)
+            if !busy() { return observation.place(pid) == before ? .sameAsBefore : .changed }
+        }
+        return .stillBusy
+    }
+
+    /// A step with a visible name or a menu path is looked up again when it runs. Numbers, coordinates and loose
+    /// keys mean the window as it was before the person touched it.
+    static func needsUnchangedWindow(tool: String, arguments: [String: Any]) -> Bool {
+        !["press_menu", "open", "save_as"].contains(tool)
+            && (arguments["label"] == nil && arguments["labels"] == nil || arguments["element_index"] != nil)
+    }
+
+    static let changedByPerson = "Nothing was sent: the person used this window in the meantime and has now paused. Read the window again, then continue."
 
     private static let mutatingTools: Set<String> = [
         "click", "hover", "perform_secondary_action", "scroll", "scroll_into_view", "drag", "gesture",

@@ -11,7 +11,7 @@ public struct ParallelNativeTarget: Sendable {
     @TaskLocal static var current: ParallelNativeTarget?
 
     public static func resolve(_ bundleID: String) -> Self? {
-        guard let app = AppDiscovery.singleRunningBundle(bundleID), let launch = app.processLaunchDate,
+        guard let app = AppDiscovery.singleRunningBundle(bundleID, fresh: true), let launch = app.processLaunchDate,
               let identifier = app.bundleIdentifier else { return nil }
         return Self(pid: app.pid, bundleID: identifier, launch: launch)
     }
@@ -267,13 +267,38 @@ enum AppDiscovery {
                                     pid: app.processIdentifier, runningApplication: app)
     }
 
-    fileprivate static func singleRunningBundle(_ query: String) -> RunningAppDescriptor? {
+    static func singleRunningBundle(_ query: String, fresh: Bool = false) -> RunningAppDescriptor? {
         guard isBundleIdentifierQuery(query) else { return nil }
+        if !fresh, let recent = RecentApp.find(query) { return recent }
         let exact = NSRunningApplication.runningApplications(withBundleIdentifier: query)
             .filter { !$0.isTerminated && $0.bundleIdentifier?.caseInsensitiveCompare(query) == .orderedSame }
         guard exact.count == 1, let app = exact.first else { return nil }
-        return RunningAppDescriptor(name: appName(app), bundleIdentifier: app.bundleIdentifier,
-                                    pid: resolvedPID(for: app), runningApplication: app)
+        let descriptor = RunningAppDescriptor(name: appName(app), bundleIdentifier: app.bundleIdentifier,
+                                              pid: resolvedPID(for: app), runningApplication: app)
+        RecentApp.remember(descriptor, for: query)
+        return descriptor
+    }
+
+    /// One step asks for the same app about eight times. A found app is reused for a quarter of a second
+    /// while it runs, so a second copy or a restart is still seen by the next step. Nothing found is never kept.
+    enum RecentApp {
+        static let lifetime: TimeInterval = 0.25
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var last: (query: String, app: RunningAppDescriptor, at: TimeInterval)?
+
+        static func find(_ query: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> RunningAppDescriptor? {
+            lock.withLock {
+                guard let last, last.query == query, now - last.at < lifetime,
+                      !last.app.runningApplication.isTerminated, kill(last.app.pid, 0) == 0 else { return nil }
+                return last.app
+            }
+        }
+
+        static func remember(_ app: RunningAppDescriptor, for query: String,
+                             now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+            guard app.pid > 0, app.pid == app.runningApplication.processIdentifier else { return }
+            lock.withLock { last = (query, app, now) }
+        }
     }
 
     static func resolve(_ query: String) throws -> RunningAppDescriptor {

@@ -1240,8 +1240,10 @@ public final class ComputerUseService {
                     allowMenuEquivalent: false
                 )
             } else {
-                guard try performAXClickSequence(on: record, snapshot: snapshot, button: button, clickCount: clickCount,
-                                                 includeNearbyHitTesting: false, allowActivationFallback: false) else {
+                let pressed = try performAXClickSequence(on: record, snapshot: snapshot, button: button, clickCount: clickCount,
+                                                         includeNearbyHitTesting: false, allowActivationFallback: false)
+                guard try pressed || (!strict && requestedMethod == .auto && button == .left && clickCount == 1
+                                      && clickControlWithoutActions(record, elementIndex: elementIndex, snapshot: snapshot)) else {
                     throw ComputerUseError.notSent("The observed control could not be clicked through accessibility.")
                 }
                 moveVisualCursor(to: target)
@@ -1692,6 +1694,20 @@ public final class ComputerUseService {
             }
             try RequestDeadline.check()
             return AXUIElementPerformAction(button, kAXPressAction as CFString)
+        }, place: { target in
+            guard isSettable(element: bar, attribute: kAXValueAttribute) else { return .attributeUnsupported }
+            try validate()
+            try RequestDeadline.check()
+            return AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: target))
+        }, pageFraction: {
+            var contents: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(area, kAXContentsAttribute as CFString, &contents) == .success,
+                  let content = (contents as? [AXUIElement])?.first,
+                  let bounds = snapshot.windowBounds, let view = localFrame(of: area, windowBounds: bounds),
+                  let whole = localFrame(of: content, windowBounds: bounds) else { return nil }
+            let vertical = page.attribute == kAXVerticalScrollBarAttribute
+            return NativePageScroll.pageFraction(visible: vertical ? view.height : view.width,
+                                                 content: vertical ? whole.height : whole.width)
         })
         return true
     }
@@ -1899,7 +1915,10 @@ public final class ComputerUseService {
         guard result == .success else {
             throw ComputerUseError.stateUnavailable("AXScrollToVisible returned \(result.rawValue). Check the window before retrying.")
         }
-        Thread.sleep(forTimeInterval: 0.15)
+        // Done as soon as the control is there; a slow page gets longer than the fixed wait it had.
+        _ = ReadinessPoll.first(timeout: 0.4, interval: 0.03, pid: snapshot.app.pid) {
+            nativeFrameIsInView(element, snapshot: snapshot) ? true : nil
+        }
         try validateWindow()
         guard nativeFrameIsInView(element, snapshot: snapshot) else {
             throw ComputerUseError.stateUnavailable("The app accepted the scroll. The control could not be confirmed in view.")
@@ -2550,7 +2569,7 @@ public final class ComputerUseService {
         return (value as! AXUIElement)
     }
 
-    private static func currentInputFocus(pid: pid_t, requireModal: Bool = false) -> AXUIElement? {
+    static func currentInputFocus(pid: pid_t, requireModal: Bool = false) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, AppTiming.messagingTimeout(pid: pid, fixed: 0.2))
         let appFocus = elementAttribute(app, kAXFocusedUIElementAttribute)
@@ -3214,6 +3233,9 @@ public final class ComputerUseService {
         // check with an error). A text field is then filled the way a person does it: focus, select all, type.
         let settable = (try? isSettableForSetValue(element: element, attribute: kAXValueAttribute)) ?? false
         guard settable else {
+            if record.role == kAXPopUpButtonRole as String {
+                return try choosePopUpItem(value, element: element, record: record, snapshot: snapshot, elementIndex: elementIndex)
+            }
             if Self.expectedSetValue != nil { throw ComputerUseError.notSent("The checked field does not support direct value writes.") }
             if StrictBackground.enabled() {
                 throw ComputerUseError.backgroundUnsupported("This field cannot be set without focusing it and sending keys.")
@@ -3275,6 +3297,40 @@ public final class ComputerUseService {
             let result = try actionResult(for: query)
             return result.replacingContent(result.content, deliveryState: delivery)
         }
+    }
+
+    /// Picks an item of a closed popup button the way a keyboard user does: focus it and type the start of the name.
+    /// The menu never opens, so nothing appears on screen. The button's own value decides whether it worked.
+    private func choosePopUpItem(_ value: String, element: AXUIElement, record: ElementRecord,
+                                 snapshot: AppSnapshot, elementIndex: String) throws -> ToolCallResult {
+        let read = { self.stringValue(of: element, attribute: kAXValueAttribute) }
+        if let expected = Self.expectedSetValue, read() != expected {
+            throw ComputerUseError.notSent("The popup button no longer shows the expected item. Nothing was sent.")
+        }
+        if read() == value { return .text("Already \(value). No input needed.", deliveryState: .notSent) }
+        try refuseDisabledControl(record, elementIndex: elementIndex)
+        guard let letters = PopUpTypeSelect.letters(for: value) else {
+            throw ComputerUseError.notSent("This item's name cannot be typed. Click the popup button, then the item.")
+        }
+        guard !StrictBackground.enabled(), !SharedWorkspace.accessibilityOnly, let windowID = snapshot.targetWindowID,
+              SkyLightSPI.shared.capability.isAvailable else {
+            throw ComputerUseError.backgroundUnsupported("This popup button needs keys, which are not allowed here.")
+        }
+        let target = visualCursorTarget(for: record, snapshot: snapshot)
+        moveVisualCursor(to: target)
+        defer { settleVisualCursor(at: target) }
+        let pid = snapshot.app.pid
+        let chosen = try SkyKeyboardDispatcher.typeSelect(target: SkyKeyboardTarget(windowID: windowID, pid: pid), letters: letters, beforeKeys: {
+            guard Self.moveFocus(to: element, confirmed: {
+                Self.currentInputFocus(pid: pid).map { CFEqual($0, element) } ?? false
+            }) else {
+                throw ComputerUseError.notSent("This popup button does not take the keyboard. Click it, then click the item.")
+            }
+        }, settled: { read() == value })
+        guard chosen else {
+            throw ComputerUseError.acknowledged("The popup button shows \(read().map { "\"\($0)\"" } ?? "no value") instead of \"\(value)\". Read the window, then click the popup button and the item.")
+        }
+        return try Self.verifiedSetValueResult(verified: true) { try actionResult(for: snapshot.app.bundleIdentifier ?? snapshot.app.name) }
     }
 
     static func verifiedSetValueResult(verified: Bool, readBack: () throws -> ToolCallResult) rethrows -> ToolCallResult {
@@ -4159,6 +4215,12 @@ public final class ComputerUseService {
                 return true
             }
 
+            // On a text field AXConfirm is the Return key, not a click: it submitted the form or did nothing,
+            // answered ok, and the text typed next went into whichever field had the focus before.
+            if Self.typingRoles.contains(SmartSteps.roleKey(stringValue(of: element, attribute: kAXRoleAttribute))) {
+                return try focusTextField(element)
+            }
+
             if try performAction(named: kAXConfirmAction as String, on: element, availableActions: record.rawActions, repeatCount: clickCount) {
                 return true
             }
@@ -4175,6 +4237,27 @@ public final class ComputerUseService {
         }
 
         return false
+    }
+
+    /// A click on a text field puts the insertion point there. True only when the app itself reports the focus
+    /// inside this field afterwards. Changing the focus is not allowed while the person works in this app.
+    private func focusTextField(_ element: AXUIElement) throws -> Bool {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success else { return false }
+        let holdsFocus = { Self.currentInputFocus(pid: pid).map { Self.focus($0, isWithin: element) } ?? false }
+        if holdsFocus() { return true }
+        guard !SharedWorkspace.accessibilityOnly else {
+            throw ComputerUseError.backgroundUnsupported("Nothing was sent: the person is working in this window, so its insertion point was not moved. Use set_value for this field, or retry after they pause.")
+        }
+        guard !StrictBackground.enabled() else { return false }
+        try requireUsableComputerUseSession()
+        return Self.moveFocus(to: element, confirmed: holdsFocus)
+    }
+
+    /// Web views report a new focus a little later than native fields, so the answer is awaited, not assumed.
+    private static func moveFocus(to element: AXUIElement, confirmed: () -> Bool) -> Bool {
+        guard AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { return false }
+        return waitUntil(limit: 0.3) { confirmed() ? true : nil } ?? false
     }
 
     private static func isSelectedRadioButton(_ record: ElementRecord) -> Bool {
@@ -4250,7 +4333,13 @@ public final class ComputerUseService {
         guard try clickAttributeWasSet(result, attribute: kAXSelectedChildrenAttribute) else {
             return false
         }
-        pauseBeforeReadBack(0.15)
+        // The list says itself when the item is selected; only a list that says nothing takes the full wait.
+        _ = ReadinessPoll.first(timeout: 0.15, interval: 0.02) { () -> Bool? in
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(target.list, kAXSelectedChildrenAttribute as CFString, &value) == .success,
+                  let chosen = value as? [AXUIElement], chosen.contains(where: { CFEqual($0, target.item) }) else { return nil }
+            return true
+        }
         return true
     }
 
@@ -4293,8 +4382,7 @@ public final class ComputerUseService {
         if !isSelected(), isSettable(element: row, attribute: kAXSelectedAttribute) {
             _ = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
         }
-        pauseBeforeReadBack(0.1)
-        return isSelected()
+        return ReadinessPoll.first(timeout: 0.1, interval: 0.02) { isSelected() ? true : nil } ?? isSelected()
     }
 
     private func selectableListItem(containing element: AXUIElement) -> (list: AXUIElement, item: AXUIElement)? {
@@ -4494,15 +4582,10 @@ public final class ComputerUseService {
         guard Self.typingRoles.contains(SmartSteps.roleKey(record.role)),
               !isSecureTextField(subrole: stringValue(of: element, attribute: kAXSubroleAttribute)),
               Self.isFocusableTextTarget(element) || Self.isEditableTextTarget(element),
-              AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+              Self.moveFocus(to: element, confirmed: {
+                  Self.currentInputFocus(pid: pid).map { Self.focus($0, isWithin: element) } ?? false
+              })
         else { return nil }
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.3
-        var focused = false
-        repeat {
-            Thread.sleep(forTimeInterval: 0.03)
-            if let now = Self.currentInputFocus(pid: pid), Self.focus(now, isWithin: element) { focused = true }
-        } while !focused && ProcessInfo.processInfo.systemUptime < deadline
-        guard focused else { return nil }
         // The whole value is read back from this field. Text that was added to the old value instead of
         // replacing it is a verification failure, never a success with a note.
         let result = try typeText(app: query, text: value, keyMethod: .auto, replace: true, verifying: element, tool: "set_value")
@@ -5451,6 +5534,28 @@ public final class ComputerUseService {
         }
     }
 
+    /// Some links and drawn buttons are listed without a single action, so only a real click opens them.
+    /// It goes to the window in the background, and only when the app confirms that this very control is at that point.
+    private func clickControlWithoutActions(_ record: ElementRecord, elementIndex: String, snapshot: AppSnapshot) throws -> Bool {
+        guard Self.requiredRefGeneration == nil, !SharedWorkspace.accessibilityOnly, let element = record.element,
+              Self.clickableWithoutActions(role: stringValue(of: element, attribute: kAXRoleAttribute), actions: copyActions(for: element)),
+              !Self.isInsideWebArea(element), SkyLightSPI.shared.capability.isAvailable, let bounds = snapshot.windowBounds,
+              let frame = localFrame(of: element, windowBounds: bounds), !frame.isEmpty,
+              CGRect(origin: .zero, size: bounds.size).contains(frame) else { return false }
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        guard let hit = try hitTestElement(at: center, in: snapshot)?.element, Self.focus(hit, isWithin: element) else { return false }
+        try performExplicitMouseClick(method: .skyClick, at: try windowPointToGlobalPoint(snapshot: snapshot, point: center),
+                                      windowPoint: center, button: .left, clickCount: 1,
+                                      targetDescription: "element_index=\(elementIndex)", snapshot: snapshot)
+        return true
+    }
+
+    /// `actions` is nil when the app did not answer: then nothing is known, and nothing is clicked.
+    static func clickableWithoutActions(role: String?, actions: [String]?) -> Bool {
+        guard let role, let actions else { return false }
+        return actions.isEmpty && ["AXLink", "AXButton", "AXImage"].contains(role)
+    }
+
     /// A click addressed to a window lands under a menu or dropdown the app shows on top of it.
     private func requireNoPopup(over point: CGPoint, snapshot: AppSnapshot) throws {
         guard let target = snapshot.targetWindowID,
@@ -5557,14 +5662,9 @@ extension ComputerUseService {
             editable = candidates.filter(Self.isFocusableTextTarget)
         }
         guard editable.count == 1, let field = editable.first else { return false }
-        guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { return false }
-        // Web views report the new focus a little later than native fields.
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.3
-        repeat {
-            Thread.sleep(forTimeInterval: 0.03)
-            if let now = Self.currentInputFocus(pid: snapshot.app.pid), Self.focus(now, isWithin: field) { return true }
-        } while ProcessInfo.processInfo.systemUptime < deadline
-        return false
+        return Self.moveFocus(to: field, confirmed: {
+            Self.currentInputFocus(pid: snapshot.app.pid).map { Self.focus($0, isWithin: field) } ?? false
+        })
     }
 
     /// The focused element is the field itself or sits inside it (a contenteditable's inner paragraph).

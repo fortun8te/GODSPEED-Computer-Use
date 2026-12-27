@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import XCTest
 @testable import OpenComputerUseKit
@@ -139,6 +140,38 @@ final class OperationJournalTests: XCTestCase {
             _ = try journal.begin(tool: "click", requestID: UUID())
             XCTAssertEqual(log.all, [.fullSync, .directory, .fullSync])
         }
+    }
+
+    func testOutcomeIsReadableAtOnceWithoutItsOwnDiskFlush() throws {
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func add() { lock.withLock { value += 1 } }
+            var now: Int { lock.withLock { value } }
+        }
+        try withJournal { base in
+            let flushes = Count()
+            var journal = base
+            journal.onFlush = { if $0 == .fullSync { flushes.add() } }
+            _ = try journal.record(tool: "click", requestID: UUID()) {
+                XCTAssertEqual(flushes.now, 1, "the intent must be on disk before anything is sent")
+                return .text("clicked")
+            }
+            XCTAssertEqual(flushes.now, 1)
+            XCTAssertEqual(try journal.recoveredEntries().filter { $0.phase == .intent }.count, 0)
+        }
+    }
+
+    func testAFoundAppIsReusedBrieflyAndForgottenAfterwards() throws {
+        let running = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
+            $0.processIdentifier > 0 && !$0.isTerminated && kill($0.processIdentifier, 0) == 0
+        })
+        let app = RunningAppDescriptor(name: "Example", bundleIdentifier: "com.example.recent",
+                                       pid: running.processIdentifier, runningApplication: running)
+        AppDiscovery.RecentApp.remember(app, for: "com.example.recent", now: 100)
+        XCTAssertEqual(AppDiscovery.RecentApp.find("com.example.recent", now: 100.1)?.pid, app.pid)
+        XCTAssertNil(AppDiscovery.RecentApp.find("com.example.other", now: 100.1))
+        XCTAssertNil(AppDiscovery.RecentApp.find("com.example.recent", now: 100.3))
     }
 
     func testRotationKeepsOnlyUnfinishedIntentsAndStaysBounded() throws {
