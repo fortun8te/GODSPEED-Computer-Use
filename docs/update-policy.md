@@ -18,7 +18,7 @@ All of these must hold, in this order:
 4. The [task set](task-set.md) runs three times on the installed copy and three times on the new one. No job may pass less often, nothing may be disturbed, and the time may grow by at most 10%.
 5. The installed copy is kept, and its signature is checked again before anything is replaced.
 
-After the install it checks the version, the signature, the permissions and one real click. If any of these fails, the old copy goes back, is checked the same way, and the owner hears it once. The failed version is not tried again. A version that only measured worse gets two more days, because one bad measurement can be bad luck.
+After the install it checks the version, the signature, the permissions and one real click. If any of these fails, the old copy goes back, is checked the same way, and the owner hears it once. The failed version is not tried again. What is about to be replaced is written down first. If the run is stopped in between, by its time limit or a power cut, the next run puts the old copy back, checks it and says so; when the app is missing it does not wait for a quiet moment. No install starts later than 15 minutes into the run. A version that only measured worse gets two more days, because one bad measurement can be bad luck.
 
 If the moment is not right, it says `HOLD`, changes nothing and tries again the next day. `scripts/godspeed_autoupdate.py status` shows what is installed, waiting and refused.
 

@@ -8,6 +8,7 @@
 In order: newer version, same signature requirement, nobody at the Mac and nothing being controlled, the task set
 on the installed copy and on the new one (no job worse, zero disturbances, at most 10% slower), keep the old copy,
 install, then check version, permissions and one smoke task. Any failure after the install puts the old copy back.
+What it is about to replace is written down first, so a run that is stopped halfway is undone by the next one.
 No model is called and nothing keeps running. See docs/update-policy.md.
 
 For tests: run --dest DIR --state DIR --candidate APP works on another folder and never touches the live apps.
@@ -40,6 +41,8 @@ AWAY_S = 600       # nobody touched the Mac
 UNUSED_S = 600     # no agent controlled anything
 RUNS = 3
 STRIKES = 3        # a measured refusal may be bad luck, so it gets three separate days
+LATEST_S = 900     # no install later than this after the start: the night job is stopped after 25 minutes
+BEGAN = time.monotonic()
 
 
 class Hold(Exception):
@@ -269,7 +272,7 @@ def measure(app, *, runs=RUNS, sentinel=True, jobs=None):
         command += ["--jobs", ",".join(jobs)] if jobs else []
         command += [] if sentinel else ["--no-sentinel"]
         try:
-            done = sh(*command, timeout=900)
+            done = sh(*command, timeout=180 if jobs else 900)
         except subprocess.TimeoutExpired:
             raise Refused("the task set never finished")
         if not out.exists():
@@ -346,6 +349,32 @@ def verify_installed(product, wanted, measure):
     return "" if smoke["solved"] else "it could not do one simple click"
 
 
+def recover(product, folder, *, moment=right_moment, measure=measure, tell=lambda *_: None):
+    """An earlier run was stopped between taking the old copy away and proving the new one. Returns a line, or None."""
+    book = Book(folder)
+    entry = book.data.get("replacing")
+    if not entry or entry["key"] != product.key:
+        return None
+    kept, wanted = Path(entry["kept"]), tuple(entry["was"])
+    if product.app.exists():
+        moment()  # it opens, so it can wait until nobody is here
+    # With the app gone there is nothing to read the requirement from; it was noted while the app was whole.
+    product.requirement = entry["requirement"]
+    wrong = "the kept copy is missing" if not kept.exists() else product.signed(kept)
+    if not wrong:
+        if not product.app.exists() or fingerprint(product.app) != fingerprint(kept):
+            product.install(kept)
+        wrong = verify_installed(product, wanted, measure)
+    line = "The update to {} was stopped halfway. {}".format(
+        entry["name"], "{} is back and works.".format(entry["from"]) if not wrong
+        else "Putting {} back did not work: {}.".format(entry["from"], wrong))
+    if not wrong:
+        del book.data["replacing"]
+        book.strike(entry["mark"], entry["name"], "it was stopped before it was proven", False)
+    tell(product.title + " update undone", line, entry["mark"])
+    return line
+
+
 def attempt(product, folder, *, candidate=None, moment=right_moment, measure=measure, sentinel=True, tell=lambda *_: None):
     """One product, once. Returns the line to print."""
     book, offered = Book(folder), folder / "candidate" / product.bundle
@@ -379,18 +408,28 @@ def attempt(product, folder, *, candidate=None, moment=right_moment, measure=mea
                 tell(product.title + " update refused", "{} was not installed: {}".format(name, refusal), mark)
             return "{} refused: {}. {} stays.".format(name, refusal, spoken(product.app))
 
+        if time.monotonic() - BEGAN > LATEST_S:
+            raise Hold("measuring took too long to still install tonight")
         kept, wanted, old = folder / "previous" / product.bundle, version(found), spoken(product.app)
         clone(product.app, kept)
         if product.signed(kept):
             raise RuntimeError("the copy of the installed version is damaged, so nothing was replaced")
+        book.data["replacing"] = {"key": product.key, "mark": mark, "name": name, "from": old, "was": installed,
+                                  "kept": str(kept), "requirement": product.requirement}
+        book.save()
         try:
             product.install(found)
             wrong = verify_installed(product, wanted, measure)
         except Exception as error:  # whatever went wrong, the old copy goes back
             wrong = str(error)[:200] or type(error).__name__
+        except BaseException:  # stopped from outside: seconds are left, so only the copy; the next run checks it
+            product.install(kept)
+            raise
         if wrong:
             product.install(kept)
             still = verify_installed(product, installed, measure)
+            if not still:
+                del book.data["replacing"]
             book.strike(mark, name, "worked before the install, then " + wrong, True)
             line = "{} did not work after the install ({}). {}".format(
                 name, wrong, "{} is back and works.".format(old) if not still
@@ -399,6 +438,7 @@ def attempt(product, folder, *, candidate=None, moment=right_moment, measure=mea
             return line
         if offered.exists():
             shutil.rmtree(offered)
+        del book.data["replacing"]
         book.data["last"] = {"name": name, "from": old, "day": time.strftime("%Y-%m-%d %H:%M"), "kept": str(kept)}
         book.save()
         total = lambda report: sum(job["median_ms"] for job in report["jobs"].values())
@@ -462,13 +502,16 @@ def main(argv=None):
         with alone(options.state):
             for key in options.product or ["cua", "godspeed"]:
                 product = PRODUCTS[key](options.dest)
-                if not product.app.exists():
-                    continue
+                ways = {"moment": (lambda: None) if options.unwatched else right_moment,
+                        "tell": (lambda *_: None) if trial else notify}
                 try:
-                    line = attempt(product, options.state, candidate=options.candidate,
-                                   moment=(lambda: None) if options.unwatched else right_moment,
-                                   sentinel=not options.unwatched, tell=(lambda *_: None) if trial else notify)
-                    undone = undone or "after the install" in line
+                    line = recover(product, options.state, **ways)
+                    if not line and not product.app.exists():
+                        print("{} is not installed.".format(product.title))
+                        continue
+                    line = line or attempt(product, options.state, candidate=options.candidate,
+                                           sentinel=not options.unwatched, **ways)
+                    undone = undone or "after the install" in line or "stopped halfway" in line
                     print(line)
                 except Hold as reason:
                     print("{}: HOLD, {}. Nothing changed.".format(product.title, reason))

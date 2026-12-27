@@ -3,9 +3,9 @@
 ## Unreleased
 
 - Add a [task set](docs/task-set.md): twelve jobs on a practice window, scored from what the window really contains. A driver that does nothing and one that claims success too early both fail it.
-- Add a careful updater for Cua Driver and Godspeed (`scripts/godspeed_autoupdate.py`). It installs a newer version only when the signature matches, nobody is at the Mac and the task set is not worse. Any failure afterwards puts the old copy back. See [Update policy](docs/update-policy.md).
+- Add a careful updater for Cua Driver and Godspeed (`scripts/godspeed_autoupdate.py`). It installs a newer version only when the signature matches, nobody is at the Mac and the task set is not worse. Any failure afterwards puts the old copy back, also when the run itself is stopped halfway. See [Update policy](docs/update-policy.md).
 - Click a text field, open a link that offers no action, choose an item in a closed pop-up button by name, and finish a page scroll in a view that only takes a scroll bar position. The task set went from 7 to 12 of 12 jobs.
-- Wait while the person uses the same window, for at most 20 seconds, then look again and go on. If the window changed in the meantime, steps that depend on a position stop with `WINDOW_CHANGED`.
+- Wait while the person uses the same window, for at most 20 seconds, then look again and go on. If the window changed in the meantime, steps that depend on a position or write into a field stop with `WINDOW_CHANGED`.
 - Turn the takeover watchdog on by default. `OPEN_COMPUTER_USE_TAKEOVER_WATCHDOG=0` turns it off.
 - Read a window once instead of twice after the last step of a batch with a `window_id`, and end three fixed waits as soon as the control reacts.
 - Do less around each step: flush only the intent to disk (a lost outcome already reads as unknown), look the target app up once per step instead of about eight times, and read the environment once per element less. The eight jobs both versions finish took 12% less time over nine runs.

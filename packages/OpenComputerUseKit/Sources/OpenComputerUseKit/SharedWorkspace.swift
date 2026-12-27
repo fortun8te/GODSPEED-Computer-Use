@@ -69,9 +69,11 @@ enum SharedWorkspace {
     }
 
     /// A step with a visible name or a menu path is looked up again when it runs. Numbers, coordinates and loose
-    /// keys mean the window as it was before the person touched it.
+    /// keys mean the window as it was before the person touched it. So does writing into a field, named or not:
+    /// the person may just have typed there.
     static func needsUnchangedWindow(tool: String, arguments: [String: Any]) -> Bool {
-        !["press_menu", "open", "save_as"].contains(tool)
+        if ["set_value", "type_text", "select_text", "press_key"].contains(tool) { return true }
+        return !["press_menu", "open", "save_as"].contains(tool)
             && (arguments["label"] == nil && arguments["labels"] == nil || arguments["element_index"] != nil)
     }
 

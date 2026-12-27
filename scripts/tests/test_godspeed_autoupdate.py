@@ -133,6 +133,68 @@ class UpdateTests(unittest.TestCase):
         self.assertIn("is back and works", self.run_once())
         self.assertEqual(self.installed(), 10)
 
+    def recover(self, product=None, moment=lambda: None):
+        return update.recover(product or self.product, self.folder, measure=self.measure, moment=moment,
+                              tell=lambda *a: self.told.append(a))
+
+    def stopped_while_checking(self):
+        self.offer("1.0.0", 11)
+        good = self.measure
+
+        def measure(app, **options):
+            if options.get("jobs"):
+                raise SystemExit(143)
+            return good(app, **options)
+        self.measure = measure
+        with self.assertRaises(SystemExit):
+            self.run_once()
+        self.measure = good
+
+    def test_stopped_during_the_check_puts_the_old_copy_back_and_says_so(self):
+        self.stopped_while_checking()
+        self.assertEqual(self.installed(), 10)
+        self.assertIn("is back and works", self.recover())
+        self.assertEqual((self.installed(), len(self.told)), (10, 1))
+        self.assertIsNone(self.recover())
+        self.assertIn("installed, replacing", self.run_once())
+
+    def test_killed_with_the_app_gone_is_repaired_by_the_next_run(self):
+        def install(app):
+            shutil.rmtree(self.product.app)
+            raise SystemExit(143)
+        real, self.product.install = self.product.install, install
+        self.offer("1.0.0", 11)
+        with self.assertRaises((SystemExit, OSError)):
+            self.run_once()
+        self.assertFalse(self.product.app.exists())
+        self.product.install = real
+        self.product.requirement = "never"  # what Godspeed reads from an app that is not there
+        # Someone at the Mac is no reason to leave them without the app.
+        self.assertIn("is back and works", self.recover(moment=lambda: self.fail("must not wait")))
+        self.assertEqual((self.installed(), len(self.told)), (10, 1))
+        self.assertIsNone(self.product.requirement)
+
+    def test_an_unproven_copy_waits_until_nobody_is_here(self):
+        self.stopped_while_checking()
+
+        def moment(): raise update.Hold("someone is here")
+        with self.assertRaises(update.Hold):
+            self.recover(moment=moment)
+        self.assertIn("is back and works", self.recover())
+
+    def test_three_stops_close_the_candidate(self):
+        for _ in range(3):
+            self.stopped_while_checking()
+            self.recover()
+        self.offer("1.0.0", 11)
+        self.assertIn("refused before", self.run_once())
+
+    def test_no_install_when_measuring_took_too_long(self):
+        self.offer("1.0.0", 11)
+        with patch.object(update, "BEGAN", update.time.monotonic() - 901), self.assertRaises(update.Hold):
+            self.run_once()
+        self.assertEqual(self.installed(), 10)
+
     def test_a_person_or_a_busy_agent_means_not_now(self):
         def moment(): raise update.Hold("someone is here")
         self.offer("1.0.0", 11)

@@ -75,7 +75,8 @@ final class SharedWorkspaceTests: XCTestCase {
 
     func testOnlyNamedStepsSurviveAChangedWindow() {
         for (tool, arguments) in [("type_text", ["text": "x"]), ("press_key", ["key": "a"]), ("click", ["x": 1, "y": 1]),
-                                  ("scroll", ["element_index": "4"]), ("click", ["label": "Save", "element_index": "4"])] as [(String, [String: Any])] {
+                                  ("scroll", ["element_index": "4"]), ("click", ["label": "Save", "element_index": "4"]),
+                                  ("set_value", ["label": "Note", "value": "x"]), ("select_text", ["label": "Note", "text": "x"])] as [(String, [String: Any])] {
             XCTAssertTrue(SharedWorkspace.needsUnchangedWindow(tool: tool, arguments: arguments), tool)
         }
         for (tool, arguments) in [("scroll", ["label": "List"]), ("press_menu", ["path": "File > Save"])] as [(String, [String: Any])] {
