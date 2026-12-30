@@ -836,6 +836,8 @@ private final class PeekResults: @unchecked Sendable {
 final class BrowserBridgeResponses: @unchecked Sendable {
     private let condition = NSCondition()
     private var pending = Data()
+    /// Bytes of `pending` already searched for a newline. A large reply arrives in many chunks.
+    private var searched = 0
     private var messages: [Int: [String: Any]] = [:]
     private var discardedThrough = 0
     private var closed = false
@@ -843,6 +845,7 @@ final class BrowserBridgeResponses: @unchecked Sendable {
     func reset() {
         condition.lock()
         pending = Data()
+        searched = 0
         messages = [:]
         discardedThrough = 0
         closed = false
@@ -852,14 +855,16 @@ final class BrowserBridgeResponses: @unchecked Sendable {
     func append(_ data: Data) {
         condition.lock()
         pending.append(data)
-        while let newline = pending.firstIndex(of: 0x0A) {
+        while let newline = pending[(pending.startIndex + searched)...].firstIndex(of: 0x0A) {
             let line = Data(pending[pending.startIndex..<newline])
             pending = Data(pending[pending.index(after: newline)...])
+            searched = 0
             if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                let id = (object["id"] as? NSNumber)?.intValue, id > discardedThrough {
                 messages[id] = object
             }
         }
+        searched = pending.count
         condition.broadcast()
         condition.unlock()
     }

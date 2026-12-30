@@ -77,7 +77,7 @@ final class ReadRoutingWiringTests: XCTestCase {
     func testSettlePlanNeverWaitsLongerThanAskedAndLearnsOnlyFromItsOwnWait() throws {
         let learning = try tempLearning()
         XCTAssertNil(ReadRouting.settlePlan(requested: nil, app: "a", windowID: nil, learning: learning).wait)
-        XCTAssertNil(ReadRouting.settlePlan(requested: 3000, app: "a", windowID: 7, learning: learning).wait)
+        XCTAssertEqual(ReadRouting.settlePlan(requested: 3000, app: "a", windowID: 7, learning: learning).wait, 3000)
 
         let short = ReadRouting.settlePlan(requested: 100, app: "a", windowID: nil, learning: learning)
         XCTAssertEqual(short.wait, 100)

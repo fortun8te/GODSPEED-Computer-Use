@@ -42,10 +42,11 @@ enum LocalOCR {
             var matches: [Match]?
         }
 
-        func read(deadline: TimeInterval, _ body: @escaping @Sendable () -> [Match]?) -> [Match]? {
+        /// `waits`: queue behind a read that is already running, up to the deadline, instead of giving up at once.
+        func read(deadline: TimeInterval, waits: Bool = false, _ body: @escaping @Sendable () -> [Match]?) -> [Match]? {
             let clock = ProcessInfo.processInfo
             guard deadline.isFinite, clock.systemUptime < deadline, !RequestCancellation.requested,
-                  slot.wait(timeout:.now()) == .success else { return nil }
+                  slot.wait(timeout: .now() + (waits ? deadline - clock.systemUptime : 0)) == .success else { return nil }
             let output = Output()
             DispatchQueue.global(qos:.userInitiated).async { [slot] in
                 output.matches = autoreleasepool(invoking:body)

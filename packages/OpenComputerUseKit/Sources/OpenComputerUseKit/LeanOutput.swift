@@ -61,7 +61,11 @@ enum LeanOutput {
     /// `observation` with its state text replaced by the change summary against `previous`, when the
     /// change is small enough; otherwise unchanged.
     static func diffed(_ observation: ToolCallResult, previous: String?) -> ToolCallResult {
-        guard diffsBatchReads, let previous, let windowID = windowIDLine(in: previous) else { return observation }
+        guard diffsBatchReads, !observation.isError, ElementNumbering.isEnabled,
+              observation.content.allSatisfy({ $0.dictionary["type"] as? String == "text" }),
+              let previous, let windowID = windowIDLine(in: previous),
+              HandoffTool.observedWindowID(in: previous) != nil, previous.utf8.count <= 100_000,
+              DoneCheck.supportsAbsenceCheck(previous), !previous.contains("more lines cut") else { return observation }
         // Element numbers are stable across reads (ElementNumbering), so an unchanged line keeps its number
         // and a change summary is always safe to apply. Numbers are part of a line's identity in the diff.
         var replaced = false
@@ -69,8 +73,11 @@ enum LeanOutput {
             guard !replaced, item.dictionary["type"] as? String == "text",
                   let text = item.dictionary["text"] as? String, isStateText(text),
                   previous.split(separator: "\n").prefix(2).elementsEqual(text.split(separator: "\n").prefix(2)),
-                  windowIDLine(in: text) == windowID,
-                  let summary = AXStateDiff.diff(previous: previous, current: text, matchIndexes: ElementNumbering.isEnabled)
+                  windowIDLine(in: text) == windowID, text.utf8.count <= 100_000,
+                  DoneCheck.supportsAbsenceCheck(text), !text.contains("more lines cut"),
+                  !movedControls(before: previous, after: text),
+                  let summary = AXStateDiff.diff(previous: previous, current: text, matchIndexes: true),
+                  summary != AXStateDiff.noChangesMessage || text == previous
             else { return item }
             // Keep the header line so the model still sees which app and window this is.
             // App, window and the legend line ([w=settable]).
@@ -83,6 +90,31 @@ enum LeanOutput {
             return .text(compact)
         }
         return replaced ? observation.replacingContent(content) : observation
+    }
+
+    /// The edit script ignores indentation. A move, even alongside a value edit, needs its new context.
+    static func movedControls(before: String, after: String) -> Bool {
+        guard before != after else { return false }
+        var parents: [Substring: (depth: Int, parent: Substring?)] = [:]
+        for (pass, state) in [before, after].enumerated() {
+            var stack: [(depth: Int, index: Substring)] = []
+            let lines = state.split(separator: "\n").dropFirst(3)
+            let tab = lines.first == "[tab=4 w=settable]" ? 4 : 1
+            for line in lines {
+                let body = line.drop(while: { $0 == " " || $0 == "\t" })
+                let depth = line[..<body.startIndex].reduce(0) { $0 + ($1 == "\t" ? tab : 1) }
+                while let last = stack.last, last.depth >= depth { stack.removeLast() }
+                let index = body.prefix { $0.isASCII && $0.isNumber }
+                guard !index.isEmpty, body.dropFirst(index.count).first == " " else { continue }
+                if pass == 0 {
+                    parents[index] = (depth, stack.last?.index)
+                } else if let old = parents[index], old.depth != depth || old.parent != stack.last?.index {
+                    return true
+                }
+                stack.append((depth, index))
+            }
+        }
+        return false
     }
 
     /// The change-only reply with a one-line `Changes:` summary from `SemanticChanges` under the header.

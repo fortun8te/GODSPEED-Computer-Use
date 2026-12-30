@@ -146,7 +146,8 @@ struct CursorAppearance: Equatable, Sendable {
 
     @MainActor static func current(reducedMotion: Bool = false) -> Self {
         let workspace = NSWorkspace.shared
-        return Self(reducedMotion: reducedMotion || workspace.accessibilityDisplayShouldReduceMotion,
+        return Self(reducedMotion: OverlayTestVisibility.reducedMotion(requested: reducedMotion,
+                                                                      system: workspace.accessibilityDisplayShouldReduceMotion),
                     reducedTransparency: workspace.accessibilityDisplayShouldReduceTransparency,
                     highContrast: workspace.accessibilityDisplayShouldIncreaseContrast)
     }

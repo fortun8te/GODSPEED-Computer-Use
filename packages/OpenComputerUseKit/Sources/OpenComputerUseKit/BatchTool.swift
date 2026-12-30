@@ -1817,7 +1817,7 @@ extension ComputerUseToolDispatcher {
             let durationMs = ((clock.systemUptime - dispatchStarted) * 1000).rounded()
             // Cancelled and failed writes can reach the app before their result returns.
             if let actionPid, let actionGeneration {
-                let delivery = result.failureCode?.isActionRefusal == true ? .notSent : result.deliveryState
+                let delivery = result.deliveryState
                 AXChangeMonitor.shared.noteAction(actionPid, startedAt: actionGeneration, deliveryState: delivery)
             }
             lastBrowserContinuationTab = result.browserContinuationTabID
@@ -1846,8 +1846,7 @@ extension ComputerUseToolDispatcher {
                 lastResultText = "failed: \(BatchTool.firstLine(result.textContent))"
                 stepResults.append((BatchTool.describe(step), "FAILED: \(BatchTool.firstLine(result.textContent))"))
                 // Never retried here: a failure that may have reached the app says "outcome unknown".
-                let failureReceipt = result.failureCode?.isActionRefusal == true
-                    ? .notSent : BatchEffects.failureReceipt(result.deliveryState)
+                let failureReceipt = BatchEffects.failureReceipt(result.deliveryState)
                 receipt.steps.append(.init(
                     failureCode: result.failureCode ?? .toolError,
                     observation: failureReceipt, durationMs: durationMs, deliveryState: result.deliveryState

@@ -117,6 +117,12 @@ enum InputSimulation {
         Thread.sleep(forTimeInterval: 0.25)
     }
 
+    /// The click count each press of one gesture carries: a double-click is a first click, then a second.
+    /// Marked 2 on both, an app sees two double-clicks. `sky_click` and window-addressed clicks already count up.
+    static func clickStates(for clickCount: Int) -> [Int] {
+        Array(1...max(clickCount, 1))
+    }
+
     static func clickGlobally(at point: CGPoint, button: MouseButtonKind, clickCount: Int) throws {
         let delivery = NativeInputDelivery()
         try delivery.check()
@@ -124,11 +130,11 @@ enum InputSimulation {
             throw ComputerUseError.message("Failed to create HID event source.")
         }
 
-        for _ in 0..<max(clickCount, 1) {
-            try postMouseEvent(type: .mouseMoved, source: source, point: point, button: button.cgButton, clickState: clickCount, delivery: delivery)
-            let release = try mouseRelease(source: source, point: point, button: button, clickState: clickCount)
+        for clickState in clickStates(for: clickCount) {
+            try postMouseEvent(type: .mouseMoved, source: source, point: point, button: button.cgButton, clickState: clickState, delivery: delivery)
+            let release = try mouseRelease(source: source, point: point, button: button, clickState: clickState)
             try withPressedMouseButton(press: {
-                try postMouseEvent(type: button.downEvent, source: source, point: point, button: button.cgButton, clickState: clickCount, delivery: delivery)
+                try postMouseEvent(type: button.downEvent, source: source, point: point, button: button.cgButton, clickState: clickState, delivery: delivery)
             }, release: { postPreparedRelease(release) }) {}
         }
     }
@@ -140,11 +146,11 @@ enum InputSimulation {
             throw ComputerUseError.message("Failed to create app-post event source.")
         }
 
-        for _ in 0..<max(clickCount, 1) {
-            try postMouseEventToPid(type: .mouseMoved, source: source, point: point, button: button.cgButton, clickState: clickCount, pid: pid, delivery: delivery)
-            let release = try mouseRelease(source: source, point: point, button: button, clickState: clickCount)
+        for clickState in clickStates(for: clickCount) {
+            try postMouseEventToPid(type: .mouseMoved, source: source, point: point, button: button.cgButton, clickState: clickState, pid: pid, delivery: delivery)
+            let release = try mouseRelease(source: source, point: point, button: button, clickState: clickState)
             try withPressedMouseButton(press: {
-                try postMouseEventToPid(type: button.downEvent, source: source, point: point, button: button.cgButton, clickState: clickCount, pid: pid, delivery: delivery)
+                try postMouseEventToPid(type: button.downEvent, source: source, point: point, button: button.cgButton, clickState: clickState, pid: pid, delivery: delivery)
             }, release: { postPreparedRelease(release, pid: pid) }) {}
         }
     }

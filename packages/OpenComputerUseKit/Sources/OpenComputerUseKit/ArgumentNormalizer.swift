@@ -106,6 +106,7 @@ enum ArgumentNormalizer {
         "left": "Left", "leftarrow": "Left", "arrowleft": "Left",
         "right": "Right", "rightarrow": "Right", "arrowright": "Right",
         "pageup": "PageUp", "pagedown": "PageDown", "home": "Home", "end": "End",
+        "forwarddelete": "forwarddelete",
     ]
 
     // MARK: - Required arguments
@@ -127,7 +128,7 @@ enum ArgumentNormalizer {
         "batch": [Need(keys: ["steps", "goal", "resume", "inspect_resume", "inspect_plan"], text: "\"steps\" (a list of steps), a \"goal\" with a saved recipe, a \"resume\" token, or \"inspect_resume\" to read its checkpoint")],
         "get_app_state": [appNeed],
         "list_apps": [],
-        "query": [appNeed, Need(keys: ["text", "role"], text: "\"text\" or \"role\"")],
+        "query": [appNeed, Need(keys: ["text", "role", "texts"], text: "\"text\", \"texts\" or \"role\"")],
         "click": [appNeed, Need(
             keys: ["label", "labels", "element_index", "ref", "x"],
             text: "\"label\" (its visible name), \"element_index\", \"ref\", or \"x\" and \"y\""
@@ -283,16 +284,22 @@ enum ArgumentNormalizer {
         guard !tokens.isEmpty else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }
 
         var modifiers: [String] = []
-        var key: String?
+        var keys: [String] = []
         for (index, token) in tokens.enumerated() {
             let lower = token.lowercased()
-            if index < tokens.count - 1, let modifier = modifierNames[lower] {
+            if keys.isEmpty, index < tokens.count - 1, let modifier = modifierNames[lower] {
                 if !modifiers.contains(modifier) { modifiers.append(modifier) }
             } else {
-                key = namedKeys[lower] ?? lower
+                keys.append(lower)
             }
         }
-        return (modifiers + [key].compactMap { $0 }).joined(separator: "+")
+        // "page down" and "down arrow" are one key. Any other second key is a sequence: hand it on unchanged,
+        // so the parser refuses it instead of pressing only the last key.
+        if keys.count > 1 {
+            guard let joined = namedKeys[keys.joined()] else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return (modifiers + [joined]).joined(separator: "+")
+        }
+        return (modifiers + keys.map { namedKeys[$0] ?? $0 }).joined(separator: "+")
     }
 
     // MARK: - Renaming

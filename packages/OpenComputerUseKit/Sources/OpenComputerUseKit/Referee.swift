@@ -19,7 +19,8 @@ enum Referee {
               let raw = environment("OPEN_COMPUTER_USE_REFEREE_URL"), !raw.isEmpty else { return nil }
         // Without a scheme and host ("127.0.0.1:8765") URL(string:) gives a URL no request can use.
         guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
-              ModelHelperPolicy.inference == .auto || HelperAutoStarter.isLoopback(url) else { return nil }
+              HelperAutoStarter.isLoopback(url), url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
         return url
     }
 
@@ -188,7 +189,7 @@ enum Referee {
     /// failures, screen change, dialog, changed lines), not raw screen text.
     static func decide(goal: String, lastStep: String, result: String, summary: String,
                        imageBase64: String? = nil, remaining: TimeInterval? = nil) -> Verdict? {
-        guard let baseURL else { return nil }
+        guard let baseURL, ![goal, lastStep, result].contains(where: PrivateEvidence.requiresMask) else { return nil }
         let wait = min(timeout, remaining ?? timeout)
         guard wait > 0 else { return nil }
 
@@ -196,9 +197,10 @@ enum Referee {
             "goal": goal,
             "last_step": lastStep,
             "result": result,
-            "view": RefereeSummary.clip(summary, to: maxViewCharacters),
+            "view": RefereeSummary.clip(PrivateEvidence.maskLines(summary), to: maxViewCharacters),
         ]
-        if ModelHelperPolicy.inference == .auto, HelperAutoStarter.isLoopback(baseURL) { body["image_base64"] = imageBase64 }
+        if ModelHelperPolicy.inference == .auto, HelperAutoStarter.isLoopback(baseURL),
+           !PrivateEvidence.requiresMask(summary) { body["image_base64"] = imageBase64 }
         let started = ProcessInfo.processInfo.systemUptime
         let reply = HelperHTTP.postJSON(baseURL.appendingPathComponent("decide"), body: body, timeout: wait, followRedirects: false)
         ToolTelemetry.current?.recordHelper("decide", startedAt: started, image: body["image_base64"] != nil, reply: reply)
@@ -271,18 +273,21 @@ enum Referee {
 
     static func choose(goal: String, doneWhen: String, history: String, screen: String, options: [(id: String, text: String)],
                        imageBase64: String? = nil, remaining: TimeInterval? = nil) -> [String: Double]? {
-        guard let baseURL = handoffURL,
-              !options.isEmpty else { return nil }
+        guard let baseURL = handoffURL, !options.isEmpty,
+              ![goal, doneWhen, history].contains(where: PrivateEvidence.requiresMask),
+              !options.contains(where: { PrivateEvidence.requiresMask($0.text) || PrivateEvidence.requiresMask($0.id) })
+        else { return nil }
         let wait = min(chooseTimeout, remaining ?? chooseTimeout)
         guard wait > 0 else { return nil }
         var body: [String: Any] = [
             "goal": goal,
             "done_when": doneWhen,
             "history": history,
-            "screen": RefereeSummary.clip(screen, to: maxViewCharacters),
+            "screen": RefereeSummary.clip(PrivateEvidence.maskLines(screen), to: maxViewCharacters),
             "options": options.map { ["id": $0.id, "text": $0.text] },
         ]
-        if ModelHelperPolicy.inference == .auto, HelperAutoStarter.isLoopback(baseURL) { body["image_base64"] = imageBase64 }
+        if ModelHelperPolicy.inference == .auto, HelperAutoStarter.isLoopback(baseURL),
+           !PrivateEvidence.requiresMask(screen) { body["image_base64"] = imageBase64 }
         let started = ProcessInfo.processInfo.systemUptime
         let reply = HelperHTTP.postJSON(baseURL.appendingPathComponent("choose"), body: body, timeout: wait, followRedirects: false)
         ToolTelemetry.current?.recordHelper("choose", startedAt: started, image: body["image_base64"] != nil, reply: reply)
@@ -688,7 +693,16 @@ final class HelperAutoStarter: @unchecked Sendable {
         lock.withLock { launched = false }
     }
 
-    private static func logHandle(_ url: URL) -> FileHandle? {
+    static let logLimit = 8 << 20
+
+    /// The helper appends to this file at every start. Past the limit, one older copy is kept.
+    static func logHandle(_ url: URL, limit: Int = logLimit) -> FileHandle? {
+        // Not `resourceValues`: a URL keeps the size it read first.
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > limit {
+            let older = url.appendingPathExtension("1")
+            try? FileManager.default.removeItem(at: older)
+            try? FileManager.default.moveItem(at: url, to: older)
+        }
         if !FileManager.default.fileExists(atPath: url.path) {
             FileManager.default.createFile(atPath: url.path, contents: nil)
         }

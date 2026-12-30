@@ -91,12 +91,13 @@ enum ReadRouting {
         learning.saveRoutes()
     }
 
-    /// The settle wait for a read. Nil when the caller asked for no wait or the read is pinned to a window (no settle there).
+    /// A pinned window uses the caller's budget, independent of the app-wide tuner.
     /// The wait is the caller's cap or the tuned wait, whichever is shorter. `tuned` is set only when the tuned wait was
     /// used, so only that wait is learned from.
     static func settlePlan(requested: Int?, app: String, windowID: CGWindowID?, learning: AdaptiveLearning = .shared)
         -> (wait: Int?, tuned: Int?) {
-        guard let requested, windowID == nil else { return (nil, nil) }
+        guard let requested else { return (nil, nil) }
+        if windowID != nil { return (min(requested, 5000), nil) }
         let tuned = learning.settle.value(app: learningKey(for: app))
         return requested >= tuned ? (tuned, tuned) : (requested, nil)
     }

@@ -336,11 +336,6 @@ final class FocusBorrowController: @unchecked Sendable {
         return activator.frontmostPID() == last
     }
 
-    /// The app that focus will be given back to once the open borrows end (nil when none).
-    var pendingRestorePID: pid_t? {
-        lock.withLock { activePIDs.isEmpty ? nil : restorePID }
-    }
-
     /// How many borrows are open.
     var openCount: Int {
         lock.withLock { activePIDs.count }
@@ -429,7 +424,8 @@ enum SyntheticFocusTeardown {
     }
 }
 
-final class WorkspaceFocusActivator: FocusActivating {
+/// `unhiddenLock` guards the only state that changes after init.
+final class WorkspaceFocusActivator: FocusActivating, @unchecked Sendable {
     /// How long to wait for the app to be frontmost with a key window before giving up.
     static let waitCap: TimeInterval = 1.0
 
@@ -493,7 +489,10 @@ final class WorkspaceFocusActivator: FocusActivating {
                         self.unhiddenLock.withLock { self.unhiddenLedger.recordUnhide(pid: pid) }
                         app.unhide()
                     }
-                }, activate: { app.activate(options: [.activateIgnoringOtherApps]) })
+                }, activate: {
+                    // Deprecated, but the plain activate() has not been tried on the live focus-borrow path.
+                    app.activate(options: [.activateIgnoringOtherApps])
+                })
         }
         guard requested else { return false }
         // One bounded request. A forced asynchronous LaunchServices retry could

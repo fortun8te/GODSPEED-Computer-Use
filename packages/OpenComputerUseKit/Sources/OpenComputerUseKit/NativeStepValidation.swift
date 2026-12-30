@@ -7,6 +7,9 @@ import Foundation
 enum NativeStepValidation {
     struct Query {
         let text: String?
+        let texts: [String]?
+        let compact: Bool
+        let waitMs: Int?
         let role: String?
         let exact: Bool
         let limit: Int
@@ -16,7 +19,13 @@ enum NativeStepValidation {
         init(_ args: [String: Any]) throws {
             text = try validatedQueryString(args["text"], key: "text")
             role = try validatedQueryString(args["role"], key: "role")
-            guard [text, role].contains(where: { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }) else {
+            texts = try QueryGroup.terms(args["texts"], single: text)
+            compact = try flag("compact", in: args, default: texts != nil)
+            waitMs = try positiveInt("wait_ms", in: args)
+            if let waitMs, waitMs > 10_000 || args["window_id"] == nil {
+                throw ComputerUseError.invalidArguments("wait_ms needs a window_id and accepts up to 10000 ms.")
+            }
+            guard texts != nil || [text, role].contains(where: { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }) else {
                 throw ComputerUseError.invalidArguments("query requires at least one of text or role")
             }
             exact = try validatedQueryExact(args["exact"])
@@ -163,8 +172,10 @@ enum NativeStepValidation {
     private static func coordinate(_ key: String, in args: [String: Any]) throws -> Double? {
         guard let raw = args[key] else { return nil }
         guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue.isFinite, number.doubleValue >= 0 else {
-            throw ComputerUseError.invalidArguments("\(key) must be a nonnegative screenshot coordinate.")
+              number.doubleValue.isFinite, number.doubleValue >= 0,
+              // No screenshot is this large, and a huge value would trap when it is turned into a whole number.
+              number.doubleValue <= 100_000 else {
+            throw ComputerUseError.invalidArguments("\(key) must be a screenshot coordinate from 0 to 100000.")
         }
         return number.doubleValue
     }

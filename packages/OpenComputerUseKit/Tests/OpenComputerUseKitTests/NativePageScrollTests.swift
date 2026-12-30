@@ -3,6 +3,26 @@ import XCTest
 @testable import OpenComputerUseKit
 
 final class NativePageScrollTests: XCTestCase {
+    func testOneFractionalWriteSettlesAtExactTargetOrStops() throws {
+        for mode in ["settled", "failed", "wrong", "unreadable", "lost"] {
+            var t = 0.0, writes = 0
+            let page = NativePageScroll(direction: "down")
+            let attempt = {
+                try page.performFraction(0.2, position: {
+                    if mode == "unreadable" || (mode == "lost" && writes > 0) { return nil }
+                    return writes == 0 ? 0.1 : mode == "settled" ? 0.3 : 0.15
+                }, place: { value in
+                    writes += 1
+                    XCTAssertEqual(value, 0.3, accuracy: 0.0001)
+                    return mode == "failed" ? .cannotComplete : .success
+                }, now: { t }, pause: { t += $0 })
+            }
+            if mode == "settled" { try attempt() }
+            else { XCTAssertThrowsError(try attempt()) }
+            XCTAssertEqual(writes, mode == "unreadable" ? 0 : 1)
+        }
+    }
+
     func testScrollsByPageOnlyAfterTheLastMotionSettled() throws {
         for direction in ["up", "down", "left", "right"] {
             var time = 0.0, sends = 0, times = [TimeInterval]()

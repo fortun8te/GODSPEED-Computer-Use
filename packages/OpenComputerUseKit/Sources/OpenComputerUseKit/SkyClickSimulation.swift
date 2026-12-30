@@ -88,9 +88,20 @@ func skyClickWindowMatchesTarget(
     skyKeyWindowMatchesTarget(windowInfo: windowInfo, windowID: windowID, pid: pid)
 }
 
+/// Where one step of the click lands, on screen and in the window's own coordinates.
+func skyClickPoints(for kind: SkyClickPointKind, target: SkyClickTarget) -> (screen: CGPoint, window: CGPoint) {
+    switch kind {
+    case .target:
+        return (target.screenPoint, target.windowPoint)
+    case .primer:
+        // macOS 27 reads the window stamp as window-local, where (-1, -1) is the resize edge of a resizable
+        // window. AppKit replays a press there on the clicked control about half a second later, so one click
+        // acts twice. No window edge reaches this far. From Cua Driver (MIT, trycua/cua PR 9358, 1efa147b).
+        return (CGPoint(x: -1, y: -1), CGPoint(x: -10_000, y: -10_000))
+    }
+}
+
 enum SkyClickDispatcher {
-    private static let primerScreenPoint = CGPoint(x: -1, y: -1)
-    private static let primerWindowPoint = CGPoint(x: -1, y: -1)
     private static let dispatchLock = NSLock()
 
     // Raw private event fields used by the Chromium-compatible Cua Driver path.
@@ -143,8 +154,7 @@ enum SkyClickDispatcher {
         // Prepare and stamp releases before taking focus or pressing. A later
         // allocation, expired lease or cancellation cannot leave a button held.
         let prepared = try recipe.map { step -> (step: SkyClickEventStep, event: CGEvent) in
-            let screenPoint = step.pointKind == .target ? target.screenPoint : primerScreenPoint
-            let windowPoint = step.pointKind == .target ? target.windowPoint : primerWindowPoint
+            let (screenPoint, windowPoint) = skyClickPoints(for: step.pointKind, target: target)
             guard let event = CGEvent(mouseEventSource: source, mouseType: step.kind.cgEventType,
                                       mouseCursorPosition: screenPoint, mouseButton: .left) else {
                 throw ComputerUseError.message("Failed to prepare sky_click mouse event \(step.kind.cgEventType.rawValue).")
@@ -160,6 +170,7 @@ enum SkyClickDispatcher {
         if frontmostPID == target.pid {
             focusContext = nil
         } else {
+            SkyKeyboardDispatcher.endFocusSession()
             focusContext = try spi.beginSyntheticTargetFocus(
                 targetPID: target.pid,
                 targetWindowID: target.windowID

@@ -894,22 +894,29 @@ public final class ComputerUseService {
                 throw ComputerUseError.invalidArguments("A window-bound read cannot move the window.")
             }
             let app = try AppDiscovery.resolveRunning(query)
+            let note = try settleMs.map { ms in
+                let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
+                guard context.windowID == windowID else { throw windowBindingError(windowID) }
+                let verdict = settleNote(context, timeoutMs: ms)
+                try RequestCancellation.check(delivery: .notSent)
+                guard !app.runningApplication.isTerminated, (BrowserCallBudget.activeRemaining ?? 1) > 0 else {
+                    throw ComputerUseError.notSent("The window or read budget expired while settling.")
+                }
+                return verdict
+            }
             let snapshot = try SnapshotBuilder.build(
                 for: app, textLimit: textLimit, treeLimits: treeLimits,
                 recoveryPolicy: .readOnly, observation: observation, windowID: windowID
             )
             guard snapshot.observedWindowID == windowID else { throw windowBindingError(windowID) }
             rememberSnapshot(snapshot, for: query)
-            return render(snapshot)
+            return withSettleNote(render(snapshot), note)
         }
         if let settleMs {
             let note = try waitForWindowToSettle(app: query, timeoutMs: settleMs, runningOnly: observation.includeRefs)
             let result = try getAppState(app: query, textLimit: textLimit, treeLimits: treeLimits,
                                          windowPlacement: windowPlacement, observation: observation, compact: compact)
-            // After the state text and before the screenshot, so primaryText stays the state.
-            var content = result.content
-            content.insert(.text(note), at: content.firstIndex { $0.dictionary["type"] as? String == "image" } ?? content.endIndex)
-            return ToolCallResult(content: content, isError: result.isError)
+            return withSettleNote(result, note)
         }
         guard windowPlacement != .keep else {
             return render(try refreshSnapshot(for: query, textLimit: textLimit, treeLimits: treeLimits, observation: observation))
@@ -950,12 +957,24 @@ public final class ComputerUseService {
     /// Read-only: no activation, no capture.
     private func waitForWindowToSettle(app query: String, timeoutMs: Int, runningOnly: Bool = false) throws -> String {
         try requireUsableComputerUseSession()
-        let start = ProcessInfo.processInfo.systemUptime
         guard let app = try? (runningOnly ? AppDiscovery.resolveRunning(query) : AppDiscovery.resolve(query)),
               let context = try? SnapshotBuilder.resolveTargetWindow(for: app) else {
             return "Settle skipped: no window to watch yet."
         }
-        let settled = WindowSettle.wait(timeout: TimeInterval(min(timeoutMs, 5000)) / 1000, pid: app.pid) {
+        return settleNote(context, timeoutMs: timeoutMs)
+    }
+
+    private func withSettleNote(_ result: ToolCallResult, _ note: String?) -> ToolCallResult {
+        guard let note else { return result }
+        var content = result.content
+        content.insert(.text(note), at: content.firstIndex { $0.dictionary["type"] as? String == "image" } ?? content.endIndex)
+        return result.replacingContent(content)
+    }
+
+    private func settleNote(_ context: TargetedAX.WindowContext, timeoutMs: Int) -> String {
+        let start = ProcessInfo.processInfo.systemUptime
+        let budget = min(TimeInterval(min(timeoutMs, 5000)) / 1000, BrowserCallBudget.activeRemaining ?? .infinity)
+        let settled = WindowSettle.wait(timeout: budget, pid: context.app.pid) {
             TimingLog.measure("get_app_state.settle_scan") { WindowSettle.busy(from: context.windowElement, requireComplete: true, read: WindowSettle.readAll) }
         }
         let waited = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
@@ -1612,6 +1631,11 @@ public final class ComputerUseService {
         }
         let target = visualCursorTarget(for: record, snapshot: snapshot)
         let verified = try withVisualFeedback(.scroll(direction), at: target) {
+            if pages == 0.5, let element = record.element, let window = snapshot.windowElement,
+               let area = scrollAncestor(of: element, in: window, includingSelf: true),
+               try performScrollbarPages(snapshot: snapshot, area: area, direction: normalized, count: 1, halfPage: true) {
+                return true
+            }
             if let count = integralScrollPageCount(pages), let element = record.element {
                 if let window = snapshot.windowElement,
                    let area = scrollAncestor(of: element, in: window, includingSelf: true),
@@ -1651,7 +1675,8 @@ public final class ComputerUseService {
 
     /// False means there is no such AX affordance and no input was attempted.
     /// Once the first press starts, only success or an explicit error may leave this route.
-    private func performScrollbarPages(snapshot: AppSnapshot, area: AXUIElement, direction: String, count: Int) throws -> Bool {
+    private func performScrollbarPages(snapshot: AppSnapshot, area: AXUIElement, direction: String, count: Int,
+                                       halfPage: Bool = false) throws -> Bool {
         let page = NativePageScroll(direction: direction)
         guard let window = snapshot.windowElement, let id = snapshot.targetWindowID,
               let bar = Self.elementAttribute(area, page.attribute),
@@ -1659,7 +1684,7 @@ public final class ComputerUseService {
         let requested = "AXScroll\(direction.capitalized)ByPage"
         let action = copyActions(for: area)?.first { $0.caseInsensitiveCompare(requested) == .orderedSame }
         var pageButton: AXUIElement?
-        if action == nil {
+        if action == nil && !halfPage {
             let buttons = copyChildren(of: bar).filter {
                 stringValue(of: $0, attribute: kAXSubroleAttribute) == page.subrole
             }
@@ -1680,10 +1705,38 @@ public final class ComputerUseService {
                 throw ComputerUseError.notSent("The original scroll area or scrollbar is no longer in this window.")
             }
         }
-        try page.perform(count: count, position: {
+        func position() throws -> Double? {
             try validate()
             return nativeObservedValue(bar).flatMap(Double.init)
-        }, press: {
+        }
+        func place(_ target: Double) throws -> AXError {
+            guard isSettable(element: bar, attribute: kAXValueAttribute) else { return .attributeUnsupported }
+            try validate()
+            try RequestDeadline.check()
+            return AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: target))
+        }
+        func pageFraction() -> Double? {
+            var contents: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(area, kAXContentsAttribute as CFString, &contents) == .success,
+                  let children = contents as? [AXUIElement], let content = children.first,
+                  !halfPage || children.count == 1,
+                  let bounds = snapshot.windowBounds, let view = localFrame(of: area, windowBounds: bounds),
+                  let whole = localFrame(of: content, windowBounds: bounds) else { return nil }
+            let vertical = page.attribute == kAXVerticalScrollBarAttribute
+            let visible = vertical ? view.height : view.width
+            let length = vertical ? whole.height : whole.width
+            guard let step = NativePageScroll.pageFraction(visible: visible, content: length) else { return nil }
+            return halfPage ? min(1, visible * 0.45 / (length - visible)) : step
+        }
+        if halfPage {
+            guard isSettable(element: bar, attribute: kAXValueAttribute), let step = pageFraction() else { return false }
+            try page.performFraction(step, position: position, place: { target in
+                guard step == pageFraction() else { throw ComputerUseError.notSent("Scroll range changed.") }
+                return try place(target)
+            })
+            return true
+        }
+        try page.perform(count: count, position: position, press: {
             if let action {
                 try RequestDeadline.check()
                 return AXUIElementPerformAction(area, action as CFString)
@@ -1694,21 +1747,7 @@ public final class ComputerUseService {
             }
             try RequestDeadline.check()
             return AXUIElementPerformAction(button, kAXPressAction as CFString)
-        }, place: { target in
-            guard isSettable(element: bar, attribute: kAXValueAttribute) else { return .attributeUnsupported }
-            try validate()
-            try RequestDeadline.check()
-            return AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: target))
-        }, pageFraction: {
-            var contents: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(area, kAXContentsAttribute as CFString, &contents) == .success,
-                  let content = (contents as? [AXUIElement])?.first,
-                  let bounds = snapshot.windowBounds, let view = localFrame(of: area, windowBounds: bounds),
-                  let whole = localFrame(of: content, windowBounds: bounds) else { return nil }
-            let vertical = page.attribute == kAXVerticalScrollBarAttribute
-            return NativePageScroll.pageFraction(visible: vertical ? view.height : view.width,
-                                                 content: vertical ? whole.height : whole.width)
-        })
+        }, place: place, pageFraction: pageFraction)
         return true
     }
 
@@ -2751,7 +2790,9 @@ public final class ComputerUseService {
             }
             try clipboard.writeText(selected)
             guard AXUIElementSetAttributeValue(focus, kAXSelectedTextAttribute as CFString, "" as CFString) == .success,
-                  stringValue(of: focus, attribute: kAXValueAttribute)?.utf16.elementsEqual(change.value.utf16) == true else {
+                  Self.waitUntil(limit: 0.4, {
+                      self.stringValue(of: focus, attribute: kAXValueAttribute)?.utf16.elementsEqual(change.value.utf16) == true ? true : nil
+                  }) != nil else {
                 throw ComputerUseError.stateUnavailable("The private clipboard has the text, but deletion may have taken effect. Check the field before retrying.")
             }
             return .text("Cut selected text to the private clipboard.")
@@ -3013,9 +3054,9 @@ public final class ComputerUseService {
                 "move to trash": "tell application id \"com.apple.finder\" to set gone to delete (get selection)\nreturn count of gone",
             ][last]
             if let script, let reply = try AppleEventsGate.send(script, bundle: "com.apple.finder") {
-                if last == "duplicate", reply.int32Value == 0 {
+                if last != "new folder", reply.int32Value == 0 {
                     throw ComputerUseError.acknowledged(
-                        "Finder reported no duplicates. Read the folder and confirm the intended file is selected before trying again."
+                        "Finder reported \(last == "duplicate" ? "no duplicates" : "nothing moved to the Trash"). Read the folder and confirm the intended file is selected before trying again."
                     )
                 }
                 return .text("pressed \(titles.joined(separator: " > ")) (done through Finder on the selected items)")
@@ -3038,14 +3079,12 @@ public final class ComputerUseService {
            let last = titles.last,
            SkyKeyboardDispatcher.menuItemTitle(forKey: chord, pid: app.pid).map({ AdaptiveLearning.sameTitle($0, last) }) == true,
            case .pressed(let disabled) = try SkyKeyboardDispatcher.pressMenuKeyEquivalent(chord, pid: app.pid) {
-            return .text("pressed \(joined)" + (disabled ? " (the closed menu listed it as disabled; check the state to see whether it ran)" : ""))
+            return .text("pressed \(joined)" + (disabled ? disabledMenuKeyNote : ""))
         }
-        SkyKeyboardDispatcher.lastPressReportedDisabled = false
-        let keyEquivalent = try SkyKeyboardDispatcher.pressMenuItem(path: titles, pid: app.pid)
-        let note = SkyKeyboardDispatcher.lastPressReportedDisabled
-            ? " (the closed menu listed it as disabled; check the state to see whether it ran)" : ""
+        let press = try SkyKeyboardDispatcher.pressMenuItem(path: titles, pid: app.pid)
+        let note = press.reportedDisabled ? disabledMenuKeyNote : ""
         // Only a press that did not report disabled confirms the shortcut; the next press of this path may use it.
-        if let keyEquivalent, !SkyKeyboardDispatcher.lastPressReportedDisabled, let last = titles.last {
+        if let keyEquivalent = press.keyEquivalent, !press.reportedDisabled, let last = titles.last {
             learning.shortcuts.parse(app: appKey, items: [.init(path: joined, title: last,
                 commandCharacter: keyEquivalent.commandCharacter, modifierMask: keyEquivalent.modifierMask)])
             learning.shortcuts.confirm(app: appKey, path: joined)
@@ -3079,6 +3118,33 @@ public final class ComputerUseService {
         let documentURL = actual.hasPrefix("/") ? URL(fileURLWithPath: actual) : URL(string: actual)
         guard let documentURL, documentURL.isFileURL else { return false }
         return documentURL.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path
+    }
+
+    /// A label printed in an app or a web page cannot invent a button. Check the actual AX control.
+    func handoffButtons(app: String, windowID: UInt32, name: String, recheck: Bool = false) -> [HandoffTool.Control] {
+        guard let snapshot = snapshotsByApp[app.lowercased()], snapshot.observedWindowID == windowID,
+              let window = snapshot.windowElement, !name.isEmpty,
+              DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n")) else { return [] }
+        let candidates = snapshot.elements.values.filter {
+            $0.role == "AXButton" && HandoffTool.sameLabel($0.title ?? $0.identity?.name ?? "", name)
+        }
+        guard candidates.count == 1, let record = candidates.first, let element = record.element,
+              stringValue(of: element, attribute: kAXRoleAttribute) == "AXButton",
+              let label = stringValue(of: element, attribute: kAXTitleAttribute)
+                ?? stringValue(of: element, attribute: kAXDescriptionAttribute),
+              HandoffTool.sameLabel(label, name), SnapshotBuilder.belongsToWindow(element, window: window) else { return [] }
+        if recheck {
+            let criteria = TargetedAX.Criteria(text: name, exact: true, role: "AXButton", limit: 2, maxNodes: 1200)
+            guard let current = try? SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: windowID),
+                  CFEqual(current.windowElement, window),
+                  let fresh = try? SnapshotBuilder.targetedSearch(criteria, in: current, timeout: 0.8),
+                  !fresh.truncated, fresh.records.count == 1, let found = fresh.records.first?.element,
+                  CFEqual(found, element), !RequestCancellation.requested else { return [] }
+        }
+        var enabled: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success,
+              enabled as? Bool == true else { return [] }
+        return [.init(index: record.index, role: "button", label: label, value: nil, disabled: false)]
     }
 
     func handoffScrollControls(app: String, windowID: UInt32) -> [HandoffTool.Control] {
@@ -3453,9 +3519,11 @@ public final class ComputerUseService {
         exact: Bool = false,
         limit: Int = 20,
         maxNodes: Int = 500,
-        windowID: CGWindowID? = nil
+        windowID: CGWindowID? = nil,
+        texts: [String]? = nil
     ) throws -> [String: Any] {
-        guard (text.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false) || (role.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false) else {
+        if let texts { _ = try QueryGroup.terms(texts, single: text) }
+        guard texts != nil || (text.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false) || (role.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false) else {
             throw ComputerUseError.invalidArguments("query requires at least one of text or role")
         }
 
@@ -3467,9 +3535,21 @@ public final class ComputerUseService {
         let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
         let criteria = TargetedAX.Criteria(text: text, exact: exact, role: role,
                                           limit: min(100, max(1, limit)), maxNodes: min(5000, max(1, maxNodes)))
-        let result = try SnapshotBuilder.targetedSearch(criteria, in: context)
+        let result = try SnapshotBuilder.targetedSearch(criteria, in: context, texts: texts)
         try requireUsableComputerUseSession()
-        let matches = result.records.map { registerTargetedElement(record: $0, context: context, criteria: criteria) }
+        try RequestDeadline.check()
+        if let windowID, context.windowID != windowID { throw windowBindingError(windowID) }
+        let matches = try result.records.enumerated().map { offset, record -> [String: Any] in
+            guard let texts else { return registerTargetedElement(record: record, context: context, criteria: criteria) }
+            guard result.hitLists.count == result.records.count, let hit = result.hitLists[offset].first,
+                  texts.indices.contains(hit - 1) else { throw ComputerUseError.stateUnavailable("Incomplete grouped lookup.") }
+            // Bind this index to its own original criterion. Another term may not replace it during an action.
+            var bound = criteria
+            bound.text = texts[hit - 1]
+            var row = registerTargetedElement(record: record, context: context, criteria: bound)
+            row["hits"] = result.hitLists[offset]
+            return row
+        }
         return ["matches": matches, "truncated": result.truncated,
                 "stop_reason": result.stopReason ?? "complete", "visited_nodes": result.visitedNodes,
                 "window_id": context.windowID.map { Int($0) } ?? 0,
@@ -5242,6 +5322,9 @@ public final class ComputerUseService {
         if Self.requiredWindowID != nil, pixelSize == nil {
             throw ComputerUseError.notSent("Bound coordinate input requires a delivered screenshot.")
         }
+        if let pixelSize, point.x > pixelSize.width || point.y > pixelSize.height {
+            throw ComputerUseError.notSent("(\(Int(point.x)), \(Int(point.y))) is outside the \(Int(pixelSize.width)) x \(Int(pixelSize.height)) screenshot. Read the app again and pick a point inside it.")
+        }
         return screenshotPixelToWindowPoint(
             point,
             screenshotPixelSize: pixelSize,
@@ -5517,21 +5600,8 @@ public final class ComputerUseService {
             return
         }
 
-        do {
-            try InputSimulation.clickTargeted(
-                at: eventPoint,
-                button: button,
-                clickCount: clickCount,
-                pid: snapshot.app.pid
-            )
-            return
-        } catch {
-            guard globalPointerFallbacksEnabled(environment: RequestConfiguration.environment) else {
-                throw ComputerUseError.message(
-                    "click could not be handled through accessibility, and global pointer fallback is disabled. Set OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1 to allow physical-pointer fallback for this process."
-                )
-            }
-        }
+        // Its own error says what happened and whether the click may already have reached the app.
+        try InputSimulation.clickTargeted(at: eventPoint, button: button, clickCount: clickCount, pid: snapshot.app.pid)
     }
 
     /// Some links and drawn buttons are listed without a single action, so only a real click opens them.
@@ -5633,7 +5703,12 @@ public final class ComputerUseService {
         }
         if let note = snapshot.screenshotNote { content.append(.text(note)) }
         if let screenshotData = snapshot.screenshotData {
-            content.append(TimingLog.measure("snapshot.base64_encode") { .screenshotImage(screenshotData) })
+            let needsPixelCheck = !snapshot.observation.includeAX || !DoneCheck.supportsAbsenceCheck(text)
+            if PrivateEvidence.requiresMask(text) || (needsPixelCheck && !PrivateEvidence.imageOnlyAllowed(screenshotData)) {
+                content.append(.text("Image withheld for privacy."))
+            } else {
+                content.append(TimingLog.measure("snapshot.base64_encode") { .screenshotImage(screenshotData) })
+            }
         }
         let nativeCompletion = includeNativeCompletion ? BatchCompletion.native(snapshot: snapshot) : nil
         return ToolCallResult(content: content, isError: false,

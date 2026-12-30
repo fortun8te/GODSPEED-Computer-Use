@@ -93,13 +93,12 @@ final class TrajectoryLog: @unchecked Sendable {
         let screenshotReturned = result.content.contains { $0.dictionary["type"] as? String == "image" }
         let primary = result.primaryText ?? ""
         let output = capturesContent && name != "clipboard" ? result.textContent : ""
-        let redacted = Self.redactSecureLines(output)
+        let redacted = PrivateEvidence.maskLines(Self.redactSecureLines(output))
         let (text, truncated) = Self.limit(redacted)
         // Unlabelled typing can target a secure field. Keep the full payload out of its trace.
-        let safeArguments = name == "clipboard" ? [:] : (capturesContent && Self.focusesSecureField(output)
-            ? Self.redactTypedValues(arguments) : arguments)
+        let safeArguments = safeArguments(name: name, arguments: arguments, output: output)
         let receipts = capturesContent && name == BatchTool.name
-            ? (result.batchReceipt?.fullStepReport ?? result.primaryText).flatMap { Self.parseReceipts(Self.redactSecureLines($0)) } : nil
+            ? (result.batchReceipt?.fullStepReport ?? result.primaryText).flatMap { Self.parseReceipts(PrivateEvidence.maskLines(Self.redactSecureLines($0))) } : nil
         submitCall(
             name: name,
             arguments: safeArguments,
@@ -118,11 +117,18 @@ final class TrajectoryLog: @unchecked Sendable {
             handoffMetrics: result.handoffMetrics,
             receipts: receipts,
             batchReceipt: result.batchReceipt,
-            failureText: result.isError ? primary : nil,
+            failureText: result.isError ? PrivateEvidence.maskLines(primary) : nil,
             failureCode: result.isError
                 ? result.batchReceipt?.failureCode ?? result.failureCode ?? .toolError : nil,
             visionUsed: primary.hasPrefix("No accessibility element is labelled ") && primary.contains("found it on screen and clicked at")
         )
+    }
+
+    private func safeArguments(name: String, arguments: [String: Any], output: String) -> [String: Any] {
+        guard name != "clipboard" else { return [:] }
+        guard capturesContent, Self.focusesSecureField(output) || PrivateEvidence.requiresMask(output)
+            || PrivateEvidence.containsSensitive(arguments) else { return arguments }
+        return Self.redactTypedValues(arguments)
     }
 
     /// Records one top-level tool call that threw instead of returning a result.
@@ -134,10 +140,11 @@ final class TrajectoryLog: @unchecked Sendable {
         let message = (error as? ComputerUseError)?.errorDescription
             ?? (error as? LocalizedError)?.errorDescription
             ?? String(describing: error)
-        let (text, truncated) = capturesContent ? Self.limit(Self.redactSecureLines(message)) : ("", false)
+        let (text, truncated) = capturesContent
+            ? Self.limit(PrivateEvidence.maskLines(Self.redactSecureLines(message))) : ("", false)
         submitCall(
             name: name,
-            arguments: name == "clipboard" ? [:] : arguments,
+            arguments: safeArguments(name: name, arguments: arguments, output: message),
             isError: isError,
             resultText: text,
             resultTruncated: truncated,
@@ -147,7 +154,7 @@ final class TrajectoryLog: @unchecked Sendable {
             telemetry: telemetry,
             summary: summary,
             deliveryState: ToolCallResult.delivery(of: error),
-            failureText: message,
+            failureText: PrivateEvidence.maskLines(message),
             failureCode: Self.failureCode(error: error)
         )
     }

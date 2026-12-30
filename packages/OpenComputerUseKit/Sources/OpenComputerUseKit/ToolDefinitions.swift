@@ -64,10 +64,31 @@ public enum ToolDefinitions {
     ]
 
     private static let leanDescriptions: [String: String] = [
-        "App name or bundle identifier": "App name or bundle ID.",
-        "Window ID from get_app_state or query; refuses if the target changed.": "Pin the Window ID from a read.",
-        "Exact ref from get_app_state with include_refs. Use instead of label, index or pixels.": "Exact ref from get_app_state include_refs. Replaces other targets.",
-        "Visible name, e.g. \"Send\". Instead of element_index.": "Visible name instead of element_index.",
+        "App name or bundle identifier": "",
+        "Window ID from get_app_state or query; refuses if the target changed.": "",
+        "Exact ref from get_app_state with include_refs. Use instead of label, index or pixels.": "Exact ref only. No other target.",
+        "Visible name, e.g. \"Send\". Instead of element_index.": "Exact visible name.",
+        "Element number": "",
+        "Element identifier": "",
+        "auto (default) or sky_key (background keyboard; needs a window from get_app_state).": "sky_key requires an observed window.",
+    ]
+
+    // A client can carry these on every turn. Keep examples and safety decisions, describe shared fields once.
+    private static let shortUse: [String: String] = [
+        "query": "Use to find controls in a running app. Indexes expire after 120 s. Try texts for multiple targets.",
+        "get_app_state": "Use for a numbered element list. A batch reply already ends with this state. Add include_screenshot only for missing detail.",
+        "click": "Use label or element_index to press a control. Use pixels only without a name.",
+        "type_text": "Use to insert at focus. Click first. No label. Prefer set_value for replacement.",
+        "set_value": "Use to replace a field by label or index and check it. Empty value clears.",
+        "press_key": "Use for a key or shortcut such as \"Return\", \"Escape\" or \"cmd+s\". Menus use press_menu.",
+        "press_menu": "Use a path like File > Save without activating the app. A miss lists available items.",
+        "clipboard": "Use for this client's private clipboard. Mac selection uses press_key with cmd+c, cmd+x or cmd+v.",
+        "teach": "Use start with app and goal to record one app for up to 10 min. Check status. Stop saves an unverified recipe. Secure fields excluded.",
+        "save_as": "Use for a new path. Requires focus borrowing. Reports the file on disk or an open dialog. For Save use press_menu.",
+        "open": "Use to open a file in its default or named app, launch an app, or open a URL in the browser.",
+        "handoff": "Use one checked subtask. Exact fields, switches and named tabs run locally. Stops on risk or uncertainty.",
+        "local_decision": "Use for local advice on observed controls, the next read or recovery after checked delivery. Never acts.",
+        "parallel_batches": "Use for independent native batches in different apps. Each needs a running bundle ID, steps and done_when.",
     ]
 
     static func configured(
@@ -89,7 +110,7 @@ public enum ToolDefinitions {
             if backgroundOnly { properties.removeValue(forKey: "foreground") }
             let description = leanListing && tool.name == BatchTool.name
                 ? tool.description + " Also supports gesture, hover, perform_secondary_action, scroll_into_view and wait_for as steps."
-                : tool.description
+                : (leanListing ? shortUse[tool.name] ?? tool.description : tool.description)
             if !backgroundOnly {
                 properties["strict_background"] = [
                     "type": "boolean",
@@ -97,11 +118,11 @@ public enum ToolDefinitions {
                 ]
             }
             if leanListing {
-                for key in ["app", "window_id", "ref", "label"] {
+                for key in ["app", "window_id", "ref", "label", "key_method", "element_index", "direction"] {
                     if var property = properties[key] as? [String: Any],
                        let description = property["description"] as? String,
                        let replacement = leanDescriptions[description] {
-                        property["description"] = replacement
+                        property["description"] = replacement.isEmpty ? nil : replacement
                         properties[key] = property
                     }
                 }
@@ -170,7 +191,7 @@ public enum ToolDefinitions {
                 properties: [
                     "app": stringProperty(description: "App name"),
                     "window_id": observedWindowIDProperty(),
-                    "inference": ["type": "string", "enum": ["rules", "text", "auto"], "description": "Limit handoff to rules, local text scoring, or configured local vision."],
+                    "inference": ["type": "string", "enum": ["command", "rules", "text", "auto"], "description": "command: one checked English/Dutch shortcut in window_id. rules: no models. text: local scorer. auto: local vision too."],
                     "goal": stringProperty(description: "One bounded subtask, one sentence"),
                     "done_when": ["type": ["object", "array"], "items": ["type": "object"], "description": "Check text, field, absence or file. Turn on/off needs one matching control and state checked/unchecked."],
                     "values": ["type": "object", "description": "Text to type, field name to text: {\"Name\": \"Ann\"}", "additionalProperties": ["type": "string"]],
@@ -278,7 +299,7 @@ public enum ToolDefinitions {
             inputSchema: objectSchema(
                 properties: [
                     "window_id": positiveIntegerProperty(description: "Read this exact window in the running app without changing focus or placement."),
-                    "diff": ["type": "boolean", "description": "Only changes since your last matching read. Automatic on pinned compact reads. False forces a full refresh."],
+                    "diff": ["type": "boolean", "description": "Compact reads shorten identical replies. Pin window_id for changes only. False refreshes."],
                     "compact": ["type": "boolean", "default": false,
                                 "description": "Keep actionable controls and focus, omit extra layout text"],
                     "app": stringProperty(description: "App name or bundle identifier"),
@@ -510,7 +531,11 @@ public enum ToolDefinitions {
             inputSchema: objectSchema(
                 properties: [
                     "app": stringProperty(description: "App name or bundle identifier"),
-                    "text": stringProperty(description: "Text in the control's title, description or value. Substring unless exact."),
+                    "text": stringProperty(description: "One title, description or value."),
+                    "texts": ["type":"array", "minItems": 1, "maxItems": 8, "items": ["type":"string"],
+                              "description":"Find several in one tree. hits are 1-based term numbers. Replaces text."],
+                    "compact": ["type":"boolean", "description":"Omit bounds and actions. Default for texts."],
+                    "wait_ms": positiveIntegerProperty(description: "Wait locally for all terms in window_id, up to 10000 ms."),
                     "role": stringProperty(description: "Accessibility role, e.g. button (AX prefix optional)"),
                     "exact": ["type": "boolean", "description": "Complete match instead of substring. Default false."],
                     "limit": positiveIntegerProperty(description: "Default 20, max 100."),

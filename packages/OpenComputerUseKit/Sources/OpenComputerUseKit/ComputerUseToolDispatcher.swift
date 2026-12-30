@@ -243,7 +243,12 @@ public final class ComputerUseToolDispatcher {
                 if object["web"] == nil { object["web"] = true }
                 return object
             }
-            return try callTool(name: BatchTool.name, arguments: ["steps": webSteps, "goal": arguments["goal"] ?? "web steps"], log: log, notesInResult: notesInResult)
+            // done_when, compact and the other batch arguments still count.
+            var batch = arguments
+            batch["action"] = nil
+            batch["steps"] = webSteps
+            if batch["goal"] == nil { batch["goal"] = "web steps" }
+            return try callTool(name: BatchTool.name, arguments: batch, log: log, notesInResult: notesInResult)
         }
         let result: ToolCallResult
         do {
@@ -593,11 +598,7 @@ public final class ComputerUseToolDispatcher {
         case "query":
             // The targeted search or a full-tree read, whichever ReadRouting has learned to be better for this app.
             let options = try NativeStepValidation.Query(arguments)
-            let matches = try ReadRouting.query(
-                service: service, app: requireString("app", in: arguments),
-                text: options.text, role: options.role, exact: options.exact,
-                limit: options.limit, maxNodes: options.maxNodes, windowID: options.windowID
-            )
+            let matches = try QueryGroup.execute(options, app: requireString("app", in: arguments), service: service)
             return .text(try renderedQueryMatches(matches))
         case "get_app_state":
             let stateApp = try requireString("app", in: arguments)

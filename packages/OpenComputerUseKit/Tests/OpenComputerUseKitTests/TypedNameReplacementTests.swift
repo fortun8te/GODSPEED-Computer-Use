@@ -89,20 +89,20 @@ final class TypedNameReplacementTests: XCTestCase {
     }
 
     func testWhereFolderRequiresTheFullDestinationPath() {
-        XCTAssertTrue(SmartSteps.whereMatches(popupValue: "/Users/michael/work", folder: "/Users/michael/work"))
-        XCTAssertTrue(SmartSteps.whereMatches(popupValue: "/Users/michael/work/", folder: "/Users/michael/work"))
+        XCTAssertTrue(SmartSteps.whereMatches(popupValue: "/Users/example/work", folder: "/Users/example/work"))
+        XCTAssertTrue(SmartSteps.whereMatches(popupValue: "/Users/example/work/", folder: "/Users/example/work"))
         XCTAssertTrue(SmartSteps.whereMatches(popupValue: "/", folder: "/"))
-        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "work", folder: "/Users/michael/work"))
-        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "/Users/another/work", folder: "/Users/michael/work"))
-        XCTAssertFalse(SmartSteps.whereMatches(popupValue: nil, folder: "/Users/michael/work"))
+        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "work", folder: "/Users/example/work"))
+        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "/Users/another/work", folder: "/Users/example/work"))
+        XCTAssertFalse(SmartSteps.whereMatches(popupValue: nil, folder: "/Users/example/work"))
         XCTAssertFalse(SmartSteps.whereMatches(popupValue: "Macintosh HD", folder: "/"))
     }
 
     func testWhereFolderDoesNotGuessThroughSymlinksOrRelativePaths() {
-        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "/Users/michael/link/../work", folder: "/Users/michael/work"))
-        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "~/work", folder: "/Users/michael/work"))
+        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "/Users/example/link/../work", folder: "/Users/example/work"))
+        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "~/work", folder: "/Users/example/work"))
         XCTAssertFalse(SmartSteps.whereMatches(popupValue: "work", folder: "work"))
-        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "/Users/michael/work", folder: "/Users/michael/work "))
-        XCTAssertFalse(SmartSteps.whereMatches(popupValue: " /Users/michael/work/\n", folder: "/Users/michael/work"))
+        XCTAssertFalse(SmartSteps.whereMatches(popupValue: "/Users/example/work", folder: "/Users/example/work "))
+        XCTAssertFalse(SmartSteps.whereMatches(popupValue: " /Users/example/work/\n", folder: "/Users/example/work"))
     }
 }

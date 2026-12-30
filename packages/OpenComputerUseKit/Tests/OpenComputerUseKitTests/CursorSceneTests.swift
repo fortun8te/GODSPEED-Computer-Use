@@ -16,7 +16,7 @@ final class CursorSceneTests: XCTestCase {
         let root = URL(fileURLWithPath: directory, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let saved = SoftwareCursorGlyphRenderer.style
-        SoftwareCursorGlyphRenderer.style = .pure
+        SoftwareCursorGlyphRenderer.style = .codex
         defer { SoftwareCursorGlyphRenderer.style = saved }
         for dark in [true, false] {
             for scale: CGFloat in [1, 2] {
@@ -47,13 +47,13 @@ final class CursorSceneTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let saved = SoftwareCursorGlyphRenderer.style
         let savedClock = SoftwareCursorGlyphRenderer.caretClock
-        SoftwareCursorGlyphRenderer.style = .pure
+        SoftwareCursorGlyphRenderer.style = .codex
         defer {
             SoftwareCursorGlyphRenderer.style = saved
             SoftwareCursorGlyphRenderer.caretClock = savedClock
         }
         let rate = 60.0
-        let scale: CGFloat = 2
+        let scale: CGFloat = 4
         let click = CGPoint(x: 68, y: 133)
         let textOrigin = CGPoint(x: 86, y: 101)
         let editorFont = NSFont.systemFont(ofSize: 14)
@@ -66,11 +66,12 @@ final class CursorSceneTests: XCTestCase {
                                   dragging: false, changesDisplay: false, route: nil, at: time, speed: 1,
                                   queuedBehind: 0, fadesIn: appear)
         }
-        let first = route(CGPoint(x: 151, y: 72), click, at: 0.18, appear: true)
+        let first = route(CGPoint(x: 286, y: 186), click, at: 0.08, appear: true)
         let second = route(click, caret("Check the captions"), at: 2.45)
         let suffix = " and audio"
         let pause = CursorRest(start: 6.05)
         let finish = CursorRetirement(start: 6.8, opacity: PureCursorLook.restAlpha)
+        var codexPose = CodexCursorPose()
         var pose = CursorPoseDynamics()
         var typing = CursorTypingTransition()
         var caption = CursorCaption.Motion()
@@ -86,7 +87,7 @@ final class CursorSceneTests: XCTestCase {
                 defer { NSGraphicsContext.restoreGraphicsState() }
                 context.scaleBy(x: scale, y: scale)
                 let added = String(suffix.prefix(min(suffix.count, max(0, Int((t - 3.04) * 11)))))
-                drawDocument(context: context, dark: true, completed: t > 1.73, suffix: added)
+                drawDocument(context: context, dark: true, completed: t > 0.76, suffix: added)
                 context.saveGState()
                 context.setAlpha(PureCursorLook.smooth((t - 0.12) / AgentWindowGlowStage.fadeIn)
                                  * (1 - PureCursorLook.smooth((t - 5.2) / AgentWindowGlowStage.fadeOut)))
@@ -103,7 +104,7 @@ final class CursorSceneTests: XCTestCase {
                 let active = elapsed >= 0 && elapsed < PureCursorLook.ringDuration
                 let ring = active ? CursorClickRipple(progress: elapsed / PureCursorLook.ringDuration, strength: 1,
                                                       reducesMotion: false) : nil
-                let press = active ? PureCursorLook.pressDepth(at: elapsed / visualCursorClickPulseDuration(speed: 1)) : 0
+                let press = active ? CodexCursorMotion.press(at: elapsed) : 0
                 var status: CursorStatusFrame?
                 switch t {
                 case 0.43..<0.68: status = .init(kind: .hovering, age: t - 0.43)
@@ -122,7 +123,8 @@ final class CursorSceneTests: XCTestCase {
                 let snapshot = try XCTUnwrap(SoftwareCursorOverlay.snapshotForTesting(
                     name: ProcessInfo.processInfo.environment["GODSPEED_SCENE_NAME"], status: status, ripple: ring, indicator: editing ? .init(feedback: .typing) : nil,
                     press: press, scale: scale, keyLabel: "⌘S", typingBlend: typing.value,
-                    light: state.rotation * 4, captionOpacity: rest.caption, accessoryWidth: caption.width))
+                    light: state.rotation * 4, captionOpacity: rest.caption, accessoryWidth: caption.width,
+                    travel: codexPose.advance(glide: t >= glide.startTime && !glide.isFinished(at: t) ? glide : nil, at: t, dt: 1 / rate)))
                 let frame = CGRect(origin: CGPoint(x: ((position.x - tip.x) * scale).rounded() / scale,
                                                     y: ((position.y - tip.y) * scale).rounded() / scale),
                                    size: SoftwareCursorPanelMetrics.size)

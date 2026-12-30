@@ -111,6 +111,9 @@ final class CursorStatusTests: XCTestCase {
     }
 
     func testClickRingOutlivesThePressAndEndsAfterAbout350Milliseconds() {
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .pure
+        defer { SoftwareCursorGlyphRenderer.style = saved }
         showCursor()
         SoftwareCursorOverlay.pulseClick(at: point, clickCount: 1, mouseButton: .left, in: nil)
         SoftwareCursorOverlay.waitUntilIdleForTesting()

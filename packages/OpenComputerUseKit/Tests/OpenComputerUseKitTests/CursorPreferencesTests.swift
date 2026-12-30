@@ -4,6 +4,19 @@ import XCTest
 
 @MainActor
 final class CursorPreferencesTests: XCTestCase {
+    func testVisibleCursorAlwaysHonorsSystemReducedMotion() {
+        for requested in [false, true] {
+            for system in [false, true] {
+                XCTAssertEqual(OverlayTestVisibility.reducedMotion(requested: requested, system: system,
+                                                                  invisibleFixture: false), requested || system)
+                #if DEBUG
+                XCTAssertEqual(OverlayTestVisibility.reducedMotion(requested: requested, system: system,
+                                                                  invisibleFixture: true), requested)
+                #endif
+            }
+        }
+    }
+
     func testDefaultPresentationIsVisibleAndStaysWithItsWindow() {
         let settings = VisualCursorSettings(environment: [:])
         XCTAssertTrue(settings.enabled)

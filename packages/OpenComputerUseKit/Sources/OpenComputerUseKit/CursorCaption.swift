@@ -318,6 +318,7 @@ struct CursorTravelPose: Equatable {
     var axis: CGFloat = 0
     var stretch: CGFloat = 0
     var tilt: CGFloat = 0
+    var squash: CGFloat?
 
     init(velocity: CGVector = .zero, angle: CGFloat = 0) {
         let speed = hypot(velocity.dx, velocity.dy)
@@ -329,10 +330,10 @@ struct CursorTravelPose: Equatable {
     }
 
     func transform(around tip: CGPoint) -> CGAffineTransform {
-        guard stretch > 0 else { return .identity }
+        guard stretch != 0 || tilt != 0 else { return .identity }
         return CGAffineTransform(translationX: tip.x, y: tip.y)
             .rotated(by: axis)
-            .scaledBy(x: 1 + stretch, y: 1 / (1 + stretch))
+            .scaledBy(x: 1 + stretch, y: squash.map { 1 - $0 } ?? (1 / (1 + stretch)))
             .rotated(by: tilt - axis)
             .translatedBy(x: -tip.x, y: -tip.y)
     }

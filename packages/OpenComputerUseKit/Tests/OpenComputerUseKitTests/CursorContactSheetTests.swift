@@ -66,7 +66,7 @@ final class CursorContactSheetTests: XCTestCase {
             label(title, at: CGPoint(x: labelW + CGFloat(i) * cellW + 8, y: sheetH - cellH + 18))
         }
         let saved = SoftwareCursorGlyphRenderer.style
-        SoftwareCursorGlyphRenderer.style = .pure
+        SoftwareCursorGlyphRenderer.style = .codex
         SoftwareCursorGlyphRenderer.caretClock = { 0.25 }  // the caret's "on" half
         defer {
             SoftwareCursorGlyphRenderer.style = saved
@@ -143,7 +143,7 @@ final class CursorContactSheetTests: XCTestCase {
         context.setFillColor(CGColor(gray: 0.5, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
         let saved = SoftwareCursorGlyphRenderer.style
-        SoftwareCursorGlyphRenderer.style = .pure
+        SoftwareCursorGlyphRenderer.style = .codex
         SoftwareCursorGlyphRenderer.caretClock = { 0.25 }
         defer { SoftwareCursorGlyphRenderer.style = saved; SoftwareCursorGlyphRenderer.caretClock = { CACurrentMediaTime() } }
         let total = cellH * CGFloat(rows)

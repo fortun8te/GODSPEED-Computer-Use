@@ -18,12 +18,9 @@ enum FinderRename {
                   !text.isEmpty, text.count <= 255, !text.contains("/"), !text.contains("\n") else { return nil }
             newName = text
             target = "item 1 of (get selection)"
-            // A name without an extension only renames a folder that was just made ("untitled folder").
-            if !text.contains(".") {
-                let check = "tell application id \"com.apple.finder\" to return name of item 1 of (get selection)"
-                guard let current = AppleEventsGate.run(check, bundle: "com.apple.finder")?.stringValue,
-                      current.lowercased().hasPrefix("untitled folder") else { return nil }
-            }
+            let check = "tell application id \"com.apple.finder\" to return name of item 1 of (get selection)"
+            guard let current = AppleEventsGate.run(check, bundle: "com.apple.finder")?.stringValue,
+                  typedTextRenames(current, to: text) else { return nil }
         case "set_value":
             guard let value = (arguments["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), isFileName(value),
                   let label = (arguments["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), isFileName(label) else { return nil }
@@ -44,6 +41,14 @@ enum FinderRename {
             throw ComputerUseError.acknowledged("Finder accepted the rename request, but the resulting name could not be confirmed. Read the folder before retrying.")
         }
         return .text("Renamed the item to \"\(actual)\" in Finder. No Return needed.", deliveryState: .verified)
+    }
+
+    /// Typed text can be meant for anything. It renames the selected item only when that item is a folder that was
+    /// just made, or a file of the same type as the typed name.
+    static func typedTextRenames(_ current: String, to text: String) -> Bool {
+        if current.lowercased().hasPrefix("untitled folder") { return true }
+        let kind = (text as NSString).pathExtension.lowercased()
+        return !kind.isEmpty && kind == (current as NSString).pathExtension.lowercased()
     }
 
     /// A plain file name: no path separators, not empty, not a key name.

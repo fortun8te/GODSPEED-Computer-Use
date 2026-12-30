@@ -145,6 +145,7 @@ func coveringWindowBounds(above windowID: CGWindowID) -> [CGRect] {
 }
 private let axContentsAttribute = "AXContents"
 private let axVisibleChildrenAttribute = "AXVisibleChildren"
+private let axVisibleRowsAttribute = "AXVisibleRows"
 private let compactGenericActionTargetMaxWidth: CGFloat = 240
 private let compactGenericActionTargetMaxHeight: CGFloat = 120
 
@@ -709,22 +710,31 @@ func isSnapshotRootRole(_ role: String?) -> Bool {
 /// `AXManualAccessibility` / `AXEnhancedUserInterface` on every snapshot read.
 private enum AccessibilityModeCache {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var manualAcceptedByPID: [pid_t: Bool] = [:]
+    nonisolated(unsafe) private static var manualAcceptedByPID: [pid_t: (accepted: Bool, launched: Date?)] = [:]
 
     static func cached(pid: pid_t) -> Bool? {
         guard pid > 0 else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        return manualAcceptedByPID[pid]
+        guard let entry = lock.withLock({ manualAcceptedByPID[pid] }) else { return nil }
+        // A process id is reused after an app quits. The new app has not been asked yet.
+        return entry.launched == launchDate(pid) ? entry.accepted : nil
     }
 
     static func record(pid: pid_t, accepted: Bool) {
         guard pid > 0 else { return }
-        lock.lock()
-        if manualAcceptedByPID.count >= 64 { manualAcceptedByPID.removeAll() }
-        manualAcceptedByPID[pid] = accepted
-        lock.unlock()
+        let launched = launchDate(pid)
+        lock.withLock {
+            if manualAcceptedByPID.count >= 64 { manualAcceptedByPID.removeAll() }
+            manualAcceptedByPID[pid] = (accepted, launched)
+        }
     }
+
+    private static func launchDate(_ pid: pid_t) -> Date? {
+        NSRunningApplication(processIdentifier: pid)?.launchDate
+    }
+}
+
+func accessibilityModeAnswerIsFinal(_ answer: AXError) -> Bool {
+    answer != .cannotComplete
 }
 
 /// Returns `true` when the app accepts `AXManualAccessibility`, i.e. it builds
@@ -747,7 +757,8 @@ private func enableBestEffortAccessibilityModes(_ appElement: AXUIElement) -> Bo
     // can't depend on that write succeeding.
     _ = stringValue(of: appElement, attribute: kAXRoleAttribute)
     let accepted = manual == .success
-    AccessibilityModeCache.record(pid: targetPID, accepted: accepted)
+    // A busy app that did not answer has not refused: ask it again at the next read.
+    if accessibilityModeAnswerIsFinal(manual) { AccessibilityModeCache.record(pid: targetPID, accepted: accepted) }
     return accepted
 }
 
@@ -1119,7 +1130,7 @@ private struct TreeRenderer {
     var nextIndex = 0
     var lines: [String] = []
     var records: [Int: ElementRecord] = [:]
-    var identifierIndex: [String: String] = [:]
+    private var stoppedEarly = false
     var focusedSummary: String?
     private var selected: Set<TraversalElementKey> = []
     private var rendered: Set<TraversalElementKey> = []
@@ -1132,7 +1143,7 @@ private struct TreeRenderer {
     mutating func render(_ root: AXUIElement) {
         let truncated = plan(root)
         renderSelected(root)
-        if truncated { lines.append("[Accessibility tree truncated: prioritized visible controls; some nodes were omitted.]") }
+        if truncated || stoppedEarly { lines.append("[Accessibility tree truncated: prioritized visible controls; some nodes were omitted.]") }
     }
 
     // Discover before rendering: a large early list cannot consume the output budget
@@ -1168,7 +1179,7 @@ private struct TreeRenderer {
         }
         let rootFrame = resolveLocalFrame(of: root, windowBounds: nil)
         enqueue(.init(node: root, depth: 0, inCollection: false, viewport: rootFrame))
-        while selected.count < limit, let rank = queues.indices.first(where: { offsets[$0] < queues[$0].count }) {
+        while selected.count < limit, !AXSnapshotReadCache.walkMustStop, let rank = queues.indices.first(where: { offsets[$0] < queues[$0].count }) {
             let work = queues[rank][offsets[rank]]; offsets[rank] += 1
             let key = TraversalElementKey(element: work.node)
             selected.insert(key)
@@ -1195,6 +1206,7 @@ private struct TreeRenderer {
     }
 
     private mutating func renderSelected(_ root: AXUIElement, depth: Int = 0, ancestors: [AXUIElement] = []) {
+        guard !AXSnapshotReadCache.walkMustStop else { stoppedEarly = true; return }
         guard selected.contains(.init(element: root)), rendered.insert(.init(element: root)).inserted else { return }
         guard shouldContinueRendering(nextIndex: nextIndex, depth: depth, limits: context.treeLimits) else {
             return
@@ -1415,10 +1427,6 @@ private struct TreeRenderer {
         )
         records[index] = record
 
-        if let axIdentifier, let localFrame {
-            identifierIndex[axIdentifier] = "\(axIdentifier) -> \(index) @ \(localFrame.renderedLocalFrame)"
-        }
-
         if let focusedElement = context.focusedElement, CFEqual(focusedElement, root) {
             focusedSummary = lineBody
         }
@@ -1467,10 +1475,6 @@ private struct TreeRenderer {
         )
     }
 
-    private func opaqueIdentifier(for element: AXUIElement) -> String {
-        String(CFHash(element))
-    }
-
     private func webAreaDepth(role: String, ancestors: [AXUIElement]) -> Int? {
         if role == axWebAreaRole {
             return 0
@@ -1503,7 +1507,10 @@ private struct TreeRenderer {
         var children: [AXUIElement] = []
         var inspected = 0
         var seen: Set<TraversalElementKey> = []
-        for attribute in attributes {
+        for planned in attributes {
+            let attribute = planned == kAXRowsAttribute
+                ? rowsAttribute(rowCount: rowCount ?? 0) { reader.arrayCount(element, axVisibleRowsAttribute) } : planned
+            if attribute != planned { truncated = true }
             let page = reader.array(element, attribute, limit: max(0, limit - inspected))
             if page.truncated { truncated = true }
             var source = page.values
@@ -1511,7 +1518,7 @@ private struct TreeRenderer {
             // OCU Fast: keep only the on-screen rows of a list/table/outline (capped), as before the
             // upstream planner. Some apps (SwiftUI lists such as Calculator's history) report every row
             // as visible and answer AX slowly, so rendering hundreds of off-screen rows took 15-30 s.
-            if attribute == kAXRowsAttribute || (attribute == axVisibleChildrenAttribute && usesRowsAsPrimaryRole(role)) {
+            if planned == kAXRowsAttribute || (attribute == axVisibleChildrenAttribute && usesRowsAsPrimaryRole(role)) {
                 source = visibleCollectionRows(in: source, parent: element)
                 if source.count < page.values.count { truncated = true }
             }
@@ -1565,6 +1572,15 @@ private let contentsContainerRoles: Set<String> = [
     kAXSplitGroupRole as String,
     kAXTabGroupRole as String,
 ]
+
+/// `AXRows` starts at the first row, so in a long list scrolled far down the read budget ends before the rows on
+/// screen. A table that can name its visible rows is asked for those instead.
+func rowsAttribute(rowCount: Int, visibleRowCount: () -> Int?) -> String {
+    guard rowCount > maxCollectionRows, let visible = visibleRowCount(), visible > 0, visible < rowCount else {
+        return kAXRowsAttribute
+    }
+    return axVisibleRowsAttribute
+}
 
 func childTraversalAttributes(role: String?, hasRows: Bool, hasVisibleChildren: Bool) -> [String] {
     if hasVisibleChildren && usesRowsAsPrimaryRole(role) { return [axVisibleChildrenAttribute] }
@@ -2810,6 +2826,7 @@ enum TargetedAX {
         let truncated: Bool
         let stopReason: String?
         let visitedNodes: Int
+        var hitLists: [[Int]] = []
     }
 
 }
@@ -3037,12 +3054,14 @@ extension SnapshotBuilder {
     /// Use one bounded traversal so every app has the same visibility and match rules.
     static func targetedSearch(
         _ criteria: TargetedAX.Criteria, in context: TargetedAX.WindowContext, timeout: TimeInterval = 2,
-        completionFieldName: String? = nil
+        completionFieldName: String? = nil, texts: [String]? = nil
     ) throws -> TargetedAX.SearchResult {
         let deadline = TimingLog.now() + min(timeout, BrowserCallBudget.activeRemaining ?? timeout)
         let expired = { ProcessInfo.processInfo.systemUptime >= deadline }
         var scans: [AXSearchNode: NodeScan] = [:]
         var records: [AXSearchNode: ElementRecord] = [:]
+        let group = texts.map { QueryGroup.criteria(criteria, terms: $0) }
+        var termHits: [AXSearchNode: [Int]] = [:]
         var textTruncated = false
         var hiddenCompletionMatch = false
         var clip: CGRect?
@@ -3055,7 +3074,6 @@ extension SnapshotBuilder {
             scans[node] = scan
             if node == root { clip = scan.globalFrame }
             let visible = scan.globalFrame.map { frame in frame.isEmpty || clip.map { frame.intersects($0) } ?? true } ?? true
-            if visible, criteria.text != nil, [scan.title, scan.description, scan.value].contains(where: { ($0?.count ?? 0) > 1000 }) { textTruncated = true }
             let matches: Bool
             if let completionFieldName {
                 let title = DoneCheck.normalizedFieldLabel(scan.title ?? "")
@@ -3065,8 +3083,18 @@ extension SnapshotBuilder {
                 if matches, [scan.title, scan.description, scan.value].contains(where: { ($0?.count ?? 0) > 1000 }) {
                     textTruncated = true
                 }
+            } else if let group {
+                let hits = visible ? QueryGroup.hits(group, role: scan.role, title: scan.title,
+                    description: scan.description, value: scan.value, identifier: scan.identifier) : []
+                matches = !hits.isEmpty
+                if matches { termHits[node] = hits }
             } else {
                 matches = visible && targetedRecordMatches(criteria, role: scan.role, title: scan.title, description: scan.description, value: scan.value, identifier: scan.identifier)
+            }
+            if visible, completionFieldName == nil, criteria.text != nil || group != nil,
+               QueryGroup.incompleteText(role: scan.role, filter: criteria, matched: matches,
+                                         fields: [scan.title, scan.description, scan.value, scan.identifier]) {
+                textTruncated = true
             }
             if matches {
                 if completionFieldName != nil, !visible {
@@ -3099,7 +3127,9 @@ extension SnapshotBuilder {
             return ([], false)
         })
         let reason = result.stopReason ?? (hiddenCompletionMatch ? "offscreen_match" : (textTruncated ? "text_limit" : nil))
-        return .init(records: result.matches.compactMap { records[$0] }, truncated: reason != nil, stopReason: reason, visitedNodes: result.visitedNodes)
+        return .init(records: result.matches.compactMap { records[$0] }, truncated: reason != nil,
+                     stopReason: reason, visitedNodes: result.visitedNodes,
+                     hitLists: group == nil ? [] : result.matches.compactMap { termHits[$0] })
     }
 
     private struct AXSearchNode: Hashable {

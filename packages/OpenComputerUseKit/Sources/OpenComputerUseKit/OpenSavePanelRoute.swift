@@ -106,11 +106,8 @@ struct OpenSavePanelRoute: Equatable {
     }
 
     private static func isPanelService(_ candidate: pid_t, forApp pid: pid_t) -> Bool {
-        guard responsiblePID(for: candidate) == pid else { return false }
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        let length = proc_pidpath(candidate, &buffer, UInt32(buffer.count))
-        guard length > 0 else { return false }
-        return isPanelServiceExecutable(String(cString: buffer))
+        guard responsiblePID(for: candidate) == pid, let path = AppDiscovery.executablePath(of: candidate) else { return false }
+        return isPanelServiceExecutable(path)
     }
 
     private typealias ResponsibleFunction = @convention(c) (pid_t) -> pid_t

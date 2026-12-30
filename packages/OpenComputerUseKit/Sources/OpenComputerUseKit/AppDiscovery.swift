@@ -217,10 +217,13 @@ enum AppDiscovery {
         var pids = [pid_t](repeating: 0, count: Int(count) + 64)
         let filled = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
         guard filled > 0 else { return [] }
-        return pids.prefix(Int(filled)).compactMap { pid in
-            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-            return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? (pid, String(cString: buffer)) : nil
-        }
+        return pids.prefix(Int(filled)).compactMap { pid in executablePath(of: pid).map { (pid, $0) } }
+    }
+
+    static func executablePath(of pid: pid_t) -> String? {
+        var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        return length > 0 ? String(decoding: buffer.prefix(Int(length)), as: UTF8.self) : nil
     }
 
     static func policyBundleIdentifier(_ query: String) -> String? {
@@ -577,22 +580,33 @@ enum AppDiscovery {
             semaphore.signal()
         }
 
-        waitForSignal(semaphore)
+        guard waitForSignal(semaphore, until: launchCutoff()) else {
+            throw ComputerUseError.timedOut("macOS did not confirm that the app opened in time. Read the app list before opening it again.", delivery: .outcomeUnknown)
+        }
 
         if let launchError = errorBox.error {
             throw launchError
         }
     }
 
-    private static func waitForSignal(_ semaphore: DispatchSemaphore) {
-        if Thread.isMainThread {
-            while semaphore.wait(timeout: .now()) == .timedOut {
-                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
-            }
-            return
-        }
+    private static func launchCutoff() -> TimeInterval {
+        ProcessInfo.processInfo.systemUptime + min(20, max(0, RequestDeadline.remaining ?? 20))
+    }
 
-        semaphore.wait()
+    /// False when the answer did not come by `cutoff` (system uptime), or the request was cancelled.
+    static func waitForSignal(_ semaphore: DispatchSemaphore, until cutoff: TimeInterval) -> Bool {
+        while !RequestCancellation.requested {
+            let left = cutoff - ProcessInfo.processInfo.systemUptime
+            if Thread.isMainThread {
+                if semaphore.wait(timeout: .now()) == .success { return true }
+                guard left > 0 else { return false }
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+            } else {
+                if semaphore.wait(timeout: .now() + max(0, min(0.05, left))) == .success { return true }
+                guard left > 0 else { return false }
+            }
+        }
+        return false
     }
 
     private final class LaunchErrorBox: @unchecked Sendable {
@@ -801,12 +815,13 @@ enum AppDiscovery {
 }
 
 enum AppSafetyPolicy {
+    /// Lowercase: macOS matches bundle identifiers without case, so this list must too.
     private static let blockedBundleIdentifiers: Set<String> = [
         "com.1password.1password",
         "com.1password.safari",
         "com.bitwarden.desktop",
         "com.dashlane.dashlanephonefinal",
-        "com.lastpass.LastPass",
+        "com.lastpass.lastpass",
         "com.nordsec.nordpass",
         "me.proton.pass.electron",
         "me.proton.pass.catalyst",
@@ -817,7 +832,7 @@ enum AppSafetyPolicy {
             return false
         }
 
-        return blockedBundleIdentifiers.contains(bundleIdentifier)
+        return blockedBundleIdentifiers.contains(bundleIdentifier.lowercased())
     }
 
     static func permissionDenied(bundleIdentifier: String) -> ComputerUseError {

@@ -51,6 +51,9 @@ enum LocalDecisionTool {
               let data = try? JSONSerialization.data(withJSONObject: body), data.count <= 64 * 1024 else {
             throw ComputerUseError.invalidArguments("The typed decision must fit within 64 KiB.")
         }
+        guard !PrivateEvidence.containsSensitive(body) else {
+            return .text("No local recommendation. Sensitive evidence withheld.", deliveryState: .notSent)
+        }
         let metricPrefix = "gsd1_" + role
         let telemetry = ToolTelemetry.current
         let deadline = BrowserCallBudget.activeRemaining ?? 8

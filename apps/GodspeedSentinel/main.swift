@@ -104,6 +104,7 @@ final class Sentinel: NSObject, NSApplicationDelegate {
     /// Other processes' windows already above ours once launch settled. Nil until then.
     private var baselineAhead: Set<Int>?
     private var raised: Set<Int> = []
+    private let parent = getppid()
 
     init(options: Options, log: EventLog) {
         self.options = options
@@ -282,6 +283,8 @@ final class Sentinel: NSObject, NSApplicationDelegate {
 
     /// Reads only window numbers, layers and owner pids. Titles and owner names are never touched.
     @objc private func sampleWindowOrder() {
+        // Whoever started it is gone, so nobody will stop it, and it would keep the keyboard until its time is up.
+        if getppid() != parent { stop() }
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
         ) as? [[String: Any]] else { return }

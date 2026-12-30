@@ -87,6 +87,9 @@ final class CursorMotionQualityTests: XCTestCase {
     }
 
     func testWindowMovedMidFlightBendsInsteadOfTurningACorner() {
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .pure
+        defer { SoftwareCursorGlyphRenderer.style = saved }
         let scenario = CursorMotionFilmstripTests.scenarios.first { $0.name == "11-retarget" }!
         let metrics = CursorMotionFilmstripTests.metrics(scenario, CursorMotionFilmstripTests.simulate(scenario))
         XCTAssertLessThan(metrics.worstTurnDegrees, 20)
@@ -122,6 +125,9 @@ final class CursorMotionQualityTests: XCTestCase {
     }
 
     func testEveryRenderedScenarioMovesSmoothly() {
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .pure
+        defer { SoftwareCursorGlyphRenderer.style = saved }
         for scenario in CursorMotionFilmstripTests.scenarios {
             let metrics = CursorMotionFilmstripTests.metrics(scenario, CursorMotionFilmstripTests.simulate(scenario))
             XCTAssertFalse(metrics.leftDisplays, scenario.name)

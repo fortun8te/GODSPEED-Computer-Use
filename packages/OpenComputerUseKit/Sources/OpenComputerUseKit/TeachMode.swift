@@ -153,7 +153,7 @@ final class TeachMode: @unchecked Sendable {  // every mutable field is guarded 
             if !result.needsValue.isEmpty {
                 lines.append("The recipe needs the value for \(result.needsValue.joined(separator: ", ")) again before it can run. Secure field text is never stored.")
             }
-            lines.append("It becomes verified only after one replay passes its check.")
+            lines.append("It does not run by its goal yet. Send these steps as a batch with a done_when check; when that passes, the goal replays them.")
         } else {
             lines.append("The recipe could not be saved.")
         }

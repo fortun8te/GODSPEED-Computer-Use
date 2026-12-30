@@ -206,33 +206,6 @@ struct CursorColor: Equatable, Sendable {
     }
 }
 
-private enum SoftwareCursorGlyphColors {
-    /// Dark graphite, used when no colour is chosen.
-    static let defaultBase = (red: CGFloat(0.105), green: CGFloat(0.11), blue: CGFloat(0.125))
-    /// The cool blue the default cursor glows in.
-    static let defaultGlow = "#5E5C60"
-
-    /// The body's lighter top edge, so the fill reads as a soft sheen rather than a flat shape.
-    static func sheen(_ tint: CursorColor?) -> NSColor {
-        let base = tint ?? CursorColor(hex: "#1B1C20")!
-        return base.lighter(0.20, alpha: 0.98)
-    }
-
-    static func fill(_ tint: CursorColor?) -> NSColor {
-        guard let tint else {
-            return NSColor(calibratedRed: defaultBase.red, green: defaultBase.green, blue: defaultBase.blue, alpha: 0.98)
-        }
-        return NSColor(calibratedRed: tint.red, green: tint.green, blue: tint.blue, alpha: 0.98)
-    }
-
-    static func glow(_ tint: CursorColor?, lighter amount: CGFloat, alpha: CGFloat) -> CGColor {
-        let base = tint ?? CursorColor(hex: defaultGlow)!
-        return base.lighter(amount, alpha: alpha).cgColor
-    }
-
-    static let pointerStroke = NSColor(calibratedWhite: 0.98, alpha: 0.96)
-}
-
 enum SoftwareCursorGlyphRenderer {
     private static let referenceImage = loadReferenceCursorWindowImage()
     /// The chosen cursor colour (set from the request's cursor settings). With a colour, the cursor is
@@ -244,28 +217,29 @@ enum SoftwareCursorGlyphRenderer {
     nonisolated(unsafe) private static var cachedFog: (tint: CursorColor?, gradient: CGGradient)?
     /// How much the glass enlarges what is under it.
     static let magnification: CGFloat = 1.4
-    /// PURE is the native glass silhouette. The other styles remain opt-in for existing installations.
-    enum Style: String { case pure, system, glass, classic }
+    /// Both native motion profiles use the liquid glass arrow and give the same action feedback.
+    enum Style: String { case codex, pure, system, glass, classic }
     /// Read once at launch; tests may swap it.
     nonisolated(unsafe) static var style: Style = Style(
         rawValue: (ProcessInfo.processInfo.environment["OPEN_COMPUTER_USE_CURSOR_STYLE"] ?? "").lowercased()
-    ) ?? .pure
+    ) ?? .codex
+    static var usesNativeFeedback: Bool { style == .codex || style == .pure }
     private static var usesClassicArtwork: Bool { style == .classic }
     /// Styles drawn like a person's pointer: upright, crisp, mono.
-    static var isPointerStyle: Bool { style == .pure || style == .system }
+    static var isPointerStyle: Bool { usesNativeFeedback || style == .system }
 
     /// Whether the drawn glyph turns and leans with the motion. PURE's pointer never does, lens or not; the system
     /// arrow leans only to carry the old glass lens.
     static func rotates(lensEnabled: Bool) -> Bool {
         switch style {
-        case .pure: false
+        case .codex, .pure: false
         case .system: lensEnabled
         case .glass, .classic: true
         }
     }
 
     /// Whether the screen under the cursor is captured for the glass lens. PURE's pointer has no lens.
-    static func usesBackdrop(lensEnabled: Bool) -> Bool { lensEnabled && style != .pure }
+    static func usesBackdrop(lensEnabled: Bool) -> Bool { lensEnabled && !usesNativeFeedback }
 
     static func draw(
         in bounds: CGRect,
@@ -282,15 +256,15 @@ enum SoftwareCursorGlyphRenderer {
     ) {
         let drawingState = state.appKitDrawingState
         let beam = typingBlend ?? (indicator?.feedback == .typing ? 1 : 0)
-        if let ripple, ripple.opacity > 0, style != .pure {
+        if let ripple, ripple.opacity > 0, !usesNativeFeedback {
             if isPointerStyle, backdrop == nil {
                 drawPointerRipple(ripple, in: bounds, context: context)
             } else {
                 drawClickRipple(ripple, in: bounds, context: context)
             }
         }
-        if style == .pure {
-            drawPure(in: bounds, context: context, press: state.clickProgress, ripple: ripple, indicator: indicator,
+        if usesNativeFeedback {
+            drawNative(in: bounds, context: context, press: state.clickProgress, ripple: ripple, indicator: indicator,
                      beam: beam, status: status, agentNumber: agentNumber, pillLabel: pillLabel,
                      presentation: presentation)
             return
@@ -334,7 +308,7 @@ enum SoftwareCursorGlyphRenderer {
         }
     }
 
-    // MARK: PURE pointer
+    // MARK: Native pointers
 
     /// The caret's blink clock; the state sheet test pins it to an "on" moment.
     nonisolated(unsafe) static var caretClock: () -> CFTimeInterval = { CACurrentMediaTime() }
@@ -346,7 +320,7 @@ enum SoftwareCursorGlyphRenderer {
     }
 
     /// Only the pointer scales on press or lift. The target, contact waves, and identity stay put.
-    private static func drawPure(in bounds: CGRect, context c: CGContext, press: CGFloat, ripple: CursorClickRipple?,
+    private static func drawNative(in bounds: CGRect, context c: CGContext, press: CGFloat, ripple: CursorClickRipple?,
                                  indicator: CursorInteractionIndicator?, beam: CGFloat, status: CursorStatusFrame?,
                                  agentNumber: Int?, pillLabel: String?, presentation p: CursorPresentation) {
         let (tip, unit) = tipPoint(in: bounds)
@@ -359,6 +333,16 @@ enum SoftwareCursorGlyphRenderer {
         c.saveGState()
         defer { c.restoreGState() }
 
+        let followsSpring = style == .codex
+        let waiting = followsSpring && !reduced && status?.kind == .thinking
+            ? sin((status?.age ?? 0) * .pi / 0.685) : 0
+        if followsSpring && !p.appearance.solid && morph.arrowAlpha > 0.001 {
+            // Let the shadow follow the glass during large turns. Keep the event itself fixed.
+            c.saveGState()
+            if !reduced { c.concatenate(p.travel.transform(around: tip)) }
+            CodexCursorArt.drawField(at: tip, unit: unit, opacity: morph.arrowAlpha * (0.32 + 0.12 * press), in: c)
+            c.restoreGState()
+        }
         if let ripple {
             drawContact(ripple, tip: tip, size: min(size, 2 * unit), reduced: reduced, in: c)
         } else if hover > 0 {
@@ -370,15 +354,20 @@ enum SoftwareCursorGlyphRenderer {
         if morph.arrowAlpha > 0.001 {
             var scale = morph.arrowScaleX
             if !reduced {
-                scale *= PureCursorLook.pressScale(press: press)
+                scale *= followsSpring ? 1 - 0.30 * press : PureCursorLook.pressScale(press: press)
                 scale *= lift ? PureCursorLook.dragLift.scale : (1 + (PureCursorLook.hoverScale - 1) * hover)
             }
-            let art = PureCursorArt.rect(tip: tip, unit: size, scale: scale)
             c.saveGState()
             if !reduced { c.concatenate(p.travel.transform(around: tip)) }
+            if waiting != 0 {
+                c.translateBy(x: tip.x, y: tip.y)
+                c.rotate(by: waiting * .pi / 18)
+                c.translateBy(x: -tip.x, y: -tip.y)
+            }
+            let art = PureCursorArt.rect(tip: tip, unit: size, scale: scale)
             PureCursorArt.drawArrow(in: art, context: c, pixelsPerPoint: art.width / PureCursorArt.side,
                                     opacity: morph.arrowAlpha, glowAlpha: max(hover * 0.75, press * 0.56),
-                                    lift: lift ? 1 : 0, appearance: p.appearance, light: reduced ? 0 : p.light)
+                                    lift: lift ? 1 : 0, appearance: p.appearance, light: reduced ? 0 : p.light + 0.6 * waiting)
             c.restoreGState()
         }
 
@@ -821,96 +810,6 @@ enum SoftwareCursorGlyphRenderer {
         ) else { return nil }
         cachedFog = (tint, gradient)
         return gradient
-    }
-
-    private static func drawPointer(
-        in context: CGContext,
-        center: CGPoint,
-        rotation: CGFloat,
-        clickProgress: CGFloat,
-        cursorBodyOffset: CGVector,
-        boundsMidpoint: CGPoint
-    ) {
-        let pointerRect = CGRect(
-            x: center.x - (SoftwareCursorGlyphMetrics.pointerSize.width / 2),
-            y: center.y - (SoftwareCursorGlyphMetrics.pointerSize.height / 2),
-            width: SoftwareCursorGlyphMetrics.pointerSize.width,
-            height: SoftwareCursorGlyphMetrics.pointerSize.height
-        )
-        let outerPath = pointerPath(in: pointerRect)
-
-        context.saveGState()
-        context.translateBy(
-            x: boundsMidpoint.x + cursorBodyOffset.dx,
-            y: boundsMidpoint.y + cursorBodyOffset.dy
-        )
-        context.rotate(by: rotation)
-        context.scaleBy(x: 1 - (clickProgress * 0.04), y: 1 + (clickProgress * 0.02))
-        context.translateBy(
-            x: -(boundsMidpoint.x + cursorBodyOffset.dx),
-            y: -(boundsMidpoint.y + cursorBodyOffset.dy)
-        )
-        context.translateBy(x: center.x, y: center.y)
-        context.rotate(by: SoftwareCursorGlyphMetrics.pointerArtworkRotation)
-        context.translateBy(x: -center.x, y: -center.y)
-
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowBlurRadius = 4.5 + (clickProgress * 1.6)
-        shadow.shadowOffset = CGSize(width: 0, height: -1.0)
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.34)
-        shadow.set()
-        NSColor.black.withAlphaComponent(0.20).setFill()
-        outerPath.fill()
-        NSGraphicsContext.restoreGraphicsState()
-
-        if let gradient = NSGradient(starting: SoftwareCursorGlyphColors.sheen(tint), ending: SoftwareCursorGlyphColors.fill(tint)) {
-            gradient.draw(in: outerPath, angle: -90)
-        } else {
-            SoftwareCursorGlyphColors.fill(tint).setFill()
-            outerPath.fill()
-        }
-
-        SoftwareCursorGlyphColors.pointerStroke.setStroke()
-        outerPath.lineWidth = 1.45
-        outerPath.lineJoinStyle = .round
-        outerPath.lineCapStyle = .round
-        outerPath.stroke()
-
-        context.restoreGState()
-    }
-
-    private static func pointerPath(in rect: CGRect) -> NSBezierPath {
-        let contourRows: [(y: CGFloat, minX: CGFloat, maxX: CGFloat)] = [
-            (39, 17, 21), (38, 16, 22), (37, 15, 22), (36, 15, 23), (35, 15, 24),
-            (34, 15, 24), (33, 14, 25), (32, 14, 25), (31, 14, 26), (30, 14, 27),
-            (29, 13, 29), (28, 13, 31), (27, 13, 34), (26, 13, 36), (25, 13, 37),
-            (24, 12, 37), (23, 12, 37), (22, 12, 37), (21, 12, 37), (20, 12, 36),
-            (19, 11, 36), (18, 11, 34), (17, 11, 32), (16, 11, 30), (15, 10, 27),
-            (14, 10, 25), (13, 10, 23), (12, 11, 21), (11, 11, 19), (10, 13, 16),
-        ]
-        let sourceMinX: CGFloat = 10
-        let sourceMaxX: CGFloat = 38
-        let sourceMinY: CGFloat = 10
-        let sourceMaxY: CGFloat = 39
-
-        func mappedPoint(x: CGFloat, y: CGFloat) -> CGPoint {
-            CGPoint(
-                x: rect.minX + ((x - sourceMinX) / (sourceMaxX - sourceMinX) * rect.width),
-                y: rect.minY + ((y - sourceMinY) / (sourceMaxY - sourceMinY) * rect.height)
-            )
-        }
-
-        let leftBoundary = contourRows.map { mappedPoint(x: $0.minX, y: $0.y) }
-        let rightBoundary = contourRows.reversed().map { mappedPoint(x: $0.maxX, y: $0.y) }
-
-        let path = NSBezierPath()
-        path.move(to: leftBoundary[0])
-        leftBoundary.dropFirst().forEach { path.line(to: $0) }
-        rightBoundary.forEach { path.line(to: $0) }
-        path.close()
-        path.lineJoinStyle = .round
-        return path
     }
 }
 

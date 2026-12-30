@@ -245,7 +245,7 @@ final class CursorTimingTests: XCTestCase {
             let lines = try moves(in: file)
             XCTAssertEqual(lines.count, 2)
             XCTAssertTrue(try XCTUnwrap(lines.last).contains("from=(\(Int(center.x)),\(Int(center.y)))"))
-            let panel = try XCTUnwrap(SoftwareCursorOverlay.overlayPanelForTesting)
+            XCTAssertNotNil(SoftwareCursorOverlay.overlayPanelForTesting)
             XCTAssertEqual(SoftwareCursorOverlay.drawnTipForTesting!.x, next.x, accuracy: 1)
 
             SoftwareCursorOverlay.settle(at: center, in: nil)

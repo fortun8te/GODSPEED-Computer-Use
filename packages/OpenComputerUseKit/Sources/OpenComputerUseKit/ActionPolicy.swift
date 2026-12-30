@@ -125,8 +125,10 @@ struct ActionPolicy: Decodable, Sendable {
             let key = (arguments["key"] as? String).map(ComputerUseService.canonicalKey) ?? ""
             return key == "cmd+o" || key == "cmd+down"
         case "press_menu":
-            let path = (arguments["path"] as? [String]) ?? (arguments["path"] as? String)?.components(separatedBy: ">") ?? []
-            return path.last?.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("open") == true
+            // The same path reading as press_menu itself, for "File > Open", "File/Open" and lists of titles.
+            let listed = (arguments["path"] as? [String]) ?? (arguments["path"] as? String).map { [$0] } ?? []
+            let titles = listed.count == 1 ? (try? menuPathTitles(listed[0])) ?? listed : listed
+            return titles.last?.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("open") == true
         case "open":
             return arguments["label"] != nil
         default:

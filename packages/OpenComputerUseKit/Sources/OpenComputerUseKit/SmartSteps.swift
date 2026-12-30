@@ -97,6 +97,11 @@ enum SmartSteps {
         guard let colon = text.firstIndex(of: ":"), !text.hasPrefix("/"), !text.hasPrefix("~") else { return false }
         let scheme = text[..<colon].lowercased()
         guard !scheme.isEmpty, scheme.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "+" }) else { return false }
+        // "localhost:3000" and "example.com:8080/x" are web addresses. "tel:123" is a link: its scheme names no host.
+        let port = text[text.index(after: colon)...].prefix { !"/?#".contains($0) }
+        if !port.isEmpty, port.count <= 5, port.allSatisfy({ $0.isASCII && $0.isNumber }), scheme == "localhost" || scheme.contains(".") {
+            return false
+        }
         return !["http", "https", "file"].contains(scheme)
     }
 
@@ -643,6 +648,26 @@ enum SmartSteps {
         return try AppleEventsGate.send(source, bundle: bundle) != nil
     }
 
+    /// File > Save asks for a name only when its title ends in an ellipsis. Otherwise it writes over the current file.
+    static func mayOpenSavePanel(title: String, hasFile: Bool) -> Bool {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !hasFile && (title.hasSuffix("…") || title.hasSuffix("..."))
+    }
+
+    private static func frontDocumentHasFile(pid: pid_t) -> Bool {
+        let application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, 0.5)
+        for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var window: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(application, attribute as CFString, &window) == .success,
+                  let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { continue }
+            var document: CFTypeRef?
+            if AXUIElementCopyAttributeValue(window as! AXUIElement, kAXDocumentAttribute as CFString, &document) == .success,
+               let path = document as? String, !path.isEmpty { return true }
+        }
+        return false
+    }
+
     static func saveAs(app: String, path rawPath: String, service: ComputerUseService, home: String = NSHomeDirectory()) throws -> ToolCallResult {
         try checkSaveInput(delivery: .notSent)
         let full = expandHome(rawPath.trimmingCharacters(in: .whitespacesAndNewlines), home: home)
@@ -681,10 +706,17 @@ enum SmartSteps {
             do {
                 _ = try service.pressMenu(app: app, titles: ["File", "Save As"])
             } catch ComputerUseError.notSent {
-                // The menu lookup or press was rejected before delivery: try File > Save, and if that is refused too,
-                // the save needs the app in front (a background menu leaves Save disabled).
+                // The menu lookup or press was rejected before delivery: try File > Save… for an untitled document. If that
+                // is refused too, the save needs the app in front (a background menu leaves Save disabled).
+                let hasFile = frontDocumentHasFile(pid: descriptor.pid)
+                var overwrites = false
                 do {
-                    _ = try service.pressMenu(app: app, titles: ["File", "Save"])
+                    try SkyKeyboardDispatcher.pressMenuItem(path: ["File", "Save"], pid: descriptor.pid) { title in
+                        overwrites = !mayOpenSavePanel(title: title, hasFile: hasFile)
+                        return !overwrites
+                    }
+                } catch ComputerUseError.notSent where overwrites {
+                    throw ComputerUseError.notSent("\(app) offers no Save As, and its File > Save would write over the current file. Nothing was sent. Duplicate the document first, or use Save if overwriting it is what you want.")
                 } catch ComputerUseError.notSent {
                     throw FocusBorrow.focusRequiredError(
                         "The File menu's Save As and Save items did not take a press in the background.", pid: descriptor.pid)

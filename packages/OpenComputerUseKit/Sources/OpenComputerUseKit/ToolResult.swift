@@ -92,14 +92,14 @@ public struct ToolCallResult: @unchecked Sendable {
 
     public var asDictionary: [String: Any] {
         var result: [String: Any] = [
-            "content": content.map(\.dictionary),
+            "content": PrivateEvidence.presented(self).content.map(\.dictionary),
             "isError": isError,
         ]
         var metadata: [String: Any] = [:]
         for (key, value) in deliveryState.metadata { metadata["godspeed/\(key)"] = value }
         metadata["godspeed/handoff"] = handoffMetrics
         metadata["godspeed/plan"] = inspectedPlan?.metadata
-        metadata["godspeed/preview_pages"] = browserPreviewPages
+        metadata["godspeed/preview_pages"] = browserPreviewPages.map(PrivateEvidence.maskPages)
         metadata["godspeed/write"] = writeReport?.metadata
         let code = batchReceipt?.failureCode ?? failureCode
         if let code, code == .staleRef || code == .windowChanged || code == .verificationFailed || code.isActionRefusal {

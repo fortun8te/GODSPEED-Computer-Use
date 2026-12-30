@@ -193,6 +193,12 @@ final class PermissionContentController: NSViewController {
         super.viewDidLoad()
         configureUI()
         refreshUI()
+    }
+
+    /// Runs again when the window comes back from the Dock, where `viewDidDisappear` stopped the checks.
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        refreshTimer?.invalidate()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: refreshTimerInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshState()

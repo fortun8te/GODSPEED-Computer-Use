@@ -15,8 +15,8 @@ final class CursorPacingTests: XCTestCase {
         }
         var contacts: [CGPoint] = []
         defer { SoftwareCursorOverlay.frameObserverForTesting = nil; stage.shutdown() }
-        SoftwareCursorOverlay.frameObserverForTesting = { _, frame, _ in
-            if stage.clickRingProgressForTesting != nil, points.contains(frame.tipPosition),
+        SoftwareCursorOverlay.frameObserverForTesting = { _, frame, press in
+            if press > 0, points.contains(frame.tipPosition),
                contacts.last != frame.tipPosition { contacts.append(frame.tipPosition) }
         }
         RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_SPEED": "4",
@@ -38,6 +38,92 @@ final class CursorPacingTests: XCTestCase {
             XCTAssertEqual(stage.statusForTesting, .done)
             XCTAssertEqual(stage.drawnTipForTesting?.x ?? -1, points.last!.x, accuracy: 1)
             XCTAssertEqual(stage.drawnTipForTesting?.y ?? -1, points.last!.y, accuracy: 1)
+        }
+    }
+
+    func testQueuedPressSurvivesItsFirstFrameArrivingAfterItsDeadline() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Requires animated pulses")
+        let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .codex
+        let stage = CursorStage(client: UUID().uuidString)
+        let point = CGPoint(x: screen.midX, y: screen.midY)
+        var depth: CGFloat = 0
+        defer {
+            SoftwareCursorOverlay.frameObserverForTesting = nil
+            SoftwareCursorGlyphRenderer.style = saved
+            stage.shutdown()
+        }
+        RequestConfiguration.withEnvironment(["OPEN_COMPUTER_USE_CURSOR_SPEED": "4",
+                                              "OPEN_COMPUTER_USE_CURSOR_FEEDBACK": "1"]) {
+            stage.moveCursor(to: point, in: nil)
+            stage.waitUntilIdleForTesting()
+            SoftwareCursorOverlay.frameObserverForTesting = { _, frame, press in
+                if frame.tipPosition == point { depth = max(depth, press) }
+            }
+            stage.pulseClick(at: point, clickCount: 1, mouseButton: .left, in: nil)
+            stage.callEnded(outcome: .done)
+            XCTAssertEqual(depth, 0)
+            // Deliberately stall the main actor before either frame clock can deliver the first press.
+            Thread.sleep(forTimeInterval: 0.28)
+            stage.waitUntilIdleForTesting()
+            XCTAssertGreaterThan(depth, 0.2)
+            XCTAssertEqual(stage.statusForTesting, .done)
+        }
+    }
+
+    func testCodexRetargetKeepsTheArrivalClockAndCarriesMomentum() throws {
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .codex
+        defer { SoftwareCursorGlyphRenderer.style = saved }
+        let bounds = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let start = CGPoint(x: 240, y: 430)
+        let end = CGPoint(x: 1150, y: 510)
+        let original = visualCursorPlanGlide(from: start, to: end, velocity: .zero, poseAngle: 0,
+            screenFrame: bounds, dragging: false, changesDisplay: false, route: nil,
+            at: 1, speed: 1, queuedBehind: 0, fadesIn: false)
+        let now = original.startTime + 0.27 * original.duration
+        let moved = CGPoint(x: end.x - 42, y: end.y + 38)
+        let redirected = visualCursorRetargetGlide(original, to: moved, at: now, poseAngle: 0, speed: 1, bounds: bounds)
+        XCTAssertNotNil(redirected.codexMotion)
+        XCTAssertEqual(redirected.start, original.point(at: now))
+        XCTAssertEqual(redirected.endTime, original.endTime, accuracy: 0.001)
+        XCTAssertEqual(redirected.point(at: redirected.endTime), moved)
+        let before = original.velocity(at: now)
+        let after = redirected.velocity(at: now)
+        let speed = hypot(before.dx, before.dy)
+        XCTAssertGreaterThan(speed, 30)
+        XCTAssertGreaterThan((before.dx * after.dx + before.dy * after.dy) / (speed * hypot(after.dx, after.dy)), 0.98)
+        XCTAssertEqual(hypot(after.dx, after.dy), speed, accuracy: 0.20 * speed)
+        XCTAssertTrue(bounds.contains(redirected.point(at: redirected.endTime - 0.001)))
+    }
+
+    func testCodexLongGlidesSettleAcrossTheHalfTurnBoundary() {
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .codex
+        defer { SoftwareCursorGlyphRenderer.style = saved }
+        for degrees: CGFloat in [-58, -51, -46, -41, -34] {
+            let angle = degrees * .pi / 180
+            let end = CGPoint(x: cos(angle) * 810, y: sin(angle) * 810)
+            let glide = visualCursorPlanGlide(from: .zero, to: end, velocity: .zero, poseAngle: 0,
+                screenFrame: nil, dragging: false, changesDisplay: false, route: nil,
+                at: 0, speed: 1, queuedBehind: 0, fadesIn: false)
+            var pose = CodexCursorPose()
+            var previous: CGFloat = 0
+            var bank: CGFloat = 0
+            for frame in 0...180 {
+                let time = Double(frame) / 120
+                let travel = pose.advance(glide: time < glide.endTime ? glide : nil, at: time, dt: 1 / 120)
+                if time > glide.duration * 0.52 {
+                    let delta = CursorPoseDynamics.normalize(travel.tilt - previous)
+                    XCTAssertLessThan(abs(delta), 0.45, "heading jumps near the landing for \(degrees)°")
+                }
+                bank = max(bank, abs(travel.tilt))
+                previous = travel.tilt
+            }
+            XCTAssertGreaterThan(bank, 2, "the long path should bank through the turn")
+            XCTAssertEqual(previous, 0, accuracy: 0.001)
+            XCTAssertTrue(pose.settled)
         }
     }
 

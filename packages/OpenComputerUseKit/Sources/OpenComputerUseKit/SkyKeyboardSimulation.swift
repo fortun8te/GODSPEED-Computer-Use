@@ -109,7 +109,6 @@ func menuPathTitles(_ parts: [String]) throws -> [String] {
     return titles
 }
 
-/// Case-insensitive, ignoring surrounding and repeated spaces, and a trailing "…" or "...".
 /// What `press_menu`'s AXPress answer proves. A busy app (a long command, a modal dialog)
 /// answers kAXErrorCannotComplete and still runs the queued press once it gets to it, so that
 /// answer, like the others an app can give after acting, is not a failure: a retry could run
@@ -127,6 +126,30 @@ func menuPressError(_ result: AXError, path: String) -> ComputerUseError? {
     }
 }
 
+/// The item a requested title names, from the items of one menu offered in order. The ellipsis may be left out,
+/// but an item with exactly the requested title wins: "Open" must not press "Open…" when a menu has both.
+/// Idea from Peekaboo (MIT, steipete/Peekaboo 07724d8e).
+struct MenuTitlePick<Item> {
+    let requested: String
+    private(set) var item: Item?
+
+    init(requested: String) { self.requested = requested }
+
+    /// Returns true when the search can stop.
+    mutating func offer(_ candidate: Item, title: String?) -> Bool {
+        guard let title, menuTitleMatches(requested, title) else { return false }
+        let exact = normalizedMenuTitle(requested) == normalizedMenuTitle(title)
+        if exact || item == nil { item = candidate }
+        return exact
+    }
+}
+
+/// Case and spacing do not matter, and "..." is "…".
+private func normalizedMenuTitle(_ title: String) -> String {
+    title.lowercased().replacingOccurrences(of: "...", with: "…").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+}
+
+/// Case-insensitive, ignoring surrounding and repeated spaces, and a trailing "…" or "...".
 func menuTitleMatches(_ requested: String, _ title: String?) -> Bool {
     guard let title else {
         return false
@@ -568,6 +591,14 @@ enum SkyKeyboardDispatcher {
         )
     }
 
+    /// A click or drag takes its own synthetic focus and ends it afterwards. A key session left open across that
+    /// would be reused although the target is no longer key, and the next keys would be lost.
+    static func endFocusSession() {
+        dispatchLock.lock()
+        defer { dispatchLock.unlock() }
+        teardownFocusSessionLocked()
+    }
+
     /// Ends the cached session (if any) and hands the user's key window
     /// back. Caller must hold dispatchLock. Best-effort: a failed end is
     /// retried once inside `endAfterDelivery`; a still-failing end is
@@ -689,9 +720,9 @@ enum SkyKeyboardDispatcher {
     /// `press_menu`: press the item at `path` (["Format", "Font", "Show Fonts"]) through
     /// AXPress, with no key or pointer event, so the app can stay in the background. Each
     /// title is looked up among the items of the menu named before it; a miss lists them.
-    /// Returns the item's key equivalent as AX reports it (read before the press), so press_menu can learn it.
+    /// `allow` sees the item's live title right before the press; false presses nothing.
     @discardableResult
-    static func pressMenuItem(path: [String], pid: pid_t) throws -> (commandCharacter: String, modifierMask: Int)? {
+    static func pressMenuItem(path: [String], pid: pid_t, allow: (String) -> Bool = { _ in true }) throws -> MenuPress {
         let application = AXUIElementCreateApplication(pid)
         var menuBar: CFTypeRef?
         let read = AXUIElementCopyAttributeValue(application, kAXMenuBarAttribute as CFString, &menuBar)
@@ -701,9 +732,11 @@ enum SkyKeyboardDispatcher {
         var item = menuBar as! AXUIElement
         for (depth, title) in path.enumerated() {
             let menu = item
-            guard let next = firstMenuItem(in: menu, levels: 2, where: {
-                isMenuItem($0) && menuTitleMatches(title, copyValue($0, kAXTitleAttribute) as? String)
-            }) ?? (depth == 0 ? uniqueMenuItemAnywhere(in: menu, title: title) : nil) else {
+            var pick = MenuTitlePick<AXUIElement>(requested: title)
+            _ = firstMenuItem(in: menu, levels: 2) {
+                isMenuItem($0) && pick.offer($0, title: copyValue($0, kAXTitleAttribute) as? String)
+            }
+            guard let next = pick.item ?? (depth == 0 ? uniqueMenuItemAnywhere(in: menu, title: title) : nil) else {
                 try requireAnswering(menu)
                 let place = depth > 0 ? path[..<depth].joined(separator: " > ")
                     : path.count == 1 ? "any menu (a toggled item, like Make Plain Text vs Make Rich Text, shows only its current title)"
@@ -732,16 +765,22 @@ enum SkyKeyboardDispatcher {
         }
 
         try requireUsableComputerUseSession()
+        let liveTitle = copyValue(item, kAXTitleAttribute) as? String ?? ""
+        guard allow(liveTitle) else { throw ComputerUseError.notSent("\(joined) was not pressed: \"\(liveTitle)\" does something else here.") }
         if let error = menuPressError(AXUIElementPerformAction(item, kAXPressAction as CFString), path: joined) {
             throw error
         }
         Thread.sleep(forTimeInterval: 0.1)
-        if reportedDisabled { lastPressReportedDisabled = true }
-        return keyEquivalent
+        return MenuPress(keyEquivalent: keyEquivalent, reportedDisabled: reportedDisabled)
     }
 
-    /// Set when the last press_menu item had reported itself disabled before it was pressed.
-    nonisolated(unsafe) static var lastPressReportedDisabled = false
+    /// What was read about a menu item before it was pressed.
+    struct MenuPress {
+        /// The item's shortcut as AX reports it, so press_menu can learn it.
+        let keyEquivalent: (commandCharacter: String, modifierMask: Int)?
+        /// The closed menu listed the item as disabled.
+        let reportedDisabled: Bool
+    }
 
     /// A busy app answers reads with kAXErrorCannotComplete, which would otherwise read as a
     /// missing menu bar or item.

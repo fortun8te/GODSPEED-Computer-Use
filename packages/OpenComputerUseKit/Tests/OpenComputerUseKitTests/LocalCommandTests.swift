@@ -61,9 +61,9 @@ final class LocalCommandTests: XCTestCase {
     }
 
     func testInstantKeyChordsRunWithoutChooser() throws {
-        for (phrase, chord) in [("Next tab", "cmd+]"), ("Switch to previous tab", "cmd+["),
+        for (phrase, chord) in [("Next tab", "cmd+shift+]"), ("Switch to previous tab", "cmd+shift+["),
                                 ("Zoom in", "cmd++"), ("Zoom out", "cmd+-"), ("Reset zoom", "cmd+0"),
-                                ("Volgend tabblad", "cmd+]"), ("Kun je inzoomen?", "cmd++")] {
+                                ("Volgend tabblad", "cmd+shift+]"), ("Kun je inzoomen?", "cmd++")] {
             let request = try parse(phrase)
             XCTAssertEqual(request.keyChord, chord, phrase)
             var state = "App=Example (pid 111)\nWindow: Settings\nWindow ID: 12\n8 button Main"
@@ -86,6 +86,50 @@ final class LocalCommandTests: XCTestCase {
             XCTAssertNil(try parse("Next tab", mode).keyChord)
         }
         XCTAssertThrowsError(try parse("Next tab", extra: ["values": ["Name": "Hi"]]))
+    }
+
+    func testCommandOnlyShortcutsAreBoundToStateAndAbstain() throws {
+        let strict: [String:Any] = ["inference":"command","window_id":12]
+        for (phrase, label) in [("Klik op de knop Details", "Details"), ("Please click on Details.", "Details"),
+                                ("Pause", "Pause"), ("Pauzeer", "Pauzeren"), ("Speel af", "Afspelen")] {
+            let request = try parse(phrase, extra: strict)
+            XCTAssertEqual(request.namedButton, label)
+            XCTAssertEqual(request.inference, .rules)
+            XCTAssertEqual(request.maxSteps, 1)
+            for (tree, sent) in [("8 button \(label)",1), ("8 button \(label)\n9 button \(label)",0),
+                ("8 button (disabled) \(label)",0), ("8 link \(label)",0), ("9 button Another",0),
+                ("8 button \(label)\n[Accessibility tree truncated: controls omitted]",0)] {
+                var state = "App=Example (pid 111)\nWindow: Settings\nWindow ID: 12\n" + tree
+                var actions = 0
+                let deps = HandoffTool.Dependencies(readState:{ state }, act:{ choice, _ in
+                    actions += 1
+                    XCTAssertEqual(choice.tool, "click")
+                    XCTAssertEqual(choice.arguments["element_index"] as? String, "8")
+                    state += "\n10 static text Panel ready"
+                    return .init(ok:true, message:"", delivery:.acknowledged, observedState:state)
+                }, choose:{ _,_,_,_,_ in XCTFail("chooser"); return nil },
+                   check:{ HandoffTool.check(request.doneWhen, screen:$0) },
+                   replay:{ _ in XCTFail("recipe"); return nil }, now:{ 0 }, settleState:{ $0 })
+                let result = HandoffTool.run(request, deps)
+                XCTAssertEqual(actions, sent, tree)
+                XCTAssertEqual(result.deliveryState == .verified, sent == 1)
+                XCTAssertEqual(result.chooserCalls, 0)
+            }
+        }
+        for phrase in ["Scroll down half a page", "Scroll een halve pagina omlaag"] {
+            let request = try parse(phrase, extra: strict)
+            let match = HandoffTool.exactAction(request:request,
+                controls:HandoffTool.parseControls("8 scroll area Main"), tried:[])
+            XCTAssertEqual(match?.arguments["pages"] as? Double, 0.5)
+        }
+        for bad in ["Click on Send", "Click on Arbitrary", "Klik op Betaal", "Klik niet op Details", "Click on Details then pay",
+                    "Klik op Toestaan", "Click on password", "Click on Details\nand write", "Do other things",
+                    "Zoom out", "Play and share", "Stop!", "Klik op de knop Verwijderen"] {
+            XCTAssertThrowsError(try parse(bad, extra:strict), bad)
+        }
+        for mode in ["off", "shadow"] { XCTAssertThrowsError(try parse("Play", mode, extra: strict)) }
+        XCTAssertThrowsError(try parse("Pause", extra: ["inference":"command"]))
+        XCTAssertThrowsError(try parse("Play", extra: ["inference":"yes","window_id":12]))
     }
 
     func testInferenceCannotExpandSavedPolicy() throws {

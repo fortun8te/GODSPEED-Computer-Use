@@ -199,6 +199,9 @@ final class CursorCompositionTests: XCTestCase {
     }
 
     func testFreshTargetRetiresOldRipple() throws {
+        let saved = SoftwareCursorGlyphRenderer.style
+        SoftwareCursorGlyphRenderer.style = .pure
+        defer { SoftwareCursorGlyphRenderer.style = saved }
         let stage = CursorStage(client: UUID().uuidString)
         defer { stage.shutdown() }
         let screen = try XCTUnwrap(NSScreen.main).frame

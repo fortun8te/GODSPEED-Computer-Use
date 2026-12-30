@@ -19,6 +19,36 @@ struct NativePageScroll {
         return min(1, visible * 0.9 / (content - visible))
     }
 
+    /// One absolute write. Movement in the right direction alone is insufficient proof of the fraction.
+    func performFraction(_ fraction: Double, position: () throws -> Double?, place: (Double) throws -> AXError,
+                         now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                         pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) throws {
+        guard fraction.isFinite, fraction > 0, let before = try position(), before.isFinite,
+              (0...1).contains(before) else {
+            throw ComputerUseError.notSent("The scroll position or page size could not be read.")
+        }
+        let goal = increasing ? min(1, before + fraction) : max(0, before - fraction)
+        guard goal != before else { throw ComputerUseError.notSent("Already at the end of the scroll area.") }
+        try RequestDeadline.check()
+        let status = try place(goal)
+        let delivery: DeliveryState = status == .success ? .acknowledged : .outcomeUnknown
+        let end = now() + min(0.55, max(0, BrowserCallBudget.activeRemaining ?? 0.55))
+        let tolerance = min(0.002, abs(goal - before) / 5)
+        var reached = false
+        while now() < end {
+            pause(min(0.035, max(0, end - now())))
+            try RequestDeadline.check(delivery)
+            guard let next = try? position(), next.isFinite, (0...1).contains(next), now() <= end else { break }
+            let atTarget = abs(next - goal) <= tolerance
+            if reached && atTarget { return }
+            reached = atTarget
+        }
+        if status == .success {
+            throw ComputerUseError.acknowledged("Scrollbar accepted the position but it did not settle. Inspect before continuing.")
+        }
+        throw ComputerUseError.stateUnavailable("Scroll outcome uncertain (AX \(status.rawValue)). Inspect before continuing.")
+    }
+
     /// The app said it does not know this action. That is a refusal, unlike a timeout.
     static func refused(_ response: AXError) -> Bool {
         [.attributeUnsupported, .actionUnsupported, .notImplemented].contains(response)

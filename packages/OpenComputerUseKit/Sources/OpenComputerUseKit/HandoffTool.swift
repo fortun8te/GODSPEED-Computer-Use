@@ -46,6 +46,8 @@ enum HandoffTool {
         var documentPath: String? = nil
         var toggle: ToggleIntent? = nil
         var scrollDirection: String? = nil
+        var halfPage = false
+        var namedButton: String? = nil
         var keyChord: String? = nil
         var inference: HandoffInference = .auto
     }
@@ -94,12 +96,18 @@ enum HandoffTool {
             throw ComputerUseError.invalidArguments("handoff needs \"goal\" (one bounded subtask)")
         }
         let environment = GodspeedSettings.environment
-        let inference = try HandoffInference.resolve(arguments["inference"], saved: environment["OPEN_COMPUTER_USE_HANDOFF_INFERENCE"])
+        // Previous drivers reject this enum value before dispatch. A boolean extension could be silently ignored.
+        let commandsOnly = arguments["inference"] as? String == "command"
+        let inference = try HandoffInference.resolve(commandsOnly ? "rules" : arguments["inference"],
+                                                     saved: environment["OPEN_COMPUTER_USE_HANDOFF_INFERENCE"])
         var direction: String?
+        var halfPage = false
+        var namedButton: String?
         var keyChord: String?
         let command = LocalCommand.classify(goal)
         if command == .stop { throw ComputerUseError.notSent("Stop is a session command. Cancel the running request.") }
-        let mode = LocalIntentRouter.Mode(rawValue: environment["OPEN_COMPUTER_USE_INTENT_MODE"] ?? "") ?? .off
+        let configured = environment["OPEN_COMPUTER_USE_INTENT_MODE"]
+        let mode = LocalIntentRouter.Mode(rawValue: configured ?? (commandsOnly ? "enabled" : "off")) ?? .off
         if mode == .shadow, command != nil { ToolTelemetry.current?.add("command_shadow") }
         if mode == .enabled, let command {
             guard ["values", "expected_values", "document_path", "line_ending"].allSatisfy({ arguments[$0] == nil }) else {
@@ -108,12 +116,23 @@ enum HandoffTool {
             switch command {
             case .named(let canonical): goal = canonical
             case .scroll(let value): direction = value
+            case .halfPage(let value): direction = value; halfPage = true
+            case .button(let label):
+                namedButton = label
+                goal = "click " + label
             case .keyChord(let value): keyChord = value
             case .unclear, .stop: throw ComputerUseError.notSent("Give one unambiguous navigation command.")
             }
         }
         var doneWhen = try DoneCheck.parse(arguments["done_when"])
         var toggle = try ToggleIntent.parse(goal: goal, checks: doneWhen)
+        if commandsOnly {
+            guard try validatedQueryWindowID(arguments["window_id"]) != nil,
+                  ["values", "expected_values", "document_path", "line_ending"].allSatisfy({ arguments[$0] == nil }),
+                  toggle != nil || tabIntent(goal) != nil || namedButton != nil || direction != nil else {
+                throw ComputerUseError.notSent("Use one final, named button, tab, scroll or switch command and a pinned window.")
+            }
+        }
         if toggle == nil, command == nil, mode != .off, inference != .rules, ModelHelperPolicy.isEnabled,
            let prediction = SwitchClassifier.propose(goal, checks: doneWhen) {
             ToolTelemetry.current?.add(mode == .enabled ? "switch_classifier" : "switch_classifier_shadow")
@@ -189,11 +208,12 @@ enum HandoffTool {
             guard let parsed, parsed.isFinite else { return nil }
             return parsed
         }
-        let steps = Int(min(Double(maxStepsCap), max(1, number("max_steps") ?? Double(defaultMaxSteps))))
+        let steps = commandsOnly ? 1 : Int(min(Double(maxStepsCap), max(1, number("max_steps") ?? Double(defaultMaxSteps))))
         let budget = min(timeBudgetCap, max(5, number("time_budget_s") ?? defaultTimeBudget))
         return Request(app: app, goal: goal, doneWhen: doneWhen, values: values, maxSteps: steps, timeBudget: budget,
                        windowID: try validatedQueryWindowID(arguments["window_id"]), expectedValues: expectedValues, documentPath: documentPath, toggle: toggle,
-                       scrollDirection: direction, keyChord: keyChord, inference: inference)
+                       scrollDirection: direction, halfPage: halfPage, namedButton: namedButton,
+                       keyChord: keyChord, inference: inference)
     }
 
     /// Pinned handoffs need positive evidence of the requested window on every observation.
@@ -281,7 +301,10 @@ enum HandoffTool {
         "publish", "post", "transfer", "unsubscribe", "format", "reset", "wipe", "checkout",
         "empty", "overwrite", "replace", "install", "uninstall", "quit", "shutdown", "restart", "logout", "signout",
         "subscribe", "donate", "authorize", "allow", "grant", "revoke", "clear", "destroy", "terminate", "disable",
-        "share", "invite", "confirm", "agree", "accept",
+        "share", "invite", "confirm", "agree", "accept", "approve",
+        "verwijder", "verwijderen", "wis", "wissen", "verstuur", "versturen", "verzend", "verzenden",
+        "betaal", "betalen", "koop", "kopen", "bestel", "bestellen", "deel", "delen", "publiceer", "publiceren",
+        "sta", "toestaan", "aanvaard", "accepteer", "bevestig", "bevestigen", "installeer", "sluit", "afmelden",
     ]
 
     static func words(_ text: String) -> [String] {
@@ -526,8 +549,9 @@ enum HandoffTool {
         if let direction = request.scrollDirection {
             let areas = controls.filter { $0.role == "scroll area" }
             guard tried.isEmpty, areas.count == 1, let area = areas.first, !area.disabled else { return nil }
+            let pages: Any = request.halfPage ? (0.5 as Any) : (1 as Any)
             return Candidate(id: "", kind: .scroll, text: "scroll " + direction, tool: "scroll",
-                             arguments: ["direction": direction, "pages": 1, "element_index": String(area.index)],
+                             arguments: ["direction": direction, "pages": pages, "element_index": String(area.index)],
                              risky: false, key: "scroll|" + direction, targetRole: "scroll area")
         }
         if let tab = tabIntent(request.goal) {
@@ -540,6 +564,7 @@ enum HandoffTool {
         guard !request.doneWhen.isEmpty, let label = explicitClickLabel(request.goal) else { return nil }
         let matches = controls.filter { clickRoles.contains($0.role) && sameLabel($0.label, label) }
         guard matches.count == 1, let control = matches.first, !control.disabled,
+              request.namedButton == nil || control.role == "button",
               !RecipeLocator.looksSecret(control.label) else { return nil }
         let candidate = click(control, unique: true)
         guard !candidate.risky, !tried.contains(candidate.key) else { return nil }
@@ -731,6 +756,11 @@ enum HandoffTool {
         var verifiedRecipe = false
         /// How this handoff ended, for accounting. Never changes the reply.
         var category: HandoffCategory = .needsHost
+
+        var metrics: [String: Int] {
+            ["rules": ruleActions, "model": modelActions, "chooser": chooserCalls, "recipe": verifiedRecipe ? 1 : 0,
+             "verified": kind == .done && deliveryState == .verified ? 1 : 0]
+        }
 
         /// One outcome line, the steps taken, the net change and, when it needs the model, the top options.
         func reply(compact: Bool = false) -> String {
@@ -1007,7 +1037,7 @@ enum HandoffTool {
         }
         if RequestCancellation.requested { return cancelled() }
         initialHadMissing = true
-        if (tab != nil || request.scrollDirection != nil) && (targetWindow == nil || targetProcess == nil || !DoneCheck.supportsAbsenceCheck(state)) {
+        if (tab != nil || request.scrollDirection != nil || request.namedButton != nil || request.keyChord != nil) && (targetWindow == nil || targetProcess == nil || !DoneCheck.supportsAbsenceCheck(state)) {
             return finish(.escalate, "Navigation needs a complete numbered window. Inspect the target first.",
                           initial: initial, latest: state, as: .guardRefusal)
         }
@@ -1316,6 +1346,10 @@ extension ComputerUseToolDispatcher {
                 guard let id = HandoffTool.observedWindowID(in: state) else { return [] }
                 return service.handoffScrollControls(app: app, windowID: id)
             }
+            if readFixtureState == nil, let name = request.namedButton {
+                guard let id = HandoffTool.observedWindowID(in: state) else { return [] }
+                return service.handoffButtons(app: app, windowID: id, name: name)
+            }
             let parsed = HandoffTool.parseControls(state)
             guard readFixtureState == nil, !request.values.isEmpty,
                   let windowID = HandoffTool.observedWindowID(in: state) else { return parsed }
@@ -1337,7 +1371,7 @@ extension ComputerUseToolDispatcher {
             let remaining = max(0, deadline - clock.systemUptime)
             guard remaining > 0, !RequestCancellation.requested else { return nil }
             var args: [String: Any] = ["app": app, "include_screenshot": false, "compact": false,
-                                       "settle_ms": min(settleMs, Int(remaining * 1_000))]
+                                       "settle_ms": targetWindow == nil ? min(settleMs, Int(remaining * 1_000)) : 0]
             args["window_id"] = targetWindow
             let read = BrowserCallBudget.withDeadline(deadline) {
                 callToolAsResult(name: "get_app_state", arguments: args)
@@ -1389,6 +1423,14 @@ extension ComputerUseToolDispatcher {
                 guard matchesDocument(window) else {
                     return HandoffTool.ActResult(ok: false, message: "the observed window does not show the requested document path",
                                                 delivery: .notSent, refused: true)
+                }
+                if readFixtureState == nil, let name = request.namedButton {
+                    let fresh = service.handoffButtons(app: app, windowID: window, name: name, recheck: true)
+                    guard fresh.count == 1, let button = fresh.first,
+                          candidate.arguments["element_index"] as? String == String(button.index) else {
+                        return HandoffTool.ActResult(ok: false, message: "Button changed before dispatch.",
+                                                    delivery: .notSent, refused: true, stale: true)
+                    }
                 }
                 if readFixtureState == nil, let tab = HandoffTool.tabIntent(request.goal) {
                     let fresh = service.handoffTabControls(app: app, windowID: window, name: tab)
@@ -1516,18 +1558,27 @@ extension ComputerUseToolDispatcher {
         if let shadow { ShadowEvaluator.shared.replayAfterHandoff(provider: shadow, handoff: shadowKey) }
         if let refusal {
             ToolTelemetry.current?.noteHandoff(.guardRefusal)
-            return refusal
+            return Self.refusalReply(refusal, after: outcome)
         }
         ToolTelemetry.current?.noteHandoff(outcome.category)
         return ToolCallResult(
             content: [.text(outcome.reply(compact: LeanOutput.usesCompactReads))],
             isError: outcome.kind == .failed || outcome.kind == .cancelled,
             deliveryState: outcome.deliveryState,
-            handoffMetrics: [
-                "rules": outcome.ruleActions, "model": outcome.modelActions,
-                "chooser": outcome.chooserCalls, "recipe": outcome.verifiedRecipe ? 1 : 0,
-                "verified": outcome.kind == .done && outcome.deliveryState == .verified ? 1 : 0,
-            ]
+            handoffMetrics: outcome.metrics
+        )
+    }
+
+    /// A refused step stops the handoff, but earlier steps may already have changed the app. Say which ran, or the
+    /// caller would start again from the top and repeat them.
+    static func refusalReply(_ refusal: ToolCallResult, after outcome: HandoffTool.Outcome) -> ToolCallResult {
+        guard !outcome.steps.isEmpty else { return refusal }
+        return ToolCallResult(
+            content: [.text((refusal.primaryText ?? "The next step was refused.")
+                + "\nOnly that step was refused. Already done (\(outcome.steps.count)): " + outcome.steps.joined(separator: "; ")
+                + "\nDo not repeat these.")],
+            isError: true, failureCode: refusal.batchReceipt?.failureCode ?? refusal.failureCode,
+            deliveryState: outcome.deliveryState, handoffMetrics: outcome.metrics
         )
     }
 }

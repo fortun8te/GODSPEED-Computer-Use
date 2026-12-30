@@ -11,7 +11,7 @@ final class CursorDrawCostTests: XCTestCase {
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.scaleBy(x: 2, y: 2)
         let saved = SoftwareCursorGlyphRenderer.style
-        SoftwareCursorGlyphRenderer.style = .pure
+        SoftwareCursorGlyphRenderer.style = .codex
         defer { SoftwareCursorGlyphRenderer.style = saved }
         let frames = 300
         let start = CACurrentMediaTime()

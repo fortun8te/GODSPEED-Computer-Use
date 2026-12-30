@@ -978,7 +978,7 @@ final class BrowserPage {
         guard distinct.count > 1 else { return nil }
         let labelWords = words(label)
         let whole = partial.filter { containsWords(words($0.name), labelWords) }
-        if Set(whole.map { normalize($0.name) }).count == 1, let hit = whole.first { return hit }
+        if Set(whole.map { normalize($0.name) }).count == 1, let hit = try single(whole) { return hit }
         let options = partial.prefix(8).map { "\($0.index) \($0.role) \"\($0.name.prefix(40))\"" }.joined(separator: ", ")
         throw ComputerUseError.invalidArguments("browser: '\(label)' matches several elements: \(options). Use the exact text or an index")
     }
@@ -1268,7 +1268,7 @@ final class BrowserPage {
             "x": Int(point.x), "y": Int(point.y), "includeUserAgentShadowDOM": true,
         ]), let hitID = hit["backendNodeId"] as? Int else { return false }
         if hitID == node.backendNodeID { return true }
-        guard let resolved = try? cdp("DOM.resolveNode", ["backendNodeId": hitID]),
+        guard let resolved = try? cdp("DOM.resolveNode", ["backendNodeId": hitID, "objectGroup": Self.callHandles]),
               let hitObject = (resolved["object"] as? [String: Any])?["objectId"] as? String else { return false }
         // Runs in the control's own frame: a descendant of the control counts as the control.
         return (try? callOnNode(node, "function(hit){return this===hit||this.contains(hit);}",
@@ -2564,18 +2564,42 @@ final class BrowserPage {
     // MARK: CDP plumbing
 
     /// Calls a JavaScript function with `this` set to the element. Returns the function's JSON value.
-    private func nodeObjectID(_ node: BrowserNode) throws -> String {
-        let resolved = try cdp("DOM.resolveNode", ["backendNodeId": node.backendNodeID])
+    private func nodeObjectID(_ node: BrowserNode, group: String? = nil) throws -> String {
+        var params: [String: Any] = ["backendNodeId": node.backendNodeID]
+        params["objectGroup"] = group
+        let resolved = try cdp("DOM.resolveNode", params)
         guard let object = resolved["object"] as? [String: Any], let objectID = object["objectId"] as? String else {
             throw ComputerUseError.message("browser: \"\(node.name)\" is gone from the page; browser read again")
         }
         return objectID
     }
 
+    private static let callHandles = "godspeed-calls"
+    private static let handleLock = NSLock()
+    nonisolated(unsafe) private static var openHandles: [Int: Int] = [:]
+
+    /// Chrome keeps a page element alive while a handle to it is open. Handles made for one call are freed
+    /// in groups, so a long page session stays bounded without a second round trip on every call.
+    private func releaseSpentHandles() {
+        guard let tabID else { return }
+        // An owned-tab write may not send this command, so the count carries on to the next ordinary call.
+        let allowed = BrowserBridge.ownedWrite == nil
+        let due = Self.handleLock.withLock { () -> Bool in
+            if Self.openHandles.count >= 64 { Self.openHandles.removeAll() }
+            let count = Self.openHandles[tabID, default: 0] + 1
+            let due = allowed && count >= 64
+            Self.openHandles[tabID] = due ? 0 : count
+            return due
+        }
+        if due { _ = try? cdp("Runtime.releaseObjectGroup", ["objectGroup": Self.callHandles]) }
+    }
+
     func callOnNode(_ node: BrowserNode, _ function: String, arguments: [Any] = [],
                     objectArguments: [String] = [], feedback: String? = nil) throws -> Any? {
+        let objectID = try nodeObjectID(node, group: Self.callHandles)
+        defer { releaseSpentHandles() }
         let payload = try cdp("Runtime.callFunctionOn", [
-            "objectId": nodeObjectID(node),
+            "objectId": objectID,
             "functionDeclaration": function,
             "arguments": arguments.map { ["value": $0] } + objectArguments.map { ["objectId": $0] },
             "returnByValue": true,

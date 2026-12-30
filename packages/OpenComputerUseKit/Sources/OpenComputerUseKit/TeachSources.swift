@@ -83,6 +83,14 @@ enum TeachLive {
                                    "passwort", "kennwort", "mot de passe", "contraseña", "secret", "token", "otp",
                                    "2fa", "verification code", "verificatiecode", "security code", "cvv", "cvc"]
 
+    /// Matched as words: "pin" must not catch "Shipping". Longer words also match inside a compound ("Portaaltoken").
+    static func namesSecret(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let words = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        return PrivateEvidence.requiresMask(text)
+            || secretFieldWords.contains { $0.count < 5 ? words.contains($0) : lower.contains($0) }
+    }
+
     /// Whether one keystroke may be recorded as text: secure input is off, the focused element belongs to the
     /// target app, is a plain text-entry control, and is not a password or secret field. Anything that can't be
     /// confirmed is dropped, so a missed focus change can never leak what was typed into a password field.
@@ -102,16 +110,21 @@ enum TeachLive {
     static func focusedFieldMayBeRecorded(role: String?, subrole: String?, label: String, description: String?) -> Bool {
         guard let role, ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) else { return false }
         if role == "AXSecureTextField" || isSecureTextField(subrole: subrole) { return false }
-        let text = (label + " " + (description ?? "")).lowercased()
-        return !secretFieldWords.contains { text.contains($0) }
+        return !namesSecret(label + " " + (description ?? ""))
     }
 
     /// Role, label and parent label of an element. Secure fields are flagged so their text is never kept.
     static func target(for element: AXUIElement) -> TeachTarget {
-        let secure = isSecureTextField(subrole: string(element, "AXSubrole"))
+        let secure = isSecureTextField(subrole: string(element, "AXSubrole")) || holdsSecret(element)
         let parent = elementAttribute(element, "AXParent").map(label(of:)) ?? ""
         return TeachTarget(role: secure ? "secure text field" : roleWords(string(element, "AXRole") ?? ""),
                            label: label(of: element), parent: parent, nearby: [], secure: secure)
+    }
+
+    /// A plain field for a token or code: its text is as secret as a password. Buttons keep their labels.
+    private static func holdsSecret(_ element: AXUIElement) -> Bool {
+        guard ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(string(element, "AXRole") ?? "") else { return false }
+        return namesSecret(label(of: element) + " " + (string(element, kAXDescriptionAttribute as String) ?? ""))
     }
 
     /// The control a click landed on: the hit element, or its nearest control ancestor.
@@ -165,6 +178,9 @@ private let liveAXCallback: AXObserverCallback = { _, element, name, refcon in
 }
 
 private let liveTapCallback: CGEventTapCallBack = { _, type, event, refcon in
+    if let refcon, type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        Unmanaged<LiveTeachSource>.fromOpaque(refcon).takeUnretainedValue().resumeTap()
+    }
     if let refcon, type == .keyDown || type == .leftMouseDown {
         Unmanaged<LiveTeachSource>.fromOpaque(refcon).takeUnretainedValue().tapEvent(type, event)
     }
@@ -175,11 +191,21 @@ private let liveTapCallback: CGEventTapCallBack = { _, type, event, refcon in
 /// The live `TeachInputSource`: accessibility notifications for one app, plus a listen-only event tap for
 /// clicks and key presses. A click is resolved by hit testing and kept only if it lands in the target app.
 /// Value changes are reported only where the app's observer delivers them; typing is also seen by the tap.
-final class LiveTeachSource: TeachInputSource {
+/// `stop` runs on another thread than the callbacks, so `lock` guards what both use.
+final class LiveTeachSource: TeachInputSource, @unchecked Sendable {
+    private let lock = NSLock()
     private var pid: pid_t = 0
-    private var deliver: ((TeachInput) -> Void)?
+    private var _deliver: ((TeachInput) -> Void)?
+    private var _tap: CFMachPort?
     private var observer: AXObserver?
-    private var tap: CFMachPort?
+    private var deliver: ((TeachInput) -> Void)? {
+        get { lock.withLock { _deliver } }
+        set { lock.withLock { _deliver = newValue } }
+    }
+    private var tap: CFMachPort? {
+        get { lock.withLock { _tap } }
+        set { lock.withLock { _tap = newValue } }
+    }
     private var host: TeachLoopHost?
     private var terminationObserver: NSObjectProtocol?
 
@@ -215,7 +241,8 @@ final class LiveTeachSource: TeachInputSource {
         }
 
         let host = TeachLoopHost(sources: [AXObserverGetRunLoopSource(created), tapSource])
-        Thread { host.run() }.start()
+        // The callbacks hold an unretained pointer to self, so self must outlive the run loop that calls them.
+        Thread { withExtendedLifetime(self) { host.run() } }.start()
         host.ready.wait()
         self.observer = created
         self.tap = tap
@@ -229,6 +256,11 @@ final class LiveTeachSource: TeachInputSource {
             self?.deliver?(input)
         }
         return true
+    }
+
+    /// macOS switches a slow tap off. Without this the rest of the recording would silently stay empty.
+    fileprivate func resumeTap() {
+        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
     }
 
     func stop() {

@@ -2,16 +2,11 @@ import CoreFoundation
 import Foundation
 
 let computerUseServerInstructions = """
-Use Godspeed for Mac apps and Chrome.
-
-- Known steps: one batch with done_when and compact:true. Web pages: browser_batch ending in wait_for.
-- Unknown steps with a clear end state in a Mac app: handoff with app, goal and done_when. It reads and acts locally, which costs you the least.
-- One action: its own tool. Find a control with query, not a full read. Replace a field with set_value, not type_text.
-- "Done: verified" is enough to finish. Do not read again.
-- "outcome unknown" or "Not done yet": read the app and resend only what did not happen.
-- Stopped batch: keep its token. batch with inspect_resume reads its progress without running anything. Resume only when the reply says to.
-- Saved workflow: batch with app, the exact saved goal and current values.
-- Keep work in the background. Ask before sending, deleting or purchasing.
+Use background actions. Supply app name or bundle ID. Pin window_id from a current read. Refs come from include_refs.
+Known steps use one batch with done_when and compact:true. End browser_batch with wait_for.
+Unknown steps use handoff with app, goal and done_when. Use query with texts for multiple controls.
+Finish on verified evidence. If uncertain, inspect first and resend only what did not happen.
+Use inspect_resume before resuming stopped batches. Ask before sending, deleting or buying.
 """
 
 public final class StdioMCPServer {
@@ -22,14 +17,16 @@ public final class StdioMCPServer {
     /// Full observations still drive checks, numbering, and recovery. Only the
     /// presented text may be shortened, against this client's preceding read.
     static func readDelta(_ result: ToolCallResult, arguments: [String: Any], previous: String?) -> ToolCallResult {
-        let auto = arguments["window_id"] != nil && arguments["compact"] as? Bool == true
+        let compactRead = arguments["compact"] as? Bool ?? LeanOutput.usesCompactReads
+        let auto = compactRead && (arguments["window_id"] != nil || LeanOutput.stateText(of: result) == previous)
         guard (arguments["diff"] as? Bool ?? auto), !result.isError,
               arguments["include_refs"] as? Bool != true, arguments["include_menu_bar"] as? Bool != true,
               arguments["include_ax"] as? Bool != false, arguments["visual_queries"] == nil,
               ElementNumbering.isEnabled,
               result.content.allSatisfy({ $0.dictionary["type"] as? String == "text" }),
               let state = LeanOutput.stateText(of: result), let previous,
-              HandoffTool.observedWindowID(in: state) != nil,
+              let window = HandoffTool.observedWindowID(in: state),
+              arguments["window_id"] == nil || (try? validatedQueryWindowID(arguments["window_id"])) == window,
               state.utf8.count <= 100_000, previous.utf8.count <= 100_000 else { return result }
         // The same text again says nothing new, also when it was cut to fit. Only a claim about a change needs both
         // reads to be complete, so big windows no longer resend everything on each look.
@@ -46,10 +43,7 @@ public final class StdioMCPServer {
         for screen in [state, previous] {
             guard DoneCheck.supportsAbsenceCheck(screen), !screen.contains("more lines cut") else { return result }
         }
-        let compact = LeanOutput.diffed(result, previous: previous)
-        // The general diff ignores indentation. A reparented control is a change.
-        if state != previous && compact.textContent.contains(AXStateDiff.noChangesMessage) { return result }
-        return compact
+        return LeanOutput.diffed(result, previous: previous)
     }
 
     private let service: ComputerUseService
@@ -108,7 +102,7 @@ public final class StdioMCPServer {
                        additionalTools: [ToolDefinition] = []) -> String? {
         var id: Any?
         do {
-            guard let payload = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
+            guard let payload = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else {
                 return try encodeJSONRPCError(id: nil, code: -32700, message: "Invalid JSON-RPC payload")
             }
 
@@ -186,8 +180,10 @@ public final class StdioMCPServer {
                     if name == "get_app_state" {
                         reply = Self.readDelta(result, arguments: arguments, previous: memory.shownText(app: app))
                     } else if LeanOutput.usesCompactReads, Self.diffableNativeActions.contains(name),
-                       !result.content.contains(where: { $0.dictionary["type"] as? String == "image" }) {
-                        reply = LeanOutput.diffed(result, previous: memory.shownText(app: app))
+                              arguments["diff"] as? Bool != false, LeanOutput.diffsBatchReads {
+                        var view = arguments
+                        view["diff"] = true
+                        reply = Self.readDelta(result, arguments: view, previous: memory.shownText(app: app))
                     }
                     memory.recordShown(app: app, text: state)
                 }
@@ -202,8 +198,8 @@ public final class StdioMCPServer {
             default:
                 // A notification (no id) gets no reply. A request without a usable method must still get one,
                 // or the client waits forever for a response that never comes.
+                guard id != nil else { return nil }
                 if method == nil {
-                    guard id != nil else { return nil }
                     return try encodeJSONRPCError(id: id, code: -32600, message: "Invalid Request: missing method")
                 }
 

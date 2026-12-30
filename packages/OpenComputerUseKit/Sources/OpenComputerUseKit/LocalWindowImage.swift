@@ -81,6 +81,7 @@ enum RefereePicture {
                            supportsPictures: (URL, TimeInterval) -> Bool, allowRichTree: Bool = false, thin: Bool? = nil,
                            capture: () -> Data?) -> String? {
         guard let url, HelperAutoStarter.isLoopback(url), visionEnabled, HandoffTool.observedWindowID(in: state) != nil,
+              !PrivateEvidence.requiresMask(state),
               (remaining ?? .infinity) >= 1.2, allowRichTree || (thin ?? RefereeView.isThin(state)),
               supportsPictures(url.appendingPathComponent("health"), 0.15),
               let image = capture() else { return nil }

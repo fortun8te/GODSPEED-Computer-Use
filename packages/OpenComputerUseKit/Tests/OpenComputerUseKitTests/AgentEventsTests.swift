@@ -114,7 +114,7 @@ final class AgentEventsTests: XCTestCase {
         XCTAssertEqual(AgentEvents.shortURL("https://shop.test/"), "shop.test")
         XCTAssertEqual(AgentEvents.shortURL("http://user:pw@shop.test:8080/cart"), "shop.test/cart")
         XCTAssertNil(AgentEvents.shortURL("javascript:alert(1)"))
-        XCTAssertNil(AgentEvents.shortURL("file:///Users/michael/secret.txt"))
+        XCTAssertNil(AgentEvents.shortURL("file:///Users/example/secret.txt"))
         XCTAssertNil(AgentEvents.shortURL("about:blank"))
         XCTAssertNil(AgentEvents.shortURL("not a url"))
     }
@@ -127,7 +127,7 @@ final class AgentEventsTests: XCTestCase {
     }
 
     func testFilenameDropsDirectoriesAndIsClipped() {
-        XCTAssertEqual(AgentEvents.shortFilename("/Users/michael/Downloads/report.pdf"), "report.pdf")
+        XCTAssertEqual(AgentEvents.shortFilename("/Users/example/Downloads/report.pdf"), "report.pdf")
         XCTAssertEqual(AgentEvents.shortFilename("C:\\Users\\me\\x.zip"), "x.zip")
         XCTAssertNil(AgentEvents.shortFilename("/"))
         let long = AgentEvents.shortFilename(String(repeating: "a", count: 200) + ".pdf")

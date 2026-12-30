@@ -381,10 +381,6 @@ func visualCursorFreshStartPoint(
                    y: mirrored.y.clamped(to: frame.minY...frame.maxY.nextDown))
 }
 
-func visualCursorNearDisplayEdge(_ point: CGPoint, in frame: CGRect) -> Bool {
-    !frame.insetBy(dx: 36, dy: 36).contains(point)
-}
-
 func visualCursorFloats(environment: [String: String] = RequestConfiguration.environment) -> Bool {
     let raw = environment["OPEN_COMPUTER_USE_CURSOR_FLOAT"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "0"
     return ["1", "true", "yes", "on"].contains(raw)
@@ -558,14 +554,15 @@ func visualCursorPlanGlide(
         startTime: now,
         speed: speed,
         queuedBehind: queuedBehind,
-        fadesIn: fadesIn, entry: entry
+        fadesIn: fadesIn, entry: entry, codex: SoftwareCursorGlyphRenderer.style == .codex && !dragging && !changesDisplay
     )
 }
 
 /// The glide that replaces `current` when its target window moves mid-flight: it starts at the drawn tip
 /// with the tip's velocity and lands in the time the old glide had left.
 func visualCursorRetargetGlide(
-    _ current: CursorGlide, to moved: CGPoint, at now: CFTimeInterval, poseAngle: CGFloat, speed: CGFloat
+    _ current: CursorGlide, to moved: CGPoint, at now: CFTimeInterval, poseAngle: CGFloat, speed: CGFloat,
+    bounds: CGRect? = nil
 ) -> CursorGlide {
     let forward = visualCursorAppKitForwardHeading(renderRotation: poseAngle)
     let rest = visualCursorAppKitForwardHeading(renderRotation: 0)
@@ -577,14 +574,14 @@ func visualCursorRetargetGlide(
     // Leave in the direction the tip is already moving, so the turn toward the moved target is a bend, not a
     // corner. No sideways arc: the target is following a window.
     let route = hypot(velocity.dx, velocity.dy) > 30 && hypot(moved.x - tip.x, moved.y - tip.y) > 1
-        ? CursorPathPlanner.plan(start: tip, end: moved, bounds: nil, startForward: chord, restForward: chord,
+        ? CursorPathPlanner.plan(start: tip, end: moved, bounds: bounds, startForward: chord, restForward: chord,
                                  startTangent: velocity).path
         : nil
     return CursorGlide(
         start: tip, end: moved, startVelocity: velocity,
         startForward: forwardVector, restForward: restVector,
-        bounds: nil, planned: false, route: route, startTime: now, speed: speed, queuedBehind: 0,
-        fixedDuration: max(current.endTime - now, 0.08), entry: current.entry
+        bounds: bounds, planned: false, route: route, startTime: now, speed: speed, queuedBehind: 0,
+        fixedDuration: max(current.endTime - now, 0.08), entry: current.entry, codex: current.codexMotion != nil
     )
 }
 
@@ -662,6 +659,7 @@ struct CursorGlide {
     let start: CGPoint
     let end: CGPoint
     let shape: Shape
+    let codexMotion: CodexCursorMotion?
     private(set) var startTime: CFTimeInterval
     let duration: CFTimeInterval
     /// Progress rate at the start (1 = the average rate), from a carried velocity.
@@ -707,7 +705,7 @@ struct CursorGlide {
         queuedBehind: Int,
         fadesIn: Bool = false,
         fixedDuration: CFTimeInterval? = nil,
-        entry: Entry? = nil
+        entry: Entry? = nil, codex: Bool = false
     ) {
         self.start = start
         self.end = end
@@ -724,6 +722,10 @@ struct CursorGlide {
         } else if let crossing, hypot(crossing.x - start.x, crossing.y - start.y) > 0.5,
                   hypot(end.x - crossing.x, end.y - crossing.y) > 0.5 {
             chosen = .planned(CursorPathPlanner.through([start, crossing, end], displays: nil))
+        } else if codex, planned, distance <= CodexCursorMotion.scootLimit {
+            chosen = .straight(tilt: lean)
+        } else if codex, planned, carriedSpeed <= 30 {
+            chosen = .planned(CodexCursorMotion.path(from: start, to: end, bounds: bounds))
         } else if planned, distance > visualCursorStraightDistance {
             let tangent = carriedSpeed > 30 ? startVelocity : nil
             chosen = .planned(CursorPathPlanner.plan(
@@ -752,7 +754,16 @@ struct CursorGlide {
             length = distance
         }
 
-        let computed = fixedDuration ?? visualCursorTravelDuration(distance: length, speed: speed, queuedBehind: queuedBehind)
+        if codex, speed.isFinite, speed > 0, distance > 0.5 {
+            let path: CursorMotionPath?
+            if case let .planned(curve) = shape { path = curve } else { path = nil }
+            let direction = CGVector(dx: dx / distance, dy: dy / distance)
+            let tangent = path?.tangent(at: 0) ?? direction
+            codexMotion = CodexCursorMotion(distance: distance, length: length, path: path, direction: direction,
+                speed: speed, queued: queuedBehind, carried: startVelocity.dx * tangent.dx + startVelocity.dy * tangent.dy,
+                fixedDuration: fixedDuration)
+        } else { codexMotion = nil }
+        let computed = codexMotion?.duration ?? fixedDuration ?? visualCursorTravelDuration(distance: length, speed: speed, queuedBehind: queuedBehind)
         duration = max(computed, 0.001)
 
         // Carried momentum continues along the new path's start direction; the part pointing elsewhere is
@@ -785,7 +796,7 @@ struct CursorGlide {
 
     /// Fraction of the path covered at `time`.
     func progress(at time: CFTimeInterval) -> CGFloat {
-        visualCursorEase(timeFraction(at: time), initialRate: initialRate)
+        codexMotion?.progress(time - startTime) ?? visualCursorEase(timeFraction(at: time), initialRate: initialRate)
     }
 
     /// Speed at `time` as a fraction of this glide's top speed (0 before the start and after landing).
@@ -824,9 +835,13 @@ struct CursorGlide {
         }
     }
 
-    /// Velocity in points per second, from a symmetric difference of the exact curve.
+    /// Velocity in points per second. Codex motion has an analytic rate along the sampled arc.
     func velocity(at time: CFTimeInterval) -> CGVector {
-        guard !isFinished(at: time) else { return CGVector(dx: 0, dy: 0) }
+        guard !isFinished(at: time) else { return .zero }
+        if let motion = codexMotion, let direction = direction(at: time) {
+            let speed = motion.rate(time - startTime) * length
+            return CGVector(dx: direction.dx * speed, dy: direction.dy * speed)
+        }
         let h = min(0.004, duration / 8)
         let a = point(at: max(startTime, time - h))
         let b = point(at: min(endTime, time + h))
@@ -1135,6 +1150,7 @@ final class CursorStage {
     }
     private var carriedEntry: CursorGlide.Entry?
     private var pulse: ActivePulse?
+    private var codexPose = CodexCursorPose()
     private var pose = CursorPoseDynamics()
     /// The tip's velocity on the last drawn frame; a new glide starts with it.
     private var tipVelocity = CGVector(dx: 0, dy: 0)
@@ -1201,9 +1217,15 @@ final class CursorStage {
         let strength: CGFloat
         let isSecondary: Bool
         let reducesMotion: Bool
+        var hasPresentedContact = false
 
         var gap: CFTimeInterval { beatDuration * 0.15 }
-        var totalDuration: CFTimeInterval { beatDuration * Double(beats) + gap * Double(max(beats - 1, 0)) }
+        var totalDuration: CFTimeInterval {
+            if SoftwareCursorGlyphRenderer.style == .codex {
+                return beatDuration * (0.25 + 0.1 * Double(beats - 1)) / 0.15
+            }
+            return beatDuration * Double(beats) + gap * Double(max(beats - 1, 0))
+        }
 
         /// Press depth and ripple for the beat playing at `time`.
         func sample(at time: CFTimeInterval) -> (press: CGFloat, ripple: CursorClickRipple?) {
@@ -1211,6 +1233,9 @@ final class CursorStage {
                 return (0, CursorClickRipple(progress: 0.5, strength: strength, reducesMotion: true, isSecondary: isSecondary))
             }
             let elapsed = time - startTime
+            if SoftwareCursorGlyphRenderer.style == .codex {
+                return (CodexCursorMotion.press(at: elapsed * 0.15 / beatDuration, count: beats) * strength, nil)
+            }
             let period = beatDuration + gap
             let beat = min(Int(elapsed / period), beats - 1)
             let local = elapsed - Double(beat) * period
@@ -1631,6 +1656,7 @@ final class CursorStage {
         activeWindowBounds = nil
         endWindowActivity()
         adoptAnchor(nil)
+        codexPose = CodexCursorPose()
         pose = CursorPoseDynamics()
         tipVelocity = CGVector(dx: 0, dy: 0)
         cursorView?.rotation = 0
@@ -1663,13 +1689,21 @@ final class CursorStage {
     /// Starts every step whose turn has come. Instant steps run synchronously, so a settle or mark
     /// queued while nothing plays shows up at once.
     private func advanceTimeline(at now: CFTimeInterval) {
-        if !awaitingFirstFrame, let current = glide, current.isFinished(at: now) { landGlide(current, at: now) }
+        if !awaitingFirstFrame, let current = glide {
+            var arrived = current.isFinished(at: now)
+            if !arrived, current.codexMotion != nil, case .pulse? = timeline.first,
+               current.progress(at: now) >= 0.995 {
+                let point = current.point(at: now)
+                arrived = hypot(point.x - current.end.x, point.y - current.end.y) <= 3.157
+            }
+            if arrived { landGlide(current, at: now) }
+        }
         if let current = pulse {
             let elapsed = now - current.startTime
             // With more work waiting, leave time for a visible press without replaying an old pulse.
             let visibleDuration = current.beats == 1 ? current.totalDuration * 0.6 : current.totalDuration
             let deadline = timeline.isEmpty ? current.totalDuration : min(0.16, visibleDuration)
-            if elapsed >= deadline { finishPulse(at: now) }
+            if elapsed >= deadline, current.hasPresentedContact { finishPulse(at: now) }
         }
         while glide == nil, pulse == nil, !timeline.isEmpty {
             let step = timeline.removeFirst()
@@ -1795,7 +1829,8 @@ final class CursorStage {
     }
 
     private var reducesMotion: Bool {
-        activeSettings.reducedMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        OverlayTestVisibility.reducedMotion(requested: activeSettings.reducedMotion,
+                                            system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     private func beginGlide(
@@ -1807,7 +1842,7 @@ final class CursorStage {
         prepareWindowIfNeeded()
         endFade()
         wakeFromRest()
-        releaseTail = nil
+        if !SoftwareCursorGlyphRenderer.usesNativeFeedback { releaseTail = nil }
         cancelPendingHide()
         // A move alone must still own a disappearance: if the pipeline throws before any settle or
         // pulse is queued, nothing else schedules the hide. Long enough for a slow action to finish.
@@ -1822,6 +1857,7 @@ final class CursorStage {
         let changesWindow = activeTargetWindow?.windowID != window?.windowID
         if changesWindow {
             clickRing = nil
+            releaseTail = nil
             endWindowActivity()
             panel?.orderOut(nil)
         }
@@ -1889,6 +1925,7 @@ final class CursorStage {
 
         if !visible {
             panel?.orderOut(nil)
+            codexPose = CodexCursorPose()
             pose = CursorPoseDynamics()
             cursorAlpha = duration > 0 ? 0 : 1
             render(tip: duration > 0 ? start : target, velocity: CGVector(dx: 0, dy: 0), at: now)
@@ -1985,13 +2022,13 @@ final class CursorStage {
         // Multi-click beats stay readable without holding up later actions.
         let requested = min(max(clickCount, 1), 3)
         let beats = duration / sqrt(Double(requested)) < 0.04 ? 1 : requested
-        if SoftwareCursorGlyphRenderer.style == .pure, !reducesMotion {
+        if SoftwareCursorGlyphRenderer.usesNativeFeedback, !reducesMotion {
             clickRing = (now, button == .right, button == .right ? 0.82 : 1, point, window?.windowID)
         }
         pulse = ActivePulse(
             point: point,
             startTime: now,
-            beatDuration: duration / sqrt(Double(beats)),
+            beatDuration: SoftwareCursorGlyphRenderer.style == .codex ? duration : duration / sqrt(Double(beats)),
             beats: beats,
             strength: button == .right ? 0.82 : 1,
             isSecondary: button == .right,
@@ -2004,8 +2041,8 @@ final class CursorStage {
         if let current = pulse, !current.reducesMotion {
             let elapsed = now - current.startTime
             let progress = CGFloat((elapsed / current.beatDuration).clamped(to: 0...1))
-            if progress < 1 {
-                // Cut short for queued work: the press and ripple finish over a short tail as the cursor moves on.
+            if elapsed < current.totalDuration || (cursorView?.clickProgress ?? 0) > 0.015 {
+                // Let the last drawn press release even when a delayed frame skipped the end of the pulse.
                 releaseTail = ReleaseTail(
                     press: cursorView?.clickProgress ?? 0, rippleProgress: progress,
                     strength: current.strength, isSecondary: current.isSecondary, startTime: now
@@ -2041,9 +2078,10 @@ final class CursorStage {
 
     private var needsFrames: Bool {
         guard panel?.isVisible == true, displayedTipPosition != nil else { return false }
-        return glide != nil || pulse != nil || releaseTail != nil || !pose.isAtRest || statusAnimates
+        return glide != nil || pulse != nil || releaseTail != nil || !pose.isAtRest || !codexPose.settled || statusAnimates
             || typingTransition.isMoving || captionMotion.isMoving || retirement != nil || restingTransition != nil
-            || (SoftwareCursorGlyphRenderer.style == .pure && interactionIndicator?.feedback == .typing && !reducesMotion)
+            || (SoftwareCursorGlyphRenderer.usesNativeFeedback && activeSettings.feedbackEnabled
+                && interactionIndicator?.feedback == .typing && !reducesMotion)
             || clickRing != nil
     }
 
@@ -2125,7 +2163,7 @@ final class CursorStage {
             cursorAlpha = glide.alpha(at: now)
             render(tip: glide.point(at: now), velocity: glide.velocity(at: now), angle: targetAngle(for: glide, at: now), at: now)
         } else {
-            render(tip: restingTipPosition ?? displayedTipPosition!, velocity: CGVector(dx: 0, dy: 0), at: now)
+            render(tip: restingTipPosition ?? displayedTipPosition!, velocity: .zero, at: now, presentsContact: true)
         }
 
         if !needsFrames, timeline.isEmpty {
@@ -2135,34 +2173,50 @@ final class CursorStage {
     }
 
     /// Draws one frame. Position is exact; the lean comes from the pose spring.
-    private func render(tip: CGPoint, velocity: CGVector, angle targetAngle: CGFloat = 0, at now: CFTimeInterval) {
+    private func render(tip: CGPoint, velocity: CGVector, angle targetAngle: CGFloat = 0, at now: CFTimeInterval,
+                        presentsContact: Bool = false) {
         guard let panel, let cursorView else { return }
         let dt = CGFloat(max(0, now - lastFrameTime))
         lastFrameTime = now
 
-        var state = pose.advance(
-            tip: tip,
-            velocity: reducesMotion ? CGVector(dx: 0, dy: 0) : velocity,
-            targetAngle: reducesMotion ? 0 : targetAngle,
-            idleAngleOffset: 0,
-            dt: dt,
-            baseHeading: renderBaseHeading,
-            configuration: .fast(speed: activeSettings.speed.isFinite ? activeSettings.speed : 1)
-        )
-        if reducesMotion {
+        let reducedMotion = reducesMotion
+        let usesCodexMotion = SoftwareCursorGlyphRenderer.style == .codex
+        var state: CursorVisualRenderState
+        if reducedMotion || usesCodexMotion {
             pose = CursorPoseDynamics()
             state = initialRenderState(at: tip)
+        } else {
+            state = pose.advance(
+                tip: tip,
+                velocity: velocity,
+                targetAngle: targetAngle,
+                idleAngleOffset: 0,
+                dt: dt,
+                baseHeading: renderBaseHeading,
+                configuration: .fast(speed: activeSettings.speed.isFinite ? activeSettings.speed : 1)
+            )
         }
 
         var press: CGFloat = 0
         var ripple: CursorClickRipple?
-        if let pulse {
-            (press, ripple) = pulse.sample(at: now)
+        if var pulse {
+            // A delayed display callback can land beyond an entire short pulse. Give it one real
+            // frame at contact before the queue may move on, without restarting its clock.
+            let firstContact = presentsContact && !pulse.hasPresentedContact
+            let sampleTime = firstContact ? min(now, pulse.startTime + pulse.beatDuration * 0.5) : now
+            (press, ripple) = pulse.sample(at: sampleTime)
+            if firstContact && (press > 0 || pulse.reducesMotion) {
+                pulse.hasPresentedContact = true
+                self.pulse = pulse
+                if let ring = clickRing, now > sampleTime {
+                    clickRing = (ring.start + now - sampleTime, ring.secondary, ring.strength, ring.point, ring.window)
+                }
+            }
             releaseTail = nil
         } else if let tail = releaseTail {
             if let sample = tail.sample(at: now) {
                 press = sample.press
-                if SoftwareCursorGlyphRenderer.style != .pure { ripple = sample.ripple }
+                if !SoftwareCursorGlyphRenderer.usesNativeFeedback { ripple = sample.ripple }
             } else { releaseTail = nil }
         }
         if let ring = clickRing {
@@ -2171,7 +2225,7 @@ final class CursorStage {
             let reach = hypot(offset.dx, offset.dy)
             // Pin the wave to contact. Fade it before it leaves the small glyph surface.
             let weight = 1 - PureCursorLook.smooth((reach - 5) / 14)
-            if progress >= 1 || weight == 0 || ring.window != activeTargetWindow?.windowID || reducesMotion {
+            if progress >= 1 || weight == 0 || ring.window != activeTargetWindow?.windowID || reducedMotion {
                 clickRing = nil
                 ripple = nil
             } else {
@@ -2187,8 +2241,6 @@ final class CursorStage {
             clickRing = nil
         }
 
-        let highlight: CGFloat = SoftwareCursorGlyphRenderer.style == .pure && !reducesMotion
-            ? min(1, max(-1, pose.angle * 4)) : 0
         if !SoftwareCursorGlyphRenderer.rotates(lensEnabled: activeSettings.lensEnabled) {
             state = CursorVisualRenderState(
                 tipPosition: state.tipPosition, rotation: 0, cursorBodyOffset: .zero, fogOffset: .zero,
@@ -2210,12 +2262,23 @@ final class CursorStage {
         // Keep the internal drag/typing lifecycle even when its visual badge is hidden: drag
         // paths still need their straight-line motion and balanced begin/end boundaries.
         let visibleIndicator = activeSettings.feedbackEnabled ? interactionIndicator : nil
-        let span: CFTimeInterval = SoftwareCursorGlyphRenderer.style == .pure ? PureCursorLook.typingDuration : 0.115
-        let immediate = reducesMotion || !activeSettings.feedbackEnabled || visibleIndicator?.feedback == .drag
+        let span: CFTimeInterval = SoftwareCursorGlyphRenderer.usesNativeFeedback ? PureCursorLook.typingDuration : 0.115
+        let immediate = reducedMotion || !activeSettings.feedbackEnabled || visibleIndicator?.feedback == .drag
         typingTransition.update(typing: visibleIndicator?.feedback == .typing, at: now, duration: immediate ? 0 : span)
         let awaitingDrop = deliveredDragPhase == .moved || deliveredDragPhase == .released
-        let travel = SoftwareCursorGlyphRenderer.style == .pure && !reducesMotion && deliveredDragPhase == nil
-            ? CursorTravelPose(velocity: pose.smoothedVelocity, angle: pose.angle) : CursorTravelPose()
+        let travel: CursorTravelPose
+        if reducedMotion || deliveredDragPhase != nil {
+            codexPose = CodexCursorPose()
+            travel = .init()
+        } else if usesCodexMotion {
+            travel = codexPose.advance(glide: glide, at: now, dt: dt)
+        } else {
+            travel = SoftwareCursorGlyphRenderer.style == .pure
+                ? CursorTravelPose(velocity: pose.smoothedVelocity, angle: pose.angle) : .init()
+        }
+        let lightDirection = usesCodexMotion ? sin(travel.tilt) * 2 : pose.angle * 4
+        let highlight = SoftwareCursorGlyphRenderer.usesNativeFeedback && !reducedMotion
+            ? lightDirection.clamped(to: -1...1) : 0
         let changed = cursorView.rotation != state.rotation || cursorView.travel != travel
             || cursorView.typingBlend != typingTransition.value
             || abs(cursorView.highlightDirection - highlight) > 0.01
@@ -2233,11 +2296,11 @@ final class CursorStage {
             ? status.map { CursorStatusFrame(kind: $0.kind, age: max(0, now - $0.start)) } : nil
         let mark = CursorCaption.Mark.resolve(status: statusFrame?.kind, label: cursorView.pillLabel,
                                               indicator: visibleIndicator, awaitingDrop: awaitingDrop)
-        let animatedLabel = SoftwareCursorGlyphRenderer.style == .pure && cursorView.agentName != nil
-        captionMotion.update(mark: animatedLabel ? mark : nil, at: now, reduced: reducesMotion || !animatedLabel)
+        let animatedLabel = SoftwareCursorGlyphRenderer.usesNativeFeedback && cursorView.agentName != nil
+        captionMotion.update(mark: animatedLabel ? mark : nil, at: now, reduced: reducedMotion || !animatedLabel)
         let extra: CGFloat? = animatedLabel ? captionMotion.width : nil
         let statusChanged = statusFrame != nil || cursorView.status != nil || cursorView.accessoryWidth != extra
-            || (SoftwareCursorGlyphRenderer.style == .pure && visibleIndicator?.feedback == .typing)
+            || (SoftwareCursorGlyphRenderer.usesNativeFeedback && visibleIndicator?.feedback == .typing && !reducedMotion)
         cursorView.status = statusFrame
         cursorView.accessoryWidth = extra
         let targetBounds = restingTipPosition == nil ? nil : restingAnchor?.controlBounds(at: artwork.geometry.tipAnchor)
@@ -2450,6 +2513,7 @@ final class CursorStage {
         activeWindowBounds = nil
         endWindowActivity()
         adoptAnchor(nil)
+        codexPose = CodexCursorPose()
         pose = CursorPoseDynamics()
         tipVelocity = CGVector(dx: 0, dy: 0)
         // The next fresh start reads the glyph's heading; a stale turn from the last session would bend it.
@@ -2503,7 +2567,9 @@ final class CursorStage {
             return
         }
         if let current = glide {
-            let retargeted = visualCursorRetargetGlide(current, to: moved, at: now, poseAngle: pose.angle, speed: activeSettings.speed)
+            let bounds = screen(containing: current.point(at: now))?.frame
+            let retargeted = visualCursorRetargetGlide(current, to: moved, at: now, poseAngle: pose.angle,
+                speed: activeSettings.speed, bounds: bounds.flatMap { $0.contains(moved) ? $0 : nil })
             routeCoverage = artwork.geometry.coverage(of: retargeted)
             glide = retargeted
         } else {
@@ -2765,20 +2831,10 @@ final class CursorStage {
         return constrainedTarget
     }
 
-    /// The arrow's heading (AppKit) when drawn at `renderRotation`.
-    private func forwardVector(renderRotation: CGFloat) -> CGVector {
-        let angle = visualCursorAppKitForwardHeading(renderRotation: renderRotation)
-        return CGVector(dx: cos(angle), dy: sin(angle))
-    }
-
-    /// The render rotation that points the arrow along an AppKit direction.
-    private func renderRotation(along direction: CGVector) -> CGFloat {
-        CursorPoseDynamics.normalize(-renderBaseHeading - atan2(direction.dy, direction.dx))
-    }
-
     /// What the arrow's angle aims for during a glide: the planned path's tangent, or a scoot's tilt.
     private func targetAngle(for glide: CursorGlide, at now: CFTimeInterval) -> CGFloat {
-        visualCursorGlideTargetAngle(glide, at: now, baseHeading: renderBaseHeading)
+        SoftwareCursorGlyphRenderer.style == .codex ? 0
+            : visualCursorGlideTargetAngle(glide, at: now, baseHeading: renderBaseHeading)
     }
 
     private func restingForwardVector() -> CGVector {
@@ -2929,7 +2985,7 @@ enum SoftwareCursorOverlay {
         indicator: CursorInteractionIndicator? = nil, press: CGFloat = 0, agentNumber: Int? = nil, scale: CGFloat = 2,
         keyLabel: String? = nil, typingBlend: CGFloat? = nil, light: CGFloat = 0,
         viewport: CGRect? = nil, target: CGRect? = nil, appearance: CursorAppearance = .init(),
-        captionOpacity: CGFloat = 1, accessoryWidth: CGFloat? = nil
+        captionOpacity: CGFloat = 1, accessoryWidth: CGFloat? = nil, travel: CursorTravelPose = .init()
     ) -> NSBitmapImageRep? {
         let view = SoftwareCursorView(frame: CGRect(origin: .zero, size: SoftwareCursorPanelMetrics.size))
         view.agentNumber = agentNumber
@@ -2944,6 +3000,7 @@ enum SoftwareCursorOverlay {
         view.accessoryWidth = accessoryWidth
         view.pillLabel = keyLabel
         view.highlightDirection = light
+        view.travel = travel
         view.labelViewport = viewport
         view.targetBounds = target
         let size = view.bounds.size
@@ -2984,7 +3041,7 @@ enum SoftwareCursorOverlay {
     }
 
     private static func arrangeCaptions(_ visible: [CursorStage]) {
-        guard SoftwareCursorGlyphRenderer.style == .pure else { return }
+        guard SoftwareCursorGlyphRenderer.usesNativeFeedback else { return }
         if visible.count == 1 { visible.first?.clearPeerPositions(); return }
         var reservations: [CGWindowID: [CGRect]] = [:]
         for stage in visible {
@@ -3129,6 +3186,15 @@ func shouldReorderCursorPanel(
 /// Test runs draw real overlay windows. Under XCTest they are kept fully transparent so a test run never
 /// draws cursors over the user's work; `OPEN_COMPUTER_USE_SHOW_TEST_OVERLAYS=1` shows them for debugging.
 enum OverlayTestVisibility {
+    /// An invisible timing fixture must exercise the requested motion on any test host.
+    /// Visible panels, including visible tests, always honor the system accessibility setting.
+    static func reducedMotion(requested: Bool, system: Bool, invisibleFixture: Bool = hidden) -> Bool {
+        #if DEBUG
+        if invisibleFixture { return requested }
+        #endif
+        return requested || system
+    }
+
     static let hidden: Bool = {
         let environment = ProcessInfo.processInfo.environment
         guard environment["OPEN_COMPUTER_USE_SHOW_TEST_OVERLAYS"] != "1" else { return false }
@@ -3287,14 +3353,14 @@ private final class SoftwareCursorView: NSView {
                                                light: highlightDirection, travel: travel, awaitingDrop: awaitingDrop, tint: tint,
                                                captionOpacity: captionOpacity, accessoryWidth: accessoryWidth, reserved: reserved)
         )
-        if SoftwareCursorGlyphRenderer.style != .pure { drawAgentLabel(context: context) }
+        if !SoftwareCursorGlyphRenderer.usesNativeFeedback { drawAgentLabel(context: context) }
     }
 
     private static func agentLabel(_ name: String) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         return NSAttributedString(string: name, attributes: [
-            .font: SoftwareCursorGlyphRenderer.style == .pure ? NSFont.systemFont(ofSize: 11, weight: .semibold) : NSFont.systemFont(ofSize: 11, weight: .medium),
+            .font: SoftwareCursorGlyphRenderer.usesNativeFeedback ? NSFont.systemFont(ofSize: 11, weight: .semibold) : NSFont.systemFont(ofSize: 11, weight: .medium),
             .foregroundColor: NSColor.white,
             .paragraphStyle: style,
         ])
@@ -3316,12 +3382,5 @@ private final class SoftwareCursorView: NSView {
         background.lineWidth = 1
         background.stroke()
         label.draw(in: frame.insetBy(dx: 7, dy: 2))
-    }
-}
-
-extension CursorColor {
-    /// "#RRGGBB", as the cursor palette spells it.
-    var hexString: String {
-        String(format: "#%02X%02X%02X", Int((red * 255).rounded()), Int((green * 255).rounded()), Int((blue * 255).rounded()))
     }
 }

@@ -85,9 +85,11 @@ final class TeachRecorder {
             moveFocus(to: target)
         case .value(let target, let value):
             moveFocus(to: target)
-            if target.secure {
+            if isSecret(target) {
                 markSecret(target)
-            } else if buffer == nil, let value, !value.isEmpty, let focus {
+            } else if let value, !value.isEmpty, let focus {
+                // The field's own text wins over the keys seen so far: it includes corrections and pastes.
+                // An empty value is ignored, because a field that clears itself on send still held the text.
                 buffer = (focus, value)
             }
         case .typed(let text):
@@ -95,7 +97,7 @@ final class TeachRecorder {
                 addNote(Self.noFocusNote)
                 return true
             }
-            if target.secure {
+            if isSecret(target) {
                 markSecret(target)
                 return true
             }
@@ -171,6 +173,10 @@ final class TeachRecorder {
             steps.append(["tool": "set_value", "label": pending.target.label, "value": pending.text,
                           "_loc": locator(pending.target)])
         }
+    }
+
+    private func isSecret(_ target: TeachTarget) -> Bool {
+        target.secure || TeachLive.namesSecret(target.label)
     }
 
     /// A placeholder step, marked as needing the value again. No text from the secure field is kept.

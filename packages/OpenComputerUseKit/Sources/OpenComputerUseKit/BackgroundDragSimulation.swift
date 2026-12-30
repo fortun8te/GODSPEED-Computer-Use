@@ -70,7 +70,10 @@ struct BackgroundDragIO {
             needsFocus: { pid in
                 try ForegroundApplication.pid() != pid
             },
-            beginFocus: { try spi.beginSyntheticTargetFocus(targetPID: $0.pid, targetWindowID: $0.windowID) },
+            beginFocus: {
+                SkyKeyboardDispatcher.endFocusSession()
+                return try spi.beginSyntheticTargetFocus(targetPID: $0.pid, targetWindowID: $0.windowID)
+            },
             makeKey: { try spi.makeSyntheticTargetWindowKey($0) },
             endFocus: { try spi.endSyntheticTargetFocus($0) },
             setWindowLocation: { try spi.setWindowLocation($0, point: $1) },
@@ -365,11 +368,16 @@ enum BackgroundDragDispatcher {
             if let focus {
                 do { try endFocus(focus) }
                 catch let cleanupError {
-                    throw ComputerUseError.message("\(error); background drag focus cleanup also failed: \(cleanupError)")
+                    let failure = delivery.failure(error)
+                    if failure is RequestCancellation.Cancelled { throw failure }
+                    let text = "\(error); background drag focus cleanup also failed: \(cleanupError)"
+                    // Whether input went out is a separate fact from the cleanup; keep it.
+                    if case ComputerUseError.timedOut(_, let sent) = failure { throw ComputerUseError.timedOut(text, delivery: sent) }
+                    throw ToolCallResult.delivery(of: failure) == .notSent ? ComputerUseError.notSent(text) : .message(text)
                 }
             }
             throw delivery.failure(error)
         }
-        if let focus { try endFocus(focus) }
+        if let focus { try SyntheticFocusTeardown.endAfterDelivery { try endFocus(focus) } }
     }
 }

@@ -52,7 +52,7 @@ final class PermissionAccessoryPanelTests: XCTestCase {
     }
 
     func testPanelAnchorsBelowPermissionListAndFitsItsWidth() async throws {
-        try await MainActor.run {
+        await MainActor.run {
             let fixture = Fixture()
             defer { fixture.close() }
             let list = CGRect(x: 380, y: 650, width: 460, height: 250)
@@ -65,7 +65,7 @@ final class PermissionAccessoryPanelTests: XCTestCase {
     }
 
     func testMovingListUpdatesAnimationTargetAndInterruptedRecovery() async throws {
-        try await MainActor.run {
+        await MainActor.run {
             let fixture = Fixture()
             defer { fixture.close() }
             fixture.permissionListFrame = CGRect(x: 380, y: 650, width: 560, height: 250)
