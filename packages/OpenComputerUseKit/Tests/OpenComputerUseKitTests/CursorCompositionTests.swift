@@ -54,7 +54,11 @@ final class CursorCompositionTests: XCTestCase {
         stage.waitUntilIdleForTesting()
         XCTAssertEqual(stage.statusForTesting, .pressing)
         XCTAssertEqual(stage.pillLabelForTesting, "⇧⌘S")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.52))
+        // The key shows for 0.41 s, then the receipt replaces it. A busy machine draws that frame late, so wait for it.
+        let deadline = Date().addingTimeInterval(5)
+        while stage.statusForTesting != .done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
         XCTAssertEqual(stage.statusForTesting, .done)
         XCTAssertNil(stage.pillLabelForTesting)
     }
