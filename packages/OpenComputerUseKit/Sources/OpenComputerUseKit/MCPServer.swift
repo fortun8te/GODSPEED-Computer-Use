@@ -188,6 +188,11 @@ public final class StdioMCPServer {
                     }
                     memory.recordShown(app: app, text: state)
                 }
+                if name == "get_app_state", let app = arguments["app"] as? String, arguments["visual_queries"] == nil,
+                   LeanOutput.usesCompactReads {
+                    reply = BatchObservationMemory.shared.withoutRepeatedPicture(
+                        reply, app: app, fresh: arguments["diff"] as? Bool == false)
+                }
                 if name == HandoffTool.name, telemetry.handoffCategory == nil {
                     telemetry.noteHandoff(HandoffCategory(result: result))
                 }

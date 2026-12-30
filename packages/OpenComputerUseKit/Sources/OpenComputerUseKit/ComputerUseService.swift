@@ -2916,7 +2916,9 @@ public final class ComputerUseService {
             // A raw key event to a background window that is not key is dropped silently. A command
             // chord that a menu item names is pressed as that item instead; anything else goes through
             // the key-window route, which makes the window key for the event and then puts focus back.
-            switch try SkyKeyboardDispatcher.pressMenuKeyEquivalent(key, pid: snapshot.app.pid) {
+            // The pause before the read-back already covers the time the item needs, so do not wait twice.
+            let settle = actionReadBack ? 0 : 0.1
+            switch try SkyKeyboardDispatcher.pressMenuKeyEquivalent(key, pid: snapshot.app.pid, settle: settle) {
             case .pressed(let reportedDisabled):
                 pauseBeforeReadBack(0.1, windowID: snapshot.targetWindowID, window: snapshot.windowElement)
                 let result = try actionResult(for: query, recoveryPolicy: .readOnly)
@@ -5608,12 +5610,31 @@ public final class ComputerUseService {
     /// It goes to the window in the background, and only when the app confirms that this very control is at that point.
     private func clickControlWithoutActions(_ record: ElementRecord, elementIndex: String, snapshot: AppSnapshot) throws -> Bool {
         guard Self.requiredRefGeneration == nil, !SharedWorkspace.accessibilityOnly, let element = record.element,
-              Self.clickableWithoutActions(role: stringValue(of: element, attribute: kAXRoleAttribute), actions: copyActions(for: element)),
-              !Self.isInsideWebArea(element), SkyLightSPI.shared.capability.isAvailable, let bounds = snapshot.windowBounds,
-              let frame = localFrame(of: element, windowBounds: bounds), !frame.isEmpty,
-              CGRect(origin: .zero, size: bounds.size).contains(frame) else { return false }
-        let center = CGPoint(x: frame.midX, y: frame.midY)
-        guard let hit = try hitTestElement(at: center, in: snapshot)?.element, Self.focus(hit, isWithin: element) else { return false }
+              SkyLightSPI.shared.capability.isAvailable, let bounds = snapshot.windowBounds else { return false }
+        // A busy app can leave one of these reads unanswered. Nothing is sent before they all agree, so ask again briefly.
+        var unanswered = ""
+        let found: CGPoint?? = Self.waitUntil(limit: 0.6, step: 0.05) { () -> CGPoint?? in
+            guard let role = self.stringValue(of: element, attribute: kAXRoleAttribute), let actions = self.copyActions(for: element) else {
+                unanswered = "role or actions"
+                return nil
+            }
+            guard Self.clickableWithoutActions(role: role, actions: actions), !Self.isInsideWebArea(element) else { return .some(nil) }
+            guard let frame = self.localFrame(of: element, windowBounds: bounds) else {
+                unanswered = "frame"
+                return nil
+            }
+            guard !frame.isEmpty, CGRect(origin: .zero, size: bounds.size).contains(frame) else { return .some(nil) }
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            guard let hit = try? self.hitTestElement(at: center, in: snapshot)?.element, Self.focus(hit, isWithin: element) else {
+                unanswered = "hit test"
+                return nil
+            }
+            return .some(center)
+        }
+        guard let center = found ?? nil else {
+            debugClickDecision("control without actions refused: \(found == nil ? "no answer to \(unanswered)" : "not clickable")")
+            return false
+        }
         try performExplicitMouseClick(method: .skyClick, at: try windowPointToGlobalPoint(snapshot: snapshot, point: center),
                                       windowPoint: center, button: .left, clickCount: 1,
                                       targetDescription: "element_index=\(elementIndex)", snapshot: snapshot)

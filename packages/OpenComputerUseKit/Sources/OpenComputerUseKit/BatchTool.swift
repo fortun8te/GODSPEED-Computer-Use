@@ -818,6 +818,31 @@ final class BatchObservationMemory: @unchecked Sendable {
         defer { lock.unlock() }
         lastStateText[app.lowercased()] = nil
     }
+
+    private var lastPicture: [String: (hash: Int, window: UInt32, at: TimeInterval, repeated: Bool)] = [:]
+    static let pictureLifetime: TimeInterval = 180
+
+    /// The same picture of the same window says nothing new and costs more than most replies, so a line takes its
+    /// place. An agent that asks once more gets it: its first copy may be gone from the conversation.
+    func withoutRepeatedPicture(_ reply: ToolCallResult, app: String, fresh: Bool,
+                                now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ToolCallResult {
+        let pictures = reply.content.compactMap { $0.dictionary["type"] as? String == "image" ? $0.dictionary["data"] as? String : nil }
+        guard !reply.isError, pictures.count == 1, let state = LeanOutput.stateText(of: reply),
+              let window = HandoffTool.observedWindowID(in: state) else { return reply }
+        lock.lock()
+        defer { lock.unlock() }
+        let key = app.lowercased(), hash = pictures[0].hashValue
+        if !fresh, let last = lastPicture[key], !last.repeated, last.hash == hash, last.window == window,
+           now - last.at < Self.pictureLifetime {
+            lastPicture[key]?.repeated = true
+            return reply.replacingContent(reply.content.map {
+                $0.dictionary["type"] as? String == "image"
+                    ? .text("Screenshot identical to the last one you got of this window. Ask again to get it anyway.") : $0
+            })
+        }
+        lastPicture[key] = (hash, window, now, false)
+        return reply
+    }
     private var failures: [String: (step: String, count: Int)] = [:]
 
     /// Stores `hash` for `app` and returns the hash stored before it.

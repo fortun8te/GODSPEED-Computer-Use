@@ -2,7 +2,7 @@ import ApplicationServices
 import Foundation
 
 /// Which control a snapshot showed at an index: its role, subrole, name (title, else description) and identifier,
-/// and its value only where the value is what names it (static text, a pop-up's shown choice). A field's value is
+/// and its value only where the value is what names it (static text, an unnamed pop-up's shown choice). A field's value is
 /// what was typed into it and a checkbox's is its state; they change every time the control is used, so they are
 /// left out.
 struct ElementIdentity: Equatable {
@@ -22,7 +22,9 @@ struct ElementIdentity: Equatable {
         self.subrole = text(subrole)
         name = text(title) ?? text(description)
         self.identifier = text(identifier)
-        self.value = role.map(Self.valueIsName.contains) == true ? text(value) : nil
+        // A pop-up with a name is still the same pop-up after another choice; only an unnamed one is known by its choice.
+        let namedByValue = role == kAXPopUpButtonRole as String ? name == nil : role.map(Self.valueIsName.contains) == true
+        self.value = namedByValue ? text(value) : nil
     }
 
     var described: String {

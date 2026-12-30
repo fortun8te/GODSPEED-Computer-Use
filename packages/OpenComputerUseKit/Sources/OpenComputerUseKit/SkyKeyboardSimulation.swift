@@ -411,7 +411,8 @@ enum SkyKeyboardDispatcher {
     /// Background-only `press_key` with key_method auto: a command chord that a menu item names is
     /// pressed as that item, with no key event and no focus change. A raw key event to a window that
     /// is not key is dropped without any error, so this is the only background-safe route for chords.
-    static func pressMenuKeyEquivalent(_ key: String, pid: pid_t) throws -> MenuEquivalentPress {
+    /// `settle` is the pause after the press, for a caller that does not wait for the window itself.
+    static func pressMenuKeyEquivalent(_ key: String, pid: pid_t, settle: TimeInterval = 0.1) throws -> MenuEquivalentPress {
         let delivery = NativeInputDelivery()
         try delivery.check()
         let parsed = try KeyPressParser.parse(key)
@@ -421,7 +422,7 @@ enum SkyKeyboardDispatcher {
             return .notAMenuItem
         }
 
-        try pressMenuItem(found, key: key, delivery: delivery)
+        try pressMenuItem(found, key: key, delivery: delivery, settle: settle)
         return .pressed(reportedDisabled: found.reportedDisabled)
     }
 
@@ -437,12 +438,13 @@ enum SkyKeyboardDispatcher {
         return copyValue(found.item, kAXTitleAttribute) as? String
     }
 
-    private static func pressMenuItem(_ found: FoundMenuItem, key: String, delivery: NativeInputDelivery) throws {
+    private static func pressMenuItem(_ found: FoundMenuItem, key: String, delivery: NativeInputDelivery,
+                                      settle: TimeInterval = 0.1) throws {
         try requireUsableComputerUseSession()
         try delivery.check()
         let result = AXUIElementPerformAction(found.item, kAXPressAction as CFString)
         try recordMenuPressResult(result, key: key, delivery: delivery)
-        Thread.sleep(forTimeInterval: 0.1)
+        if settle > 0 { Thread.sleep(forTimeInterval: settle) }
     }
 
     static func recordMenuPressResult(_ result: AXError, key: String, delivery: NativeInputDelivery) throws {
@@ -653,28 +655,58 @@ enum SkyKeyboardDispatcher {
         guard let menuBar = copyValue(application, kAXMenuBarAttribute) else {
             return nil
         }
-        func search(trustEnabled: Bool) -> AXUIElement? {
-            firstMenuItem(in: menuBar as! AXUIElement, levels: 6) { child in
-                copyValue(child, kAXRoleAttribute) as? String == kAXMenuItemRole as String
-                    && skyMenuItemMatches(
-                        cmdChar: copyValue(child, "AXMenuItemCmdChar") as? String,
-                        cmdModifiers: (copyValue(child, "AXMenuItemCmdModifiers") as? NSNumber)?.intValue,
-                        enabled: trustEnabled ? (copyValue(child, kAXEnabledAttribute) as? NSNumber)?.boolValue : true,
-                        equivalent: equivalent
-                    )
-            }
-        }
         // A closed menu of a background app keeps the enabled states from when it last opened
         // (File > Save reads disabled after typing), so fall back to an item that only reports
         // disabled. Pressing a really disabled item does nothing; a raw key event to a background
         // app is dropped altogether, which is worse. The caller reports the stale case.
-        if let item = search(trustEnabled: true) {
-            return FoundMenuItem(item: item, reportedDisabled: false)
+        return menuEquivalent(equivalent, in: menuBar as! AXUIElement, read: menuItemFacts).map {
+            FoundMenuItem(item: $0.item, reportedDisabled: $0.reportedDisabled)
         }
-        guard let item = search(trustEnabled: false) else {
+    }
+
+    /// What the shortcut search needs to know about one menu element.
+    struct MenuItemFacts<Element> {
+        var isItem = false
+        var cmdChar: String?
+        var cmdModifiers: Int?
+        var enabled: Bool?
+        var children: [Element] = []
+    }
+
+    /// Depth first, one read per element: the first enabled item with this shortcut, or else the first
+    /// one that reports disabled. A whole menu bar is hundreds of elements, so a second pass for the
+    /// disabled case, or a read per attribute, costs more than the key press itself.
+    static func menuEquivalent<Element>(
+        _ equivalent: SkyMenuKeyEquivalent, in menuBar: Element, levels: Int = 6,
+        read: (Element) -> MenuItemFacts<Element>
+    ) -> (item: Element, reportedDisabled: Bool)? {
+        var disabled: Element?
+        func search(_ children: [Element], levels: Int) -> Element? {
+            guard levels > 0 else { return nil }
+            for child in children {
+                let facts = read(child)
+                if facts.isItem, skyMenuItemMatches(cmdChar: facts.cmdChar, cmdModifiers: facts.cmdModifiers,
+                                                    enabled: true, equivalent: equivalent) {
+                    if facts.enabled != false { return child }
+                    if disabled == nil { disabled = child }
+                }
+                if let nested = search(facts.children, levels: levels - 1) { return nested }
+            }
             return nil
         }
-        return FoundMenuItem(item: item, reportedDisabled: (copyValue(item, kAXEnabledAttribute) as? NSNumber)?.boolValue == false)
+        if let item = search(read(menuBar).children, levels: levels) { return (item, false) }
+        return disabled.map { ($0, true) }
+    }
+
+    private static func menuItemFacts(_ element: AXUIElement) -> MenuItemFacts<AXUIElement> {
+        let names = [kAXRoleAttribute, "AXMenuItemCmdChar", "AXMenuItemCmdModifiers", kAXEnabledAttribute, kAXChildrenAttribute]
+        var values: CFArray?
+        // Without the stop option a missing attribute is an error value in its own place, so the casts below drop it.
+        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(), &values) == .success,
+              let got = values as? [Any], got.count == names.count else { return MenuItemFacts() }
+        return MenuItemFacts(isItem: got[0] as? String == kAXMenuItemRole as String, cmdChar: got[1] as? String,
+                             cmdModifiers: (got[2] as? NSNumber)?.intValue, enabled: (got[3] as? NSNumber)?.boolValue,
+                             children: got[4] as? [AXUIElement] ?? [])
     }
 
     /// Depth-first, at most `levels` below `element`. A menu bar title's or a submenu's

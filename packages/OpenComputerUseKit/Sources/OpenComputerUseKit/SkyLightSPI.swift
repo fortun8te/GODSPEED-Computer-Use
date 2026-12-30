@@ -532,7 +532,9 @@ final class SkyLightSPI: WindowOcclusionControlling, @unchecked Sendable {
             targetPSN: targetPSN,
             targetWindowID: targetWindowID
         )
-        try postActivationCommand(plan.activateTarget)
+        // The WindowServer can refuse this record for a moment on a busy Mac. It only sets a focus state, so asking
+        // again is safe, and no click or key has gone out yet.
+        try Self.retryingBeforeInput { try postActivationCommand(plan.activateTarget) }
         if InputTiming.focusRecordSettle > 0 {
             Thread.sleep(forTimeInterval: InputTiming.focusRecordSettle)
         }
@@ -541,6 +543,18 @@ final class SkyLightSPI: WindowOcclusionControlling, @unchecked Sendable {
             targetPID: targetPID,
             deactivateTarget: plan.deactivateTarget
         )
+    }
+
+    static func retryingBeforeInput(attempts: Int = 4, pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                                    _ body: () throws -> Void) throws {
+        for attempt in 1... {
+            do { return try body() } catch {
+                guard attempt < attempts, !RequestCancellation.requested else {
+                    throw ComputerUseError.notSent("\(error.localizedDescription). Nothing was sent.")
+                }
+                pause(0.02 * Double(attempt))
+            }
+        }
     }
 
     /// Make the target window key inside the target app while it is in the

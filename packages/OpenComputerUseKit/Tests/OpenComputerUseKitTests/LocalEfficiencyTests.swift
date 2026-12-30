@@ -26,6 +26,25 @@ final class LocalEfficiencyTests: XCTestCase {
         }
     }
 
+    func testTheSamePictureIsSentOnceUnlessTheAgentAsksAgain() {
+        let memory = BatchObservationMemory()
+        func look(_ byte: UInt8, window: String = "81", app: String = "Practice", fresh: Bool = false, now: TimeInterval = 10) -> [String] {
+            let state = header.replacingOccurrences(of: "81", with: window)
+            let reply = ToolCallResult(content: [.text(state), .pngImage(Data([byte]))], isError: false)
+            return memory.withoutRepeatedPicture(reply, app: app, fresh: fresh, now: now).content
+                .compactMap { $0.dictionary["type"] as? String }
+        }
+        let sent = ["text", "image"], line = ["text", "text"]
+        XCTAssertEqual(look(1), sent)
+        XCTAssertEqual(look(1), line)
+        XCTAssertEqual(look(1), sent, "asking again gets the picture")
+        XCTAssertEqual(look(1, fresh: true), sent, "diff:false always gets it")
+        XCTAssertEqual(look(2), sent, "a changed window is a new picture")
+        XCTAssertEqual(look(2, window: "82"), sent, "another window is never called the same")
+        XCTAssertEqual(look(2, window: "82", now: 10 + BatchObservationMemory.pictureLifetime), sent, "an old one may be forgotten")
+        XCTAssertEqual(look(2, app: "Other"), sent)
+    }
+
     func testPartiallyMovedSubtreeAndCutsDoNotDisappear() {
         let before = tree
         let after = before.replacingOccurrences(of: "Example 99", with: "Updated")

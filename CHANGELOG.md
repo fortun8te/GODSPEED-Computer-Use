@@ -4,6 +4,11 @@
 
 - Send only what changed when an agent reads the same window again with `compact: true`, also when it asked for a screenshot or gave no `window_id`. Both used to bring back the whole element list. `diff: false` still returns everything.
 - Tell agents to use the app's own shortcuts and to read text before asking for a screenshot.
+- Find a menu shortcut in one pass with one read per item. Searching a real app's menus went from 50 to 260 ms, sometimes twice, to 16 to 30 ms. A fixed 100 ms wait after it is gone too.
+- Choose from a named pop-up button again after its value changed in the meantime. It was refused as "another control".
+- Ask again when a busy Mac refuses the background focus for a moment, and say that nothing was sent when it keeps refusing.
+- Ask again when a busy app does not answer the check before a click on a link without actions.
+- Replace a screenshot that is identical to the last one of the same window with one line. Asking again, or `diff: false`, still returns it.
 - Say in the tool description that `press_menu` with only a menu name lists its items. Agents were guessing made-up item names to get that list.
 - Let a person turn on control names in the Codex recorder: shortcuts, clicked buttons and app names, never typed text or window text. `scripts/godspeed_habits.py` lists the result per app. See [Local observation capture](docs/observation-capture.md).
 - Add `scripts/godspeed_tokens.py`, which counts what screen control costs in tokens from the local Codex and Claude Code logs. It keeps numbers only.

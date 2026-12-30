@@ -53,6 +53,37 @@ final class BackgroundSafetyTests: XCTestCase {
         XCTAssertFalse(skyMenuItemMatches(cmdChar: nil, cmdModifiers: 0, enabled: true, equivalent: save))
     }
 
+    func testShortcutSearchPrefersAnEnabledItemAndReadsEachElementOnce() {
+        final class Node {
+            let name: String, char: String?, modifiers: Int?, enabled: Bool?, children: [Node]
+            var reads = 0
+            init(_ name: String, _ char: String? = nil, _ modifiers: Int? = nil, enabled: Bool? = true, _ children: [Node] = []) {
+                (self.name, self.char, self.modifiers, self.enabled, self.children) = (name, char, modifiers, enabled, children)
+            }
+        }
+        func find(_ character: String, _ modifiers: Int, in bar: Node) -> (item: Node, reportedDisabled: Bool)? {
+            SkyKeyboardDispatcher.menuEquivalent(SkyMenuKeyEquivalent(character: character, modifiers: modifiers), in: bar) {
+                $0.reads += 1
+                return .init(isItem: $0.children.isEmpty, cmdChar: $0.char, cmdModifiers: $0.modifiers,
+                             enabled: $0.enabled, children: $0.children)
+            }
+        }
+        let stale = Node("stale", "S", enabled: false), save = Node("save", "s", 0)
+        let saveAs = Node("saveAs", "S", 1, enabled: false), last = Node("last")
+        let bar = Node("bar", nil, nil, [Node("File", nil, nil, [stale, saveAs, Node("sub", nil, nil, [save])]), last])
+
+        let enabled = find("S", 0, in: bar)
+        XCTAssertTrue(enabled?.item === save)
+        XCTAssertEqual(enabled?.reportedDisabled, false)
+        XCTAssertEqual(last.reads, 0, "the search stops at the enabled item")
+
+        let disabled = find("S", 1, in: bar)
+        XCTAssertTrue(disabled?.item === saveAs)
+        XCTAssertEqual(disabled?.reportedDisabled, true)
+        XCTAssertEqual(last.reads, 1, "one pass covers the disabled case too")
+        XCTAssertNil(find("Q", 0, in: bar))
+    }
+
     func testMenuItemThatIsReallyDisabledDoesNotMatchWhileStaleDisabledIsStillAcceptedByTheFallback() {
         let save = SkyMenuKeyEquivalent(character: "S", modifiers: 0)
         // The first lookup trusts the enabled flag, so a really disabled item is skipped.
