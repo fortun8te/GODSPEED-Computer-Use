@@ -81,7 +81,7 @@ public enum ToolDefinitions {
         "type_text": "Use to insert at focus. Click first. No label. Prefer set_value for replacement.",
         "set_value": "Use to replace a field by label or index and check it. Empty value clears.",
         "press_key": "Use for a key or shortcut such as \"Return\", \"Escape\" or \"cmd+s\". Menus use press_menu.",
-        "press_menu": "Use a path like File > Save without activating the app. A miss lists available items.",
+        "press_menu": "Use a path like File > Save without activating the app. A menu name alone, like File, lists its items.",
         "clipboard": "Use for this client's private clipboard. Mac selection uses press_key with cmd+c, cmd+x or cmd+v.",
         "teach": "Use start with app and goal to record one app for up to 10 min. Check status. Stop saves an unverified recipe. Secure fields excluded.",
         "save_as": "Use for a new path. Requires focus borrowing. Reports the file on disk or an open dialog. For Save use press_menu.",
@@ -299,7 +299,7 @@ public enum ToolDefinitions {
             inputSchema: objectSchema(
                 properties: [
                     "window_id": positiveIntegerProperty(description: "Read this exact window in the running app without changing focus or placement."),
-                    "diff": ["type": "boolean", "description": "Compact reads shorten identical replies. Pin window_id for changes only. False refreshes."],
+                    "diff": ["type": "boolean", "description": "Compact reads of the same window return only changes. False returns the full window."],
                     "compact": ["type": "boolean", "default": false,
                                 "description": "Keep actionable controls and focus, omit extra layout text"],
                     "app": stringProperty(description: "App name or bundle identifier"),
@@ -425,7 +425,7 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: "press_menu",
-            description: "Use to run a menu command by path, e.g. \"File > Save\"; not for buttons in the window (use click). Works without activating the app. Titles ignore case, spaces and a trailing …. A title not found returns the items at that level.",
+            description: "Use to run a menu command by path, e.g. \"File > Save\"; not for buttons in the window (use click). Works without activating the app. Titles ignore case, spaces and a trailing …. A menu name alone (\"File\") presses nothing and lists its items, as does a title that is not found.",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [

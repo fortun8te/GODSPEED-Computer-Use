@@ -123,7 +123,7 @@ final class LocalRoutingTests: XCTestCase {
         for override in [["diff":false],["include_refs":true],["include_menu_bar":true],["include_ax":false]] {
             XCTAssertEqual(read(next,first,args.merging(override) { _,r in r }),next)
         }
-        XCTAssertEqual(read(next,first,[:]),next)
+        XCTAssertEqual(read(next,first,["compact":false]),next)
         // A repeat of a read that was cut to fit is short, and says what was not compared.
         let cutRead = first + "\n[Accessibility tree truncated: too long]"
         let repeated = read(cutRead, cutRead, args)

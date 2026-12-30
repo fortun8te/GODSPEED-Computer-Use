@@ -3,6 +3,7 @@ import Foundation
 
 let computerUseServerInstructions = """
 Use background actions. Supply app name or bundle ID. Pin window_id from a current read. Refs come from include_refs.
+Prefer the app's own shortcuts, then type and Return, in one batch. Read text; take a screenshot only when it lacks the answer.
 Known steps use one batch with done_when and compact:true. End browser_batch with wait_for.
 Unknown steps use handoff with app, goal and done_when. Use query with texts for multiple controls.
 Finish on verified evidence. If uncertain, inspect first and resend only what did not happen.
@@ -18,12 +19,12 @@ public final class StdioMCPServer {
     /// presented text may be shortened, against this client's preceding read.
     static func readDelta(_ result: ToolCallResult, arguments: [String: Any], previous: String?) -> ToolCallResult {
         let compactRead = arguments["compact"] as? Bool ?? LeanOutput.usesCompactReads
-        let auto = compactRead && (arguments["window_id"] != nil || LeanOutput.stateText(of: result) == previous)
-        guard (arguments["diff"] as? Bool ?? auto), !result.isError,
+        // A change summary is only made for the same process and window, so a compact read needs no pinned window for it.
+        guard (arguments["diff"] as? Bool ?? compactRead), !result.isError,
               arguments["include_refs"] as? Bool != true, arguments["include_menu_bar"] as? Bool != true,
               arguments["include_ax"] as? Bool != false, arguments["visual_queries"] == nil,
               ElementNumbering.isEnabled,
-              result.content.allSatisfy({ $0.dictionary["type"] as? String == "text" }),
+              LeanOutput.holdsTextOrPictures(result),
               let state = LeanOutput.stateText(of: result), let previous,
               let window = HandoffTool.observedWindowID(in: state),
               arguments["window_id"] == nil || (try? validatedQueryWindowID(arguments["window_id"])) == window,

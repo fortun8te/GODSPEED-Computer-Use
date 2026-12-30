@@ -67,7 +67,7 @@ final class AXStateDiffTests: XCTestCase {
         XCTAssertEqual(outputLines.first, "Changes since your last read (2 of 7 lines; indexes below are current):")
         XCTAssertEqual(outputLines.filter { $0.hasPrefix("+ ") }, ["+ \t22 text field To = sam@x.com (w:str)"])
         XCTAssertEqual(outputLines.filter { $0.hasPrefix("- ") }, ["- text field To = a@x.com (w:str)"])
-        XCTAssertEqual(outputLines.last, "Unchanged: 6 lines. Ask get_app_state for the full window if needed.")
+        XCTAssertEqual(outputLines.last, "Unchanged: 6 lines. For the full window use get_app_state with diff:false.")
     }
 
     func testAddedDialogLinesShowAsPlusLines() throws {

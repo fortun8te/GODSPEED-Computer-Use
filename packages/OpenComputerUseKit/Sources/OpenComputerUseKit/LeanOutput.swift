@@ -33,6 +33,11 @@ enum LeanOutput {
         return !["0", "false", "no", "off"].contains(value)
     }
 
+    /// A picture does not repeat the text beside it, so asking for one is no reason to resend the whole element list.
+    static func holdsTextOrPictures(_ result: ToolCallResult) -> Bool {
+        result.content.allSatisfy { ["text", "image"].contains($0.dictionary["type"] as? String) }
+    }
+
     static func isStateText(_ text: String) -> Bool {
         text.hasPrefix("App=")
     }
@@ -62,7 +67,7 @@ enum LeanOutput {
     /// change is small enough; otherwise unchanged.
     static func diffed(_ observation: ToolCallResult, previous: String?) -> ToolCallResult {
         guard diffsBatchReads, !observation.isError, ElementNumbering.isEnabled,
-              observation.content.allSatisfy({ $0.dictionary["type"] as? String == "text" }),
+              holdsTextOrPictures(observation),
               let previous, let windowID = windowIDLine(in: previous),
               HandoffTool.observedWindowID(in: previous) != nil, previous.utf8.count <= 100_000,
               DoneCheck.supportsAbsenceCheck(previous), !previous.contains("more lines cut") else { return observation }

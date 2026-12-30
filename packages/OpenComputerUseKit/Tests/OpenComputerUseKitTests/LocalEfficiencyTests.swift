@@ -14,7 +14,13 @@ final class LocalEfficiencyTests: XCTestCase {
         XCTAssertEqual(shown(state, ["compact":true, "diff":false]), state)
         XCTAssertEqual(shown(state, ["compact":true, "window_id":82]), state)
         XCTAssertEqual(shown(state, ["compact":true, "include_refs":true]), state)
-        for other in [state + "\n101 button Added", state.replacingOccurrences(of: "81\n", with: "82\n"),
+        // The same window with one new control: only that control, not the hundred the model already has.
+        let added = shown(state + "\n101 button Added")
+        XCTAssertTrue(added.contains("101 button Added"))
+        XCTAssertTrue(added.contains("diff:false"))
+        XCTAssertLessThan(added.count, state.count / 5)
+        XCTAssertEqual(shown(state + "\n101 button Added", ["compact": false]), state + "\n101 button Added")
+        for other in [state.replacingOccurrences(of: "81\n", with: "82\n"),
                       state.replacingOccurrences(of: "pid 375", with: "pid 376")] {
             XCTAssertEqual(shown(other), other)
         }
@@ -31,7 +37,13 @@ final class LocalEfficiencyTests: XCTestCase {
         let nested = header + "[tab=4 w=settable]\n  1 group Parent\n   2 button A"
         XCTAssertTrue(LeanOutput.movedControls(before:nested, after:nested.replacingOccurrences(of:"   2",with:"\t  2")))
         let original = ToolCallResult(content: [.text(after), .pngImage(Data([1]))], isError: false)
-        XCTAssertEqual(LeanOutput.diffed(original, previous: before).textContent, after)
+        let withPicture = LeanOutput.diffed(original, previous: before)
+        XCTAssertTrue(withPicture.textContent.contains("Updated"))
+        XCTAssertLessThan(withPicture.textContent.count, after.count / 5)
+        XCTAssertEqual(withPicture.content.map { $0.dictionary["type"] as? String }, ["text", "image"])
+        let repeated = StdioMCPServer.readDelta(original, arguments: ["compact": true], previous: after)
+        XCTAssertTrue(repeated.textContent.contains(AXStateDiff.noChangesMessage))
+        XCTAssertEqual(repeated.content.count, 2)
         XCTAssertTrue(LeanOutput.diffed(.text(after), previous: before).textContent.contains("Updated"))
     }
 

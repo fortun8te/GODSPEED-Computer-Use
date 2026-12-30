@@ -13,7 +13,7 @@ import Foundation
 ///     Changes since your last read (2 of 1204 lines; indexes below are current):
 ///     + \t\t\t7 text field To = sam@x.com (w:str)
 ///     - text field To = a@x.com (w:str)
-///     Unchanged: 1201 lines. Ask get_app_state for the full window if needed.
+///     Unchanged: 1201 lines. For the full window use get_app_state with diff:false.
 public enum AXStateDiff {
     /// Returned when the two states match line for line after index and indentation are ignored.
     public static let noChangesMessage = "No changes since your last read."
@@ -117,7 +117,7 @@ public enum AXStateDiff {
 
         var output = ["Changes since your last read (\(changed) of \(total) lines; indexes below are current):"]
         output.append(contentsOf: body)
-        output.append("Unchanged: \(unchanged) lines. Ask get_app_state for the full window if needed.")
+        output.append("Unchanged: \(unchanged) lines. For the full window use get_app_state with diff:false.")
         return output.joined(separator: "\n")
     }
 
