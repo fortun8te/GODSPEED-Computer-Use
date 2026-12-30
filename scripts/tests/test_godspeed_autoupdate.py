@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import plistlib
@@ -173,6 +175,57 @@ class UpdateTests(unittest.TestCase):
         self.assertIn("is back and works", self.recover(moment=lambda: self.fail("must not wait")))
         self.assertEqual((self.installed(), len(self.told)), (10, 1))
         self.assertIsNone(self.product.requirement)
+
+    def test_a_half_copied_app_is_repaired_even_while_someone_is_here(self):
+        for missing in ("Info.plist", "_CodeSignature/CodeResources", "signer"):
+            self.stopped_while_checking()
+            (self.product.app / "Contents" / missing).unlink()
+            self.assertIn("is back and works", self.recover(moment=lambda: self.fail("must not wait")), missing)
+            self.assertEqual(self.installed(), 10)
+            self.folder.joinpath("state.json").unlink()
+
+    def test_a_copy_that_stops_halfway_leaves_the_old_one_and_no_half_app(self):
+        source, target = make_app(self.root / "new", "2.0.0", 1), self.root / "candidate/Fake.app"
+        update.clone(self.product.app, target)
+
+        def stopped(command, **_):
+            Path(command[-1]).mkdir()
+            raise KeyboardInterrupt
+        with patch.object(update.subprocess, "run", stopped), self.assertRaises(KeyboardInterrupt):
+            update.clone(source, target)
+        self.assertEqual(update.version(target)[3], 10)
+        update.clone(source, target)
+        self.assertEqual([path.name for path in target.parent.iterdir()], ["Fake.app"])
+        self.assertEqual(update.version(target)[0], 2)
+
+    def test_a_second_speed_measurement_that_was_disturbed_decides_nothing(self):
+        answers = [report(100), report(150), report(150), report(200, quiet=False)]
+        self.offer("1.0.0", 11)
+        self.measure = lambda app, **o: answers.pop(0)
+        with self.assertRaises(update.Hold):
+            self.run_once()
+        self.assertEqual(self.installed(), 10)
+
+    def test_a_late_task_set_may_clean_up_before_it_is_killed(self):
+        done = self.root / "cleaned"
+        code = ("import signal, sys, time; from pathlib import Path\n"
+                "def stop(*_): Path(sys.argv[1]).write_text('yes'); sys.exit(1)\n"
+                "signal.signal(signal.SIGTERM, stop); time.sleep(30)")
+        with self.assertRaises(update.subprocess.TimeoutExpired):
+            update.run_and_stop_politely([update.sys.executable, "-c", code, str(done)], 2)
+        self.assertTrue(done.exists())
+
+    def test_trouble_with_one_app_does_not_skip_the_other(self):
+        class Broken(Fake):
+            def fetch(self, work, offered):
+                raise ValueError("odd answer")
+        out = io.StringIO()
+        make_app(self.folder / "candidate", "1.0.0", 9)
+        with patch.object(update, "PRODUCTS", {"cua": Broken, "godspeed": Fake}), contextlib.redirect_stdout(out):
+            code = update.main(["run", "--dest", str(self.root / "Applications"), "--state", str(self.folder), "--unwatched"])
+        self.assertEqual(code, 1)
+        self.assertIn("stopped by an error, ValueError: odd answer", out.getvalue())
+        self.assertIn("is not newer", out.getvalue())
 
     def test_an_unproven_copy_waits_until_nobody_is_here(self):
         self.stopped_while_checking()

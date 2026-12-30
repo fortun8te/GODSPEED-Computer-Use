@@ -27,6 +27,10 @@ if [[ "${1:-}" == "--install-staged" ]]; then
 else
   security unlock-keychain -p "$(cat "$HOME/.config/godspeed/sign.pw")" "$KC"
   stage="$(mktemp -d "${TMPDIR:-/tmp}/godspeed-install.XXXXXX")"
+  # The build is a whole app. Whatever happens, it does not stay behind; only --stage-only hands it over.
+  if [[ "${1:-}" != "--stage-only" ]]; then
+    trap 'mv "$stage" "$HOME/.Trash/godspeed-build $(date +%Y%m%d-%H%M%S)" 2>/dev/null || true' EXIT
+  fi
 
   OPEN_COMPUTER_USE_APP_VARIANT=dev \
   OPEN_COMPUTER_USE_PACKAGE_VERSION="$(cat "$repo_root/VERSION")" \
@@ -56,27 +60,35 @@ codesign --verify --strict -R "=identifier \"com.michael.godspeed\" and certific
 
 if [[ "${1:-}" == "--offer" ]]; then
   # The updater installs it when nobody is at the Mac and the task set says it is not worse.
-  exec /usr/bin/python3 "$repo_root/scripts/godspeed_autoupdate.py" offer "$app"
+  /usr/bin/python3 "$repo_root/scripts/godspeed_autoupdate.py" offer "$app"
+  exit
 fi
 if [[ "${1:-}" == "--stage-only" ]]; then
   printf 'Staged signed app at %s\n' "$app"
   exit 0
 fi
 
+# Copy and check first, beside the installed one. Only then swap, by rename, so there is always a whole app.
+new="$(dirname "$DEST")/.GODSPEED.installing"
+old="$HOME/.Trash/GODSPEED old $(date +%Y%m%d-%H%M%S).app"
+if [ -e "$new" ]; then mv "$new" "$HOME/.Trash/GODSPEED unfinished $(date +%Y%m%d-%H%M%S)"; fi
+ditto "$app" "$new"
+codesign --verify --strict --deep "$new"
+if [ -e "$DEST" ]; then
+  $LSR -u "$DEST" 2>/dev/null || true
+  mv "$DEST" "$old"
+fi
+if ! mv "$new" "$DEST"; then
+  if [ -e "$old" ]; then mv "$old" "$DEST"; fi
+  echo "could not put the new app in place; the old one is back" >&2
+  exit 1
+fi
 # Stop only Godspeed's app agent so the next call picks up the new binary. The `mcp` processes belong to
 # connected agents (Claude, Codex, PURE): since 30 Nov 2026 they reconnect to the new agent by themselves,
 # so killing them would only cut those agents off.
 pkill -f "$DEST/Contents/MacOS/OpenComputerUse __open-computer-use-app-agent" 2>/dev/null || true
-if [ -e "$DEST" ]; then
-  $LSR -u "$DEST" 2>/dev/null || true
-  mv "$DEST" "$HOME/.Trash/GODSPEED old $(date +%Y%m%d-%H%M%S).app"
-fi
-ditto "$app" "$DEST"
 # Only one copy may be registered, or System Settings can bind permissions to the wrong one.
 $LSR -u "$app" 2>/dev/null || true
-if [[ "${1:-}" != "--install-staged" ]]; then
-  mv "$stage" "$HOME/.Trash/godspeed-build $(date +%Y%m%d-%H%M%S)"
-fi
-[[ "$DEST" == /Applications/* ]] && $LSR -f "$DEST"
+if [[ "$DEST" == /Applications/* ]]; then $LSR -f "$DEST"; fi
 codesign -d -r- "$DEST" 2>&1 | grep designated
 echo "installed $DEST $(cat "$repo_root/VERSION")"

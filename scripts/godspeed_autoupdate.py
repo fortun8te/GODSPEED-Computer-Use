@@ -81,12 +81,17 @@ def fingerprint(app):
 
 
 def clone(source, target):
-    """On APFS the copy shares its blocks, so a kept version costs almost nothing."""
+    """On APFS the copy shares its blocks, so a kept version costs almost nothing.
+    It gets its name only when it is complete: a run stopped halfway leaves no app that looks finished."""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
+    new = target.with_name("." + target.name + ".new")
+    if new.exists():
+        shutil.rmtree(new)
+    subprocess.run(["cp", "-cRp", str(source), str(new)], check=True, capture_output=True)
     if target.exists():
         shutil.rmtree(target)
-    subprocess.run(["cp", "-cRp", str(source), str(target)], check=True, capture_output=True)
+    new.rename(target)
 
 
 def trash(path):
@@ -263,6 +268,22 @@ def right_moment():
 
 # --- The work --------------------------------------------------------------------------------
 
+def run_and_stop_politely(command, seconds, grace=10):
+    """Its error text. Stopped or too late, the task set first gets the time to put its own windows away:
+    the one that plays the typing person is in front, and killing its parent would leave it there."""
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        return process.communicate(timeout=seconds)[1]
+    except BaseException:
+        process.terminate()
+        try:
+            process.communicate(timeout=grace)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+        raise
+
+
 def measure(app, *, runs=RUNS, sentinel=True, jobs=None):
     """The task set in a process of its own, so nothing of it can stay behind here."""
     with tempfile.TemporaryDirectory(prefix="gs-update-") as directory:
@@ -272,27 +293,31 @@ def measure(app, *, runs=RUNS, sentinel=True, jobs=None):
         command += ["--jobs", ",".join(jobs)] if jobs else []
         command += [] if sentinel else ["--no-sentinel"]
         try:
-            done = sh(*command, timeout=180 if jobs else 900)
+            errors = run_and_stop_politely(command, 180 if jobs else 900)
         except subprocess.TimeoutExpired:
             raise Refused("the task set never finished")
         if not out.exists():
-            if "HOLD:" in done.stderr:
-                raise Hold(done.stderr.split("HOLD:")[-1].strip())
-            raise Refused("the task set could not run: " + (done.stderr.strip().splitlines() or ["no reason"])[-1][:200])
+            if "HOLD:" in errors:
+                raise Hold(errors.split("HOLD:")[-1].strip())
+            raise Refused("the task set could not run: " + (errors.strip().splitlines() or ["no reason"])[-1][:200])
         return json.loads(out.read_text())
 
 
 def judge(product, candidate, *, measure=measure, sentinel=True):
     """Raises Refused unless the candidate is as good as what is installed."""
-    before = measure(product.app, sentinel=sentinel)
-    if before.get("quiet") is False:
-        raise Hold("something else disturbed the Mac during the measurement")
+    def baseline():
+        report = measure(product.app, sentinel=sentinel)
+        if report.get("quiet") is False:
+            raise Hold("something else disturbed the Mac during the measurement")
+        return report
+
+    before = baseline()
     after = measure(candidate, sentinel=sentinel)
     reasons = taskset.compare(before, after, need_sentinel=sentinel)
     if reasons and all("slower" in reason for reason in reasons):
         # Speed is the one thing a busy moment can spoil. Once more, in the other order.
         after = measure(candidate, sentinel=sentinel)
-        before = measure(product.app, sentinel=sentinel)
+        before = baseline()
         reasons = taskset.compare(before, after, need_sentinel=sentinel)
     if reasons:
         raise Refused("; ".join(reasons))
@@ -349,6 +374,15 @@ def verify_installed(product, wanted, measure):
     return "" if smoke["solved"] else "it could not do one simple click"
 
 
+def whole(product):
+    """False for an app that is gone or was only copied in part."""
+    try:
+        fingerprint(product.app)
+        return not product.signed(product.app)
+    except OSError:
+        return False
+
+
 def recover(product, folder, *, moment=right_moment, measure=measure, tell=lambda *_: None):
     """An earlier run was stopped between taking the old copy away and proving the new one. Returns a line, or None."""
     book = Book(folder)
@@ -356,13 +390,14 @@ def recover(product, folder, *, moment=right_moment, measure=measure, tell=lambd
     if not entry or entry["key"] != product.key:
         return None
     kept, wanted = Path(entry["kept"]), tuple(entry["was"])
-    if product.app.exists():
-        moment()  # it opens, so it can wait until nobody is here
     # With the app gone there is nothing to read the requirement from; it was noted while the app was whole.
     product.requirement = entry["requirement"]
+    usable = whole(product)
+    if usable:
+        moment()  # it opens, so it can wait until nobody is here
     wrong = "the kept copy is missing" if not kept.exists() else product.signed(kept)
     if not wrong:
-        if not product.app.exists() or fingerprint(product.app) != fingerprint(kept):
+        if not usable or fingerprint(product.app) != fingerprint(kept):
             product.install(kept)
         wrong = verify_installed(product, wanted, measure)
     line = "The update to {} was stopped halfway. {}".format(
@@ -455,7 +490,11 @@ def offer(app, folder):
         raise SystemExit("Not accepted: " + wrong)
     if version(app) <= version(product.app):
         raise SystemExit("Not newer than the installed {}. Raise the build number.".format(spoken(product.app)))
-    clone(app, folder / "candidate" / product.bundle)
+    waiting = folder / "candidate" / product.bundle
+    clone(app, waiting)
+    if product.signed(waiting):
+        shutil.rmtree(waiting)
+        raise SystemExit("Not accepted: the copy is damaged. Offer it again.")
     print("Godspeed {} is waiting for a quiet moment.".format(spoken(app)))
 
 
@@ -497,14 +536,15 @@ def main(argv=None):
         parser.error("--unwatched and --candidate only work on a test folder (--dest)")
     if trial and options.state == STATE:
         parser.error("a test folder needs its own --state")
-    undone = False
+    undone = broken = False
     try:
         with alone(options.state):
             for key in options.product or ["cua", "godspeed"]:
-                product = PRODUCTS[key](options.dest)
                 ways = {"moment": (lambda: None) if options.unwatched else right_moment,
                         "tell": (lambda *_: None) if trial else notify}
+                product = PRODUCTS[key]
                 try:
+                    product = product(options.dest)
                     line = recover(product, options.state, **ways)
                     if not line and not product.app.exists():
                         print("{} is not installed.".format(product.title))
@@ -515,9 +555,12 @@ def main(argv=None):
                     print(line)
                 except Hold as reason:
                     print("{}: HOLD, {}. Nothing changed.".format(product.title, reason))
+                except Exception as error:  # trouble with one app is no reason to skip the other
+                    broken = True
+                    print("{}: stopped by an error, {}: {}.".format(product.title, type(error).__name__, str(error)[:200]))
     except Hold as reason:
         print("HOLD, {}. Nothing changed.".format(reason))
-    return 1 if undone and trial else 0
+    return 1 if broken or (undone and trial) else 0
 
 
 if __name__ == "__main__":

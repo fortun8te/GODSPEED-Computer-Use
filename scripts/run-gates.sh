@@ -52,6 +52,10 @@ add_gate "scripts/skydive/test_check.py" \
   "scripts/skydive/test_check.py" \
   "$PY" -IB scripts/skydive/test_check.py
 
+add_gate "scripts/skydive/test_workload.py" \
+  "scripts/skydive/test_workload.py" \
+  "$PY" -IB scripts/skydive/test_workload.py
+
 add_gate "scripts/skydive/test_vendor_check.py" \
   "scripts/skydive/test_vendor_check.py" \
   "$PY" -IB scripts/skydive/test_vendor_check.py
@@ -103,6 +107,10 @@ add_gate "scripts/tests test_godspeed_appnotes.py" \
 add_gate "scripts/tests test_godspeed_receipt.py" \
   "scripts/tests/test_godspeed_receipt.py" \
   "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_receipt.py'
+
+add_gate "scripts/tests test_godspeed_local.py" \
+  "scripts/tests/test_godspeed_local.py" \
+  "$PY" -IB -m unittest discover -s scripts/tests -p 'test_godspeed_local.py'
 
 add_gate "scripts/tests test_godspeed_taskset.py" \
   "scripts/tests/test_godspeed_taskset.py" \

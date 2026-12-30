@@ -4,7 +4,7 @@
   "description": "Local macOS computer use MCP for Apple Silicon. Control Mac apps and Chrome.",
   "version": "1.1.12",
   "repository": {
-    "url": "https://github.com/fortun8te/godspeed",
+    "url": "https://github.com/fortun8te/GODSPEED-Computer-Use",
     "source": "github"
   },
   "packages": [

@@ -136,13 +136,21 @@ list_user_keychains() {
     | sed -n 's/^[[:space:]]*"\(.*\)"$/\1/p'
 }
 
-run_with_codesign_keychain() {
+need_script() {
+  if [[ ! -f "${repo_root}/scripts/$1" ]]; then
+    echo "$2 needs scripts/$1, which is not part of this repository." >&2
+    exit 1
+  fi
+}
+
+# In a subshell, so the user's own keychain list also comes back when the build is stopped halfway.
+run_with_codesign_keychain() (
   local keychain_path="${1:-}"
   shift
 
   if [[ -z "${keychain_path}" ]]; then
     "$@"
-    return
+    exit
   fi
 
   local -a existing_keychains=()
@@ -154,25 +162,19 @@ run_with_codesign_keychain() {
 
   local -a desired_keychains=("${keychain_path}")
   local existing=""
-  for existing in "${existing_keychains[@]}"; do
+  # macOS bash 3.2 calls an empty array unset, and this script stops on unset names.
+  for existing in ${existing_keychains[@]+"${existing_keychains[@]}"}; do
     if [[ "${existing}" != "${keychain_path}" ]]; then
       desired_keychains+=("${existing}")
     fi
   done
 
+  trap 'security list-keychains -d user -s ${existing_keychains[@]+"${existing_keychains[@]}"} >/dev/null' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   security list-keychains -d user -s "${desired_keychains[@]}" >/dev/null
-
-  local status=0
-  "$@" || status=$?
-
-  if [[ ${#existing_keychains[@]} -gt 0 ]]; then
-    security list-keychains -d user -s "${existing_keychains[@]}" >/dev/null
-  else
-    security list-keychains -d user -s >/dev/null
-  fi
-
-  return "${status}"
-}
+  "$@"
+)
 
 resolve_codesign_identity() {
   case "${codesign_mode}" in
@@ -235,6 +237,7 @@ codesign_app_bundle() {
     args+=(--options runtime,library)
   fi
   if [[ -n "${OPEN_COMPUTER_USE_PROVISIONING_PROFILE:-}" ]]; then
+    need_script prepare-macos-keychain-profile.py 'A provisioning profile'
     if [[ "${identity}" == "-" ]]; then
       echo 'Keychain provisioning requires an Apple signing identity.' >&2
       exit 1
@@ -404,11 +407,13 @@ locked_use_requested="${OPEN_COMPUTER_USE_INCLUDE_LOCKED_USE:-auto}"
 locked_use_identity="$(resolve_codesign_identity || true)"
 if [[ "$locked_use_requested" == auto ]]; then
   locked_use_requested=0
-  if [[ "$configuration" == release && "$app_variant" == release && -n "$locked_use_identity" && "$locked_use_identity" != - ]]; then
+  if [[ -f scripts/build-locked-use-components.sh && "$configuration" == release && "$app_variant" == release && -n "$locked_use_identity" && "$locked_use_identity" != - ]]; then
     locked_use_requested=1
   fi
 fi
 if [[ "$locked_use_requested" == 1 ]]; then
+  need_script build-locked-use-components.sh 'Locked Use'
+  need_script verify-locked-use-bundle.sh 'Locked Use'
   if [[ -z "$locked_use_identity" || "$locked_use_identity" == - ]]; then
     echo 'Locked Use requires an Apple signing identity; refusing an incomplete release.' >&2
     exit 1
