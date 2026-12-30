@@ -1,4 +1,4 @@
-import {appendFileSync, mkdirSync, lstatSync, chmodSync, constants, renameSync, writeFileSync, unlinkSync, openSync, closeSync} from 'node:fs'
+import {appendFileSync, mkdirSync, readFileSync, lstatSync, chmodSync, constants, renameSync, writeFileSync, unlinkSync, openSync, closeSync} from 'node:fs'
 import {randomUUID, randomBytes, createHmac, createHash} from 'node:crypto'
 import {homedir} from 'node:os'
 import {types} from 'node:util'
@@ -56,6 +56,31 @@ function errorKind(value) {
 }
 const methods = new Set('click drag get_app_state list_apps paste perform_secondary_action press_key scroll select_text set_value type_text'.split(' '))
 const rolePattern = /^[ \t]*\[?(\d+)\]?[: ]+[ \t]*(button|text field|group|window|link|row|table|menu item|check box|scroll area|image|slider|text area|list)\b/gim
+// Names of controls are saved only after a person turned that on, and never for apps that show private or web content.
+const privateApps = /snap|whats ?app|telegram|messages|mobilesms|signal|discord|slack|messenger|instagram|mail|outlook|spark|photos|facetime|contacts|notes|password|keychain|bitwarden|bank|bunq|revolut|wallet|health|iphone|mirroring|chrome|safari|firefox|ardia|arc\b|brave|edge|browser/i
+const controlPattern = /^[ \t]*\[?(\d+)\]?[: ]+[ \t]*((?:toggle |menu |radio |pop ?up )?button|check ?box|menu item|tab|slider)\b(?: \([a-z, ]*\))*[ \t]*([^\n]*)/gim
+const namedKeys = new Set('return enter kp_enter tab escape esc space backspace delete up down left right home end prior next page_up page_down pageup pagedown'.split(' '))
+function recordsControls(base) {
+  try { return JSON.parse(readFileSync(base+'/recording.json', 'utf8')).controls === true } catch { return false }
+}
+function controlName(rest) {
+  // "Send, ID: x" or "Description: Send, Help: x". A long or odd name is more likely content than a control's name.
+  const text = (/^Description: /.test(rest) ? rest.slice(13) : /^[A-Z][A-Za-z ]*: /.test(rest) ? '' : rest)
+    .split(/, (?:[A-Z][A-Za-z ]*: )/)[0].trim()
+  return text && text.length <= 40 && text.split(/\s+/).length <= 5 && /^[\p{L}\p{N} &+'’…\/().-]+$/u.test(text) &&
+    !/\d{3}/.test(text) && !/[\p{L}\p{N}_-]{24}/u.test(text) ? text : undefined
+}
+// A plain character is something being typed. Only shortcuts and named keys say how a control was reached.
+function keyName(value) {
+  if (typeof value !== 'string' || value.length > 32) return
+  const key = value.toLowerCase().replace(/\b(?:cmd|command|meta)\b/g, 'super').replace(/\boption\b/g, 'alt').replace(/\bcontrol\b/g, 'ctrl')
+  const parts = key.split('+')
+  const last = parts.pop() || '+'
+  const modifiers = parts.filter(Boolean)
+  if (!modifiers.every(part => ['super','ctrl','alt','shift'].includes(part))) return 'other'
+  if (namedKeys.has(last) || /^f\d{1,2}$/.test(last)) return key
+  return modifiers.some(part => part !== 'shift') && /^(?:[a-z0-9]|[^\s\w]|[a-z]{4,12})$/.test(last) ? key : 'character'
+}
 const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW
 const limit = 20 * 1024 * 1024
 
@@ -88,6 +113,7 @@ export function record(sky) {
     errors:0, writeErrors:0, metadataErrors:0, coverageErrors:0, startedAt:Date.now(),
     t3ThreadHash:sessionHash('T3CODE_THREAD_ID'), codexThreadHash:sessionHash('CODEX_THREAD_ID'),
     codexSessionHash:sessionHash('CODEX_SESSION_ID')}
+  const named = recordsControls(base)
   // What is still running. If the host kills the kernel mid-call, this is the only trace of that call.
   const open = new Map()
   let observationsReady = false, coverageReady = false, timer
@@ -130,6 +156,15 @@ export function record(sky) {
     const row = {seq:++seq, time:Date.now(), method, app:app.id, ok:false}
     const read = method === 'get_app_state'
     const action = !read && method !== 'list_apps'
+    const open = named && typeof name === 'string' && name.length <= 80 && !privateApps.test(name)
+    if (open) {
+      row.appName = name
+      if (method === 'press_key') row.key = keyName(argument(args, 'key'))
+      if (method === 'paste' || method === 'type_text') {
+        const text = argument(args, 'text')
+        if (typeof text === 'string') row.chars = text.length
+      }
+    }
     const scoped = typeof name === 'string' && name.trim().length > 0 && sameSession()
     const prior = scoped && active === 1 && fresh(app.last, call, row.time) ? app.last : undefined
     app.last = undefined
@@ -137,13 +172,14 @@ export function record(sky) {
     if (action && Number.isSafeInteger(index) && index >= 0) {
       row.index = index
       row.role = prior?.roles?.get(index)
+      if (open) row.control = prior?.controls?.get(index)
     }
     if (method === 'click') row.target = index != null ? 'element' : 'point'
     if (method === 'scroll') {
       const direction = argument(args, 'direction')
       if (['up','down','left','right'].includes(direction)) row.direction = direction
     }
-    return {row, app, read, action, prior, scoped}
+    return {row, app, read, action, prior, scoped, open}
   }
 
   function save(row) {
@@ -194,7 +230,7 @@ export function record(sky) {
         if (!known) stats.uncovered++
         else if (!observation) stats.dropped++
         else {
-          const {row, app, read, action, prior, scoped} = observation
+          const {row, app, read, action, prior, scoped, open} = observation
           const timeout = timedOut(result) || (!failed && !ok && timedOut(field(result,'error')))
           if (timeout) ok = false
           row.ok = ok
@@ -224,8 +260,18 @@ export function record(sky) {
               }
               row.roles = [...roles]
               row.partial = partial || !roles.size
+              let controls
+              if (open) {
+                row.chars = text.length
+                controls = new Map()
+                for (const match of text.slice(0, 262144).matchAll(controlPattern)) {
+                  const n = Number(match[1])
+                  if (controls.size >= 512) break
+                  if (Number.isSafeInteger(n) && !controls.has(n)) controls.set(n, {role:match[2].toLowerCase(), name:controlName(match[3])})
+                }
+              }
               if (valid() && roles.size) {
-                next = {seq:row.seq, call, at:now, roles, partial}
+                next = {seq:row.seq, call, at:now, roles, partial, controls}
                 if (prior?.before && fresh(prior, call, now) && now >= prior.before.at &&
                     now - prior.before.at <= freshness && !partial && !prior.before.partial) {
                   const before = prior.before.roles

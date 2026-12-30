@@ -429,3 +429,39 @@ test('failures keep a closed label and never their text', async t => {
   assert.deepEqual(rows.map(row => row.error), messages.map(([, label]) => label))
   assert.equal(rows[0].outcome, 'timeout')
 })
+
+test('names of controls are saved only when a person turned it on, and never for private apps or typed text', async t => {
+  const {root} = sandbox(t)
+  const text = ['1 button Plan', '2 button (disabled) Description: Arrange, Help: secret help', '3 button Meet Someone at secret place 12:30',
+    '4 text field secret value', '5 toggle button Description: Lock, Value: Off', '6 button 0612345678', '7 row secret row'].join('\n')
+  const raw = {get_app_state:async () => ({text}), click:async () => ({}), press_key:async () => ({}), type_text:async () => ({}), paste:async () => ({})}
+  const run = async app => {
+    const api = record(Object.assign(Object.create(null), raw))
+    for (let index = 1; index <= 7; index++) {
+      await api.get_app_state({app})
+      await api.click({app, element_index:index})
+    }
+    for (const key of ['super+K', 'Return', 'a', 'shift+A', 'cmd+shift+p', 'secret'])
+      await api.press_key({app, key})
+    await api.type_text({app, text:'secret text'})
+    await api.paste({app, text:'secret paste'})
+  }
+  const read = () => {
+    const dir = root+'/.godspeed/observations/codex/'
+    return readdirSync(dir).map(name => readFileSync(dir+name, 'utf8')).join('')
+  }
+  await run('PURE')
+  assert.ok(!read().includes('PURE') && !read().includes('Plan') && !read().includes('super'))
+  writeFileSync(root+'/.godspeed/recording.json', '{"controls":true}')
+  await run('Snapchat')
+  assert.ok(!/snapchat/i.test(read()) && !read().includes('Plan'))
+  await run('PURE')
+  const data = read()
+  assert.ok(!data.includes('secret') && !data.includes('0612345678'))
+  const rows = data.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.appName === 'PURE')
+  assert.deepEqual(rows.filter(row => row.method === 'click').map(row => row.control?.name),
+    ['Plan', 'Arrange', undefined, undefined, 'Lock', undefined, undefined])
+  assert.deepEqual(rows.filter(row => row.method === 'press_key').map(row => row.key),
+    ['super+k', 'return', 'character', 'character', 'super+shift+p', 'character'])
+  assert.deepEqual(rows.filter(row => ['type_text','paste'].includes(row.method)).map(row => row.chars), [11, 12])
+})

@@ -45,6 +45,7 @@ Swift files without a folder are in `packages/OpenComputerUseKit/Sources/OpenCom
 | Observation recording | `scripts/godspeed_observation_capture.py` (guide: `docs/observation-capture.md`) |
 | Receipts and saved plans | `scripts/godspeed-receipt.py`, `scripts/godspeed-flow.py` (guide: `docs/fast-paths.md`) |
 | Background disturbance gate | `scripts/godspeed_sentinel.py` (guide: `docs/background-sentinel.md`) |
+| How Codex works in each app | `scripts/godspeed-sky.mjs`, `scripts/godspeed_habits.py` |
 | What screen control costs in tokens | `scripts/godspeed_tokens.py` |
 | Is a build better or worse | `scripts/godspeed_taskset.py` (guide: `docs/task-set.md`) |
 | What may update itself | `scripts/godspeed_autoupdate.py` (rules: `docs/update-policy.md`) |
