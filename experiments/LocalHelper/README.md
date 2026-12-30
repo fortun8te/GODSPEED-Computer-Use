@@ -29,6 +29,8 @@ patch -d "$staging" -p1 < experiments/LocalHelper/decision-images.patch
 python3 -m py_compile "$staging/server_mlx.py"
 ```
 
+`inference-admission.patch` is a second, separate patch for the same file. The helper then runs one inference at a time and refuses the rest at once, so clients that gave up cannot leave work queued.
+
 The current helper keeps serving text-only requests. The comparison records native OCR and `/locate` separately. It takes a helper with the patch applied to measure d1's picture accuracy.
 
 ## Optional GSD1 on Apple Silicon

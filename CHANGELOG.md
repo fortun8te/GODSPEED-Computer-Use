@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Read the rows on screen in a long table that was scrolled far down. The read used to start at the first row and could run out before it reached them.
+- Refuse a key string that holds several keys, a coordinate outside the screenshot and a huge coordinate, before any input. The first was shortened without a word and the last crashed the driver.
+- After a refused step in a handoff, list the steps that already ran, so the caller does not repeat them.
+- Stop asking an app that has kept a read waiting for four seconds, and let a second OCR read wait for the first instead of giving up.
+- Keep a pasted secret out of teach mode, and redact a failed call in the content log as strictly as a successful one.
+- Keep an app block in force for every spelling of its bundle ID and menu path.
+- Answer broken JSON with a parse error, and give no reply to notifications.
+- Restart the `node_repl` worker after it dies, and support cancelling a running script.
+- Install by copying next to the old app, checking the copy and then swapping. A failed or half-finished copy puts the old app back.
+- Drop an observation instead of storing it when a step has a spelling the recorder does not know.
+- Notice a granted permission after the setup window was minimized.
+- Quit the background sentinel when the program that started it is gone.
+- Remove unused cursor code and a `node_repl` command line entry that nothing here started.
 - Add a [task set](docs/task-set.md): twelve jobs on a practice window, scored from what the window really contains. A driver that does nothing and one that claims success too early both fail it.
 - Add a careful updater for Cua Driver and Godspeed (`scripts/godspeed_autoupdate.py`). It installs a newer version only when the signature matches, nobody is at the Mac and the task set is not worse. Any failure afterwards puts the old copy back, also when the run itself is stopped halfway. See [Update policy](docs/update-policy.md).
 - Click a text field, open a link that offers no action, choose an item in a closed pop-up button by name, and finish a page scroll in a view that only takes a scroll bar position. The task set went from 7 to 12 of 12 jobs.

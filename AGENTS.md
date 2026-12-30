@@ -88,11 +88,13 @@ scripts/run-gates.sh --list
 - Live tests drive real apps. Run them only when the owner says the Mac is free.
 - Never open apps, raise windows or type while the owner is using the Mac.
 - Live scripts in `scripts/tests/`:
+  - `godspeed-commands-live.py`
   - `godspeed-controls-live.py`
   - `godspeed-glow-close-live.py`
   - `godspeed-mixed-workflows-live.py`
   - `godspeed-parallel-batches-live.py`
   - `godspeed-sentinel-live.py`
+  - `godspeed-surface-live.py`
   - `godspeed-visual-card-live.py`
   - `macos-text-input-smoke.mjs`
 

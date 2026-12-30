@@ -6,6 +6,8 @@ The desktop implementation lives in `packages/OpenComputerUseKit`. See the [veri
 
 ## Local routing and repeat reads
 
+See [local commands and smaller observations](local-commands.md) for grouped lookups, local waits, final voice input, repeat reads, canvas paths and playback. The local proxy uses Ardia for browser calls.
+
 [Open the system map](system-map.html) in a browser to trace a request. See [local routing and workflows](fast-paths.md), [model comparisons](local-routing-results.md) and [observation capture](observation-capture.md) for measured results and data handling.
 
 [Evaluate a new intent provider](../scripts/skydive/README.md) using the offline comparison and release checklist. The optional switch phrase adapter adds “Switch on Grid”, “Set Grid to off” and “Schakel Raster in” to handoff. It requires the same typed checked or unchecked condition as the core route. The default installation uses core only.
@@ -25,13 +27,14 @@ Choose the least evidence the handoff needs. The `inference` argument can tighte
 
 | Mode | Allowed for this handoff |
 | --- | --- |
+| command | One pinned, checked shortcut from final input. No ranking, edits or replay. |
 | rules | Exact actions, checked recipes and local verification. Unresolved choices escalate without model scoring. |
 | text | Also permits loopback text ranking. Suppresses helper images and the visual retry. |
 | auto | Existing default. Also permits the configured local vision path when enabled. |
 
 The limit scopes helper inference during a native handoff. Local observation, OCR, client-visible results and separate tools have their own settings. The caller still pays for its own model. See [session interrupts](../integrations/ardia/README.md#interrupt-a-running-request) for host integration.
 
-Use `query` for one known control. On a first scan, `get_app_state` returns the available tree. For another read of the same window use `compact: true` and the observed `window_id`. With stable indexes and batch diffs enabled, Godspeed sends a smaller change summary when possible. Set `diff: true` to request this on an unpinned read or `diff: false` for a fresh listing. A different process, title or window, an incomplete snapshot, unstable indexes, an image or an explicit ref request keeps the full reply. Change summaries affect only the outgoing text. All checks still run against the full observation.
+Use `query` for one known control or pass `texts` for up to eight on the same observation. On a first scan, `get_app_state` returns the available tree. For another read of the same window use `compact: true` and the observed `window_id`. With stable indexes and batch diffs enabled, Godspeed sends a smaller change summary when possible. Set `diff: true` to request this on an unpinned read or `diff: false` for a fresh listing. A different process, title or window, an incomplete snapshot, unstable indexes, an image or an explicit ref request keeps the full reply. Change summaries affect only the outgoing text. All checks still run against the full observation.
 
 For one known native tab with a visible result, use a single handoff.
 
@@ -59,11 +62,11 @@ The Ardia adapter opens a neutral placeholder in a new owned tab, sets its offsc
 
 To suppress both native overlays, set `cursor_visible` and `appGlow` to false in `~/.godspeed/settings.json`. These settings are independent of input routing. Keep `background_only` enabled.
 
-With the pointer enabled, the default arrow briefly tilts and stretches along its path. The hotspot stays fixed. Reduced Motion and delivered drags skip the deformation. The idle timeout is the delay before fading, not the total time on screen.
+The default `codex` motion profile uses Godspeed’s liquid glass pointer. Moves up to 196 points stretch in the direction of travel. Longer moves follow a curve. The pointer compresses on contact and releases after 50 ms at normal speed. Reduce Motion keeps it still. Use `OPEN_COMPUTER_USE_CURSOR_STYLE=pure` on the app agent for the previous motion profile.
 
-With feedback on and the name off, a small mark beside the cursor distinguishes a pending action, delivery, verified completion, uncertainty and failure. Weak checks and clicks with no observed effect remain uncertain unless a strong final check resolves them. Hover shows a local ring. Reads and hidden browser batches do not request the Mac window rim. Native input lights a fine edge around the target window. A highlight travels along it once, then the edge stays still. Reduce Motion, Increase Contrast and Reduce Transparency suppress that pass.
+Turning off the name leaves the action visible. A click produces a small ripple, typing changes the pointer into a caret, and waiting shows three dots. A check appears only for a verified effect. See [Cursor feedback](#cursor-feedback) for every state.
 
-For form actions use `compact: true` and finish with a `wait_for` that identifies the new state. The adapter classifies operations locally and removes redundant acknowledgements only on completed batches. Explicit reads and checks remain available. A passing wait establishes the condition it observed, not causation. Inspect unchecked writes and failures before deciding whether to retry.
+Native input lights a fine edge around the target window. A highlight travels along it once, then the edge stays still. Reduce Motion, Increase Contrast and Reduce Transparency suppress that pass. Reads and hidden browser batches do not request the Mac window rim.
 
 ## How a call flows
 
@@ -481,7 +484,7 @@ Godspeed records a write step’s intent before dispatch and its outcome afterwa
 
 ## Cursor feedback
 
-On macOS, the default `pure` cursor is a 16.15 pt glass arrow at standard pointer size. It uses PURE’s outline, a translucent face and a narrow refracted edge. Godspeed draws the arrow and its caption locally. This style never captures the desktop for its material.
+At standard macOS pointer size, the arrow measures 16.15 pt. It uses PURE’s outline, a translucent face and a narrow refracted edge. Godspeed draws the arrow and its caption locally. This style never captures the desktop for its material.
 
 One passive outline follows the window receiving input. Multiple clients can share it. The outline stays behind any covering window and follows the original window through moves and resizes. A confirmed hide, minimize or close removes it. Only an edge flush with a display boundary needs to move slightly inward.
 
@@ -683,5 +686,11 @@ Use `press_key` with `hold_ms` up to 1000 to send one key-down and key-up with a
 Use `gesture` for pinch, zoom, rotate, or history navigation. In a Mac app, give a zoom control that exposes increment or decrement, or the app's explicit `menu_path` for an equivalent action. Menu commands act at app level. Pair them with a check when the resulting state matters.
 
 In Chrome use `swipe_back` or `swipe_forward` for the tab's history. Use `pinch_out` or `zoom_in` to increase the page scale and `pinch_in` or `zoom_out` to decrease it. The reply verifies the resulting scale. Raw multitouch, smart zoom and rotation need an app command or real trackpad input. The tool returns `BACKGROUND_UNSUPPORTED` when it has no safe route. [Apple trackpad events](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/EventOverview/HandlingTouchEvents/HandlingTouchEvents.html), [Chrome page scale command](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/#method-setPageScaleFactor)
+
+### Reproduce the motion preview
+
+The [18-second film](media/godspeed-film.mp4) uses sample windows and fictional data. It renders Godspeed’s pointer, window edge and action states offscreen. The [live recording](media/godspeed-demo.mp4) shows an earlier version driving Mac apps. Neither recording measures input latency.
+
+Run `scripts/render-godspeed-film.sh` on macOS with FFmpeg, ffprobe and img2webp on the path. It writes the film, the two README loops and selected review frames to a temporary directory. Set `GODSPEED_STILLS=1 GODSPEED_FILM="$(mktemp -d)" swift test --filter GodspeedFilmTests` to render only the review frames.
 
 For local learning, start with [workflow evidence](learning-export.md). Only the [headless fixture package](../scripts/flywheel/README.md) provides reviewed labels and evaluation splits.

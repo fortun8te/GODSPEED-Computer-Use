@@ -4,7 +4,9 @@ Let your AI agent use Mac apps and Chrome in the background while you keep worki
 
 [**Download for Apple Silicon**](https://github.com/fortun8te/GODSPEED-Computer-Use/releases) · [Setup guide](docs/INSTALL.md) · [Tool guide](docs/GODSPEED.md)
 
-![Live macOS recording of the Godspeed cursor completing a checklist, then Calculator and TextEdit](docs/media/godspeed-demo.gif)
+[![Godspeed moves a design review and drafts a reply in a sample calendar and inbox. Open the full film.](docs/media/godspeed-hero.webp)](docs/media/godspeed-film.mp4)
+
+[Watch the 18-second film](docs/media/godspeed-film.mp4) · [See the live Mac recording](docs/media/godspeed-demo.mp4)
 
 ## Try it
 
@@ -14,9 +16,11 @@ Let your AI agent use Mac apps and Chrome in the background while you keep worki
 
 Godspeed draws a separate cursor so you can see where the agent is working. You can ask the agent to read the result after it acts. [Cursor feedback](docs/GODSPEED.md#cursor-feedback)
 
+![Three close-ups of Godspeed's cursor feedback during different actions](docs/media/feedback.gif)
+
 ## Set up
 
-The public preview runs on Apple Silicon with macOS 14 or later and requires an awake, unlocked desktop. The download is preview 1.1.12. The source here is 2.2.3 with later fixes, so [build from source](docs/INSTALL.md#build-from-source) for the behavior in the tool guide and changelog.
+The public preview runs on Apple Silicon with macOS 14 or later and requires an awake, unlocked desktop. The download is the older preview 1.1.12. [Build from source](docs/INSTALL.md#build-from-source) for everything in the changelog.
 
 1. [Run the installer](docs/INSTALL.md#download-and-install) and open **GODSPEED.app** from `~/Applications`.
 2. Allow Accessibility for Mac controls. Allow Screen Recording if you need screenshots or visual targeting. [Signing and permissions](docs/INSTALL.md#signing-and-permissions)
@@ -31,10 +35,6 @@ The public preview runs on Apple Silicon with macOS 14 or later and requires an 
    ```
 
 [Check the connection](docs/INSTALL.md#first-mcp-check) · [Enable Chrome](docs/INSTALL.md#chrome-setup) · [Build from source](docs/INSTALL.md#build-from-source)
-
-## Limits
-
-Some apps expose few controls, and Chrome extension overlays or native file pickers can block a background route. Godspeed then says whether anything was sent, so the agent can check before trying again. In a 36-action comparison native Codex finished faster, while Godspeed passed less tool text to the model. [Benchmark methods and results](docs/benchmarks.md)
 
 ## How it works
 
