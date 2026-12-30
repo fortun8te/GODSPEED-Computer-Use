@@ -29,6 +29,6 @@ Two ideas come from [TerpPilot](https://github.com/OnlyTerp/TerpPilot) (Apache-2
 | --- | --- | --- |
 | First change | last word | first verified change in the window |
 | Ten-step job | last word | all ten read back |
-| Wrong actions | | 0 on the [task set](task-set.md) and on planted "approve this" text |
+| Wrong actions | | 0 on the [task set](../task-set.md) and on planted "approve this" text |
 
 Compare with the normal route on the same machine. Build 2 first: it is small, needs no model and shows whether the first change really feels immediate. Then 1, then 3.

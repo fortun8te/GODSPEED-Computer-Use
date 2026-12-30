@@ -8,7 +8,7 @@ Input control means anything that moves the pointer, presses keys, types text, o
 
 ## May install itself, when it proves itself
 
-The owner asked for this on 26 Dec 2026. It covers two apps, Cua Driver and Godspeed, and one door: `scripts/godspeed_autoupdate.py run`. A daily routine starts it. No model is called, nothing polls and nothing keeps running.
+The owner asked for this on 26 Dec 2026. It covers two apps, Cua Driver and Godspeed, and one door: `scripts/godspeed_autoupdate.py run`. A routine tries it every three hours, because the screen is usually locked at any one fixed time. No model is called, nothing polls and nothing keeps running.
 
 All of these must hold, in this order:
 

@@ -570,7 +570,7 @@ Separate read       ████████████████████
 Compact batch       ███████               2,033 B
 ```
 
-Moving the read into the batch halved calls and cut response text by 65% in this fixture. The compact batch took longer at the median. [Fixture, commands and failure details](four-task-benchmark.md)
+Moving the read into the batch halved calls and cut response text by 65% in this fixture. The compact batch took longer at the median. [Fixture, commands and failure details](benchmarks/four-native-tasks.md)
 
 ### Structured receipts and token accounting
 
@@ -689,7 +689,7 @@ An isolated Chrome trial on November 18 verified three outcomes in 21 Godspeed c
 
 ## A fair comparison
 
-Use the same model, prompt, app state, and checks. Alternate runs and report task success, wall time, tool calls, and input and output tokens. Keep standalone, parallel, and helper-assisted runs identifiable. [Verification plan](exec-plans/active/20261118-godspeed-workflow-reliability.md)
+Use the same model, prompt, app state, and checks. Alternate runs and report task success, wall time, tool calls, and input and output tokens. Keep standalone, parallel, and helper-assisted runs identifiable.
 
 ## Public macOS comparison
 

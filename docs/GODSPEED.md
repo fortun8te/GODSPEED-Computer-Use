@@ -2,13 +2,13 @@
 
 Godspeed is a macOS computer-use server for local agents. It handles Mac apps through accessibility and Chrome through Open Browser Use. The app runs as an accessory without a Dock icon.
 
-The desktop implementation lives in `packages/OpenComputerUseKit`. See the [verification plan](exec-plans/active/20261118-godspeed-workflow-reliability.md) for current coverage.
+The desktop implementation lives in `packages/OpenComputerUseKit`.
 
 ## Local routing and repeat reads
 
 See [local commands and smaller observations](local-commands.md) for grouped lookups, local waits, final voice input, repeat reads, canvas paths and playback. The local proxy uses Ardia for browser calls.
 
-[Open the system map](system-map.html) in a browser to trace a request. See [local routing and workflows](fast-paths.md), [model comparisons](local-routing-results.md) and [observation capture](observation-capture.md) for measured results and data handling.
+[Open the system map](design/system-map.html) in a browser to trace a request. See [local routing and workflows](fast-paths.md), [model comparisons](benchmarks/local-routing-2026-12-17.md) and [observation capture](observation-capture.md) for measured results and data handling.
 
 [Evaluate a new intent provider](../scripts/skydive/README.md) using the offline comparison and release checklist. The optional switch phrase adapter adds “Switch on Grid”, “Set Grid to off” and “Schakel Raster in” to handoff. It requires the same typed checked or unchecked condition as the core route. The default installation uses core only.
 
@@ -34,7 +34,7 @@ Choose the least evidence the handoff needs. The `inference` argument can tighte
 
 The limit scopes helper inference during a native handoff. Local observation, OCR, client-visible results and separate tools have their own settings. The caller still pays for its own model. See [session interrupts](../integrations/ardia/README.md#interrupt-a-running-request) for host integration.
 
-Use `query` for one known control or pass `texts` for up to eight on the same observation. On a first scan, `get_app_state` returns the available tree. For another read of the same window use `compact: true` and the observed `window_id`. With stable indexes and batch diffs enabled, Godspeed sends a smaller change summary when possible. Set `diff: true` to request this on an unpinned read or `diff: false` for a fresh listing. A different process, title or window, an incomplete snapshot, unstable indexes, an image or an explicit ref request keeps the full reply. Change summaries affect only the outgoing text. All checks still run against the full observation.
+Use `query` for one known control or pass `texts` for up to eight on the same observation. On a first scan, `get_app_state` returns the available tree. For another read of the same window use `compact: true`. With stable indexes and batch diffs enabled, Godspeed then sends only the changes when that is smaller, also next to a screenshot. Set `diff: false` for a fresh listing. A different process, title or window, an incomplete snapshot, unstable indexes or an explicit ref request keeps the full reply. Change summaries affect only the outgoing text. All checks still run against the full observation.
 
 For one known native tab with a visible result, use a single handoff.
 
@@ -106,7 +106,7 @@ GODSPEED agent (the app, started by macOS so grants stick to it)
 | `drag` | Drag between controls or points in one window. Add `verify` for a drop check. |
 | `gesture` | Zoom or invoke an app command equivalent. Chrome also supports tab history. |
 | `wait_for` | Wait for a control to appear, disappear or change value. |
-| `press_menu` | Chooses a menu item in one call, e.g. `path: "File > Save"`, through accessibility. |
+| `press_menu` | Chooses a menu item in one call, e.g. `path: "File > Save"`, through accessibility. A menu name alone, like `"File"`, presses nothing and lists its items. |
 | `query` | Finds elements by text or role. |
 | `list_apps` | Running apps and up to ten recent apps. On a cold cache, the optional Spotlight lookup waits up to 180 ms. If it is slow, running apps remain available while the index refreshes. |
 
@@ -619,12 +619,12 @@ Use `python3 scripts/godspeed-trace-summary.py` for aggregate timings and helper
 - A batch is at most 40 steps by default. Extended pinned template batches allow up to 120 expanded steps.
 - Referee hints and model vision are off by default; the handoff chooser permits the default local helper unless disabled. Use Model-free to disable all optional model routes. Model quality still needs matched live evaluation.
 - The built-in browser tool needs Chrome and the Open Browser Use extension. A separate [Ardia adapter](../integrations/ardia/README.md) supports owned browser sessions via the proxy.
-- [Matched workflows](benchmarks.md) and [local ranking results](local-routing-results.md) cover specific tasks. A matched full public macOS driver schedule is still missing.
+- [Matched workflows](benchmarks.md) and [local ranking results](benchmarks/local-routing-2026-12-17.md) cover specific tasks. A matched full public macOS driver schedule is still missing.
 - Apps with limited accessibility can sometimes use local OCR or explicit screenshot coordinates. Arbitrary icon/canvas recognition still needs optional vision and verification; it is not guaranteed to succeed.
 
-See [training fixtures](training-fixtures.md) for reviewed vision annotations and verified decision labels.
+See [training fixtures](design/training-fixtures.md) for reviewed vision annotations and verified decision labels.
 
-See the [macOS capability audit](macos-capabilities.md) for the boundary between Godspeed tools, app workflows, and other macOS interfaces.
+See the [macOS capability audit](design/macos-capabilities.md) for the boundary between Godspeed tools, app workflows, and other macOS interfaces.
 
 ### When macOS is locked
 

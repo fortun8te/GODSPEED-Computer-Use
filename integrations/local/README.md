@@ -38,7 +38,7 @@ GODSPEED_REPLAY_EXPORT="$work/replay.jsonl" swift test -j 3 --filter RankerRepla
 diff -u integrations/local/swift-cases.jsonl "$work/replay.jsonl"
 ```
 
-The optional `challenge.py` compares a local model directory on the original choices before shortlisting. Pass `mlx`, `cross` or `e5`, the local directory and the exported replay file. ONNX tests use CPU execution, tokenizers 0.22.2, a tokenizer.json and one model in the onnx subdirectory. The retrieval adapters always rank a first option, so their scores cannot be used directly as calibrated action probabilities. See the [experiment report](../../docs/local-routing-results.md).
+The optional `challenge.py` compares a local model directory on the original choices before shortlisting. Pass `mlx`, `cross` or `e5`, the local directory and the exported replay file. ONNX tests use CPU execution, tokenizers 0.22.2, a tokenizer.json and one model in the onnx subdirectory. The retrieval adapters always rank a first option, so their scores cannot be used directly as calibrated action probabilities. See the [experiment report](../../docs/benchmarks/local-routing-2026-12-17.md).
 
 The guard rejects common negations, duplicate matching targets, missing topic coverage and recognizable secrets before choice inference. Secret detection also protects the decision endpoint. It is partial and does not cover image contents, OCR, grounding or arbitrary credential formats. A refusal never becomes permission to try a more powerful model.
 

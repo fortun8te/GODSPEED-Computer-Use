@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Send only what changed when an agent reads the same window again with `compact: true`, also when it asked for a screenshot or gave no `window_id`. Both used to bring back the whole element list. `diff: false` still returns everything.
+- Tell agents to use the app's own shortcuts and to read text before asking for a screenshot.
+- Say in the tool description that `press_menu` with only a menu name lists its items. Agents were guessing made-up item names to get that list.
+- Add `scripts/godspeed_tokens.py`, which counts what screen control costs in tokens from the local Codex and Claude Code logs. It keeps numbers only.
 - Read the rows on screen in a long table that was scrolled far down. The read used to start at the first row and could run out before it reached them.
 - Refuse a key string that holds several keys, a coordinate outside the screenshot and a huge coordinate, before any input. The first was shortened without a word and the last crashed the driver.
 - After a refused step in a handoff, list the steps that already ran, so the caller does not repeat them.

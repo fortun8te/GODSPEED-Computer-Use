@@ -2,7 +2,7 @@
 
 **Keep D1 2B 4-bit for eligible first-step settings choices.** It made no wrong choices in the initial Swift replay but declined seven valid requests. Removing generic distractions from a narrow kind of settings request improved that result from 11/18 to 17/18. The bigger 3B model answered more often in the initial screen but chose an action in a case where none was appropriate.
 
-[Interactive system map](system-map.html) · [Benchmark procedure](../integrations/local/README.md) · [Evidence policy](observation-capture.md) · [Tracked projects](../scripts/skydive/upstreams.json)
+[Interactive system map](../design/system-map.html) · [Benchmark procedure](../../integrations/local/README.md) · [Evidence policy](../observation-capture.md) · [Tracked projects](../../scripts/skydive/upstreams.json)
 
 ## Initial model comparisons
 
@@ -40,7 +40,7 @@ All models received the same requests, but the adapters differ. The two ONNX ret
 | [Nafis](https://github.com/nafisfaysal/OpenSkydive) | Local workers and OCR disagreement handling | Verify model revisions and decline ambiguous targets. |
 | [Doppio](https://github.com/bigai-nlco/Doppio) | Separate decision, reasoning and voice services | A host turn token invalidates queued work. The host still owns speech and takeover detection. |
 | [Steelman](https://github.com/Steelman-Labs/open-skydive) | Plan revisions and stale-frame checks | An input already in flight can have an unknown outcome. |
-| [Dexter-1](https://github.com/Steelman-Labs/dexter/tree/4ae13201211fb2ac680aef82701916a2ed51f4e5) | Visual mouse policy for gestures, separate from next-action ranking | 110 fake-desktop action, frame and protocol tests passed. [Recorded MLX replay](../integrations/dexter/README.md) also ran the released weights without moving a real pointer. The upstream example uses Godspeed’s helper port. Keep separate and isolated. |
+| [Dexter-1](https://github.com/Steelman-Labs/dexter/tree/4ae13201211fb2ac680aef82701916a2ed51f4e5) | Visual mouse policy for gestures, separate from next-action ranking | 110 fake-desktop action, frame and protocol tests passed. [Recorded MLX replay](../../integrations/dexter/README.md) also ran the released weights without moving a real pointer. The upstream example uses Godspeed’s helper port. Keep separate and isolated. |
 
 ## Why the perception paths differ
 

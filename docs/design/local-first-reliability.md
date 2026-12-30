@@ -36,7 +36,7 @@ The active target gets a passive, click-through window-edge bloom with a dark ac
 
 ## Bounded local improvement
 
-The [local evaluation runner](local-evaluation.md) compares declared parameter neighbours with interleaved controls, independent completion/safety checks, explicit metric coverage and held-out qualification. It logs unsuccessful trials and emits a recommended profile plus rollback baseline only after qualification. It does not invoke a model, apply settings or modify code on its own.
+The [local evaluation runner](../local-evaluation.md) compares declared parameter neighbours with interleaved controls, independent completion/safety checks, explicit metric coverage and held-out qualification. It logs unsuccessful trials and emits a recommended profile plus rollback baseline only after qualification. It does not invoke a model, apply settings or modify code on its own.
 
 ## Configuration
 
@@ -144,7 +144,7 @@ The implementation is native Swift and adds no agent-framework dependency. These
 
 The macOS workflow covers menu transactions and interactive flows, settings-to-runtime mapping, helper exclusion, cursor preferences, foreground races, handoff settling, target integrity, batch resume, observer replacement and cancelled native input. Portable launcher tests check executable packaging, argument forwarding, missing applications and enforced MCP defaults.
 
-Tool telemetry is finalized before it is logged, using monotonic execution time. Trace summaries report measurement coverage, queue-inclusive latency, helper routes and completion evidence separately. Missing legacy telemetry remains unknown; a fixture with the expected side effects still fails overall completion if its workload aborts. See [benchmark interpretation and commands](benchmarks.md).
+Tool telemetry is finalized before it is logged, using monotonic execution time. Trace summaries report measurement coverage, queue-inclusive latency, helper routes and completion evidence separately. Missing legacy telemetry remains unknown; a fixture with the expected side effects still fails overall completion if its workload aborts. See [benchmark interpretation and commands](../benchmarks.md).
 
 Unit tests establish those contracts. Live evaluations are still needed for unfamiliar applications, overlapping user activity, interrupted long workflows, Retina/canvas targets and video editors. Measure success, false actions, abstentions, helper-call counts and latency on matched tasks before claiming an overall performance gain. The public build still requires an awake, unlocked desktop for GUI work.
 

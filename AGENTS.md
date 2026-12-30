@@ -19,7 +19,7 @@ The driver is Swift. Helpers, adapters, gates and offline tools are mostly Pytho
 | `scripts/tests/` | Python and shell tests, plus live tests that drive real apps |
 | `scripts/skydive/` | Intent provider evaluation and upstream revision check |
 | `experiments/` | `CursorMotion`, `LocalHelper`, `LockedUse`, `StandaloneCursor` |
-| `docs/` | `docs/GODSPEED.md` is the tool guide. `docs/research/godspeed-technical.md` explains the design |
+| `docs/` | `docs/GODSPEED.md` is the tool guide. `docs/README.md` lists the rest |
 
 ## Where to change what
 
@@ -45,6 +45,7 @@ Swift files without a folder are in `packages/OpenComputerUseKit/Sources/OpenCom
 | Observation recording | `scripts/godspeed_observation_capture.py` (guide: `docs/observation-capture.md`) |
 | Receipts and saved plans | `scripts/godspeed-receipt.py`, `scripts/godspeed-flow.py` (guide: `docs/fast-paths.md`) |
 | Background disturbance gate | `scripts/godspeed_sentinel.py` (guide: `docs/background-sentinel.md`) |
+| What screen control costs in tokens | `scripts/godspeed_tokens.py` |
 | Is a build better or worse | `scripts/godspeed_taskset.py` (guide: `docs/task-set.md`) |
 | What may update itself | `scripts/godspeed_autoupdate.py` (rules: `docs/update-policy.md`) |
 
