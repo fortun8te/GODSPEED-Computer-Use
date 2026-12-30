@@ -780,6 +780,101 @@ final class HandoffToolTests: XCTestCase {
         XCTAssertLessThan(clock, 0.15)
     }
 
+    func testNotificationSettlingReachesFreshChangeBeforePollWithoutDispatch() {
+        let state = "App=x (pid 10)\nWindow: w\nWindow ID: 31\n1 button Save"
+        let changed = state + "\n2 static text Saved"
+        for (arrives, baseline) in [(0.02, 0.1), (0.05, 0.1), (0.15, 0.3)] {
+            func run(notifications: Bool) -> (String?, TimeInterval, Int) {
+                var clock: TimeInterval = 0
+                var reads = 0
+                let wake: ((TimeInterval) -> Bool)? = notifications ? { timeout in
+                    // Model an arriving notification and the corresponding observed UI change.
+                    if arrives <= clock + timeout {
+                        clock = max(clock, arrives)
+                        return true
+                    }
+                    clock += timeout
+                    return false
+                } : nil
+                let outcome = HandoffTool.settledState(after: state, deadline: 5, now: { clock },
+                    pause: { clock += $0 }, waitForChange: wake, read: {
+                        reads += 1
+                        return clock >= arrives ? changed : state
+                    })
+                return (outcome, clock, reads)
+            }
+            let old = run(notifications: false), new = run(notifications: true)
+            XCTAssertEqual(old.0, changed)
+            XCTAssertEqual(new.0, changed)
+            XCTAssertEqual(old.1, baseline, accuracy: 0.0001)
+            XCTAssertEqual(new.1, arrives, accuracy: 0.0001)
+            XCTAssertEqual(new.2, old.2)
+        }
+    }
+
+    func testNotificationSettlingNoiseDoesNotShortenQuietPollsOrConsumeAllReads() {
+        var clock: TimeInterval = 0
+        var reads: [TimeInterval] = []
+        let result = HandoffTool.settledState(after: "same", deadline: 5, now: { clock },
+            pause: { clock += $0 }, waitForChange: { _ in clock += 0.02; return true }, read: {
+                reads.append(clock); return "same"
+            })
+        XCTAssertEqual(result, "same")
+        XCTAssertEqual(reads.count, 4, "At most one extra advisory read; all ordinary checkpoints retained")
+        for (actual, expected) in zip(reads, [0.02, 0.1, 0.3, 0.7]) {
+            XCTAssertEqual(actual, expected, accuracy: 0.0001)
+        }
+    }
+
+    func testNotificationSettlingFallbackKeepsQuietDeadlineAndReadCap() {
+        for remaining in [5.0, 0.15] {
+            var clock: TimeInterval = 0
+            var reads = 0
+            let result = HandoffTool.settledState(after: "same", deadline: remaining, now: { clock },
+                pause: { clock += $0 }, waitForChange: { _ in false }, read: {
+                    reads += 1; return "same"
+                })
+            XCTAssertEqual(result, "same")
+            XCTAssertEqual(reads, remaining == 5 ? 3 : 1)
+            XCTAssertEqual(clock, remaining == 5 ? 0.7 : 0.1, accuracy: 0.0001)
+        }
+    }
+
+    func testNotificationSettlingCancellationWhileWaitingDoesNotRead() {
+        let cancellation = RequestCancellation()
+        let result = RequestCancellation.$current.withValue(cancellation) {
+            HandoffTool.settledState(after: "same", deadline: 5, now: { 0 },
+                pause: { _ in XCTFail("cancelled settling paused again") },
+                waitForChange: { _ in cancellation.cancel(); return true }, read: {
+                    XCTFail("cancelled settling read the app")
+                    return "changed"
+                })
+        }
+        XCTAssertNil(result)
+    }
+
+    func testNotificationSettlingRejectsWrongWindowAsCompletionEvidence() {
+        let initial = "App=x (pid 10)\nWindow: w\nWindow ID: 31\n1 button Save"
+        let changed = initial.replacingOccurrences(of: "Window ID: 31", with: "Window ID: 32") + "\n2 static text Saved"
+        let request = HandoffTool.Request(app: "x", goal: "Click Save", doneWhen: [.text("Saved")],
+                                          values: [], maxSteps: 5, timeBudget: 10)
+        var acts = 0
+        var clock: TimeInterval = 0
+        let deps = HandoffTool.Dependencies(
+            readState: { initial },
+            act: { _, _ in acts += 1; return .init(ok: true, message: "", delivery: .acknowledged, observedState: initial) },
+            choose: { _, _, _, _, _ in XCTFail("must not ask model"); return nil },
+            check: { HandoffTool.check(request.doneWhen, screen: $0) }, replay: { _ in nil }, now: { clock },
+            settleState: { previous in
+                HandoffTool.settledState(after: previous, deadline: 5, now: { clock },
+                    pause: { clock += $0 }, waitForChange: { _ in clock += 0.02; return true }, read: { changed })
+            })
+        let outcome = HandoffTool.run(request, deps)
+        XCTAssertEqual(outcome.kind, .failed)
+        XCTAssertEqual(outcome.deliveryState, .acknowledged)
+        XCTAssertEqual(acts, 1)
+    }
+
     func testLocalSettlingCancellationDoesNotReadAgain() {
         let cancellation = RequestCancellation()
         let result = RequestCancellation.$current.withValue(cancellation) {
