@@ -1263,7 +1263,10 @@ public final class ComputerUseService {
                                                          includeNearbyHitTesting: false, allowActivationFallback: false)
                 guard try pressed || (!strict && requestedMethod == .auto && button == .left && clickCount == 1
                                       && clickControlWithoutActions(record, elementIndex: elementIndex, snapshot: snapshot)) else {
-                    throw ComputerUseError.notSent("The observed control could not be clicked through accessibility.")
+                    let shown = strict || snapshot.targetWindowID == nil || (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+                        .contains { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == snapshot.targetWindowID }
+                    throw ComputerUseError.notSent(shown ? "The observed control could not be clicked through accessibility."
+                        : "This control only takes a real click, and its window is on another desktop, hidden or minimized, so the app could not confirm the spot. Try again once the window is on the visible desktop.")
                 }
                 moveVisualCursor(to: target)
             }

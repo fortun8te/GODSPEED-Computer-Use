@@ -14,6 +14,15 @@ EMPTY = {"serial": 1, "window": 7, "answer": -1, "notes": "", "nickname": "", "w
 TARGET = {"app": "x", "pid": 1, "window": 7, "activations": 0}
 
 
+class Disturbed(unittest.TestCase):
+    def test_only_a_desktop_switch_makes_a_failed_job_worth_repeating(self):
+        quiet = {"switches": 1, "away": False}
+        self.assertFalse(taskset.disturbed(quiet, quiet))
+        self.assertFalse(taskset.disturbed(EMPTY, EMPTY))
+        self.assertTrue(taskset.disturbed(quiet, {"switches": 2, "away": False}))
+        self.assertTrue(taskset.disturbed(quiet, {"switches": 1, "away": True}))
+
+
 class Window:
     """The practice window as a dictionary. Prepare needs 0.7 s before Confirm works."""
 

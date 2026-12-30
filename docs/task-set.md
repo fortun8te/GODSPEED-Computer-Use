@@ -33,7 +33,7 @@ A job passes only when the driver says it is done, the window agrees at that mom
 
 By default `GodspeedSentinel` sits in front and types during the run. A lost focus, a stray or missing key, a moved pointer or a changed clipboard means the run disturbed someone. See [Background sentinel gate](background-sentinel.md). Because the sentinel takes the keyboard, the run starts only when nobody has touched the Mac for two minutes (`--idle`), and it stops the moment someone comes back. Both endings print `HOLD` and count for nothing.
 
-`--no-sentinel` measures jobs and time only, and can run while you work.
+`--no-sentinel` measures jobs and time only, and can run while you work. A job that fails while you switch desktops runs again, up to three times.
 
 ## Proof that it can fail
 

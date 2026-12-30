@@ -311,6 +311,11 @@ def attempt(job, driver, target, read, sleep=time.sleep, clock=time.monotonic):
     return row
 
 
+def disturbed(before, after):
+    """The person switched desktops during the job: macOS then hides the window or brings its app forward by itself."""
+    return bool(after.get("away") or before.get("away")) or before.get("switches", 0) != after.get("switches", 0)
+
+
 def summarize(rows, sentinel, driver):
     jobs = {}
     for row in rows:
@@ -457,8 +462,11 @@ def run(options):
                                    for item in analyzer.load(events)[0]), 10)
 
         rows, serial, stopped, began = [], 0, None, time.monotonic()
+        again = 0
         for number in range(options.runs):
-            for job in jobs:
+            queue = [(job, 0) for job in jobs]
+            while queue:
+                job, repeats = queue.pop(0)
                 serial += 1
                 # The sentinel holds the keyboard, so the moment a real hand touches the Mac it goes away.
                 if sentinel and idle_seconds() < time.monotonic() - began:
@@ -475,6 +483,11 @@ def run(options):
                     row = {"job": job.name, "ok": False, "ms": 0.0, "reason": "driver stopped: " + str(error)[:200]}
                     stopped = row["reason"]
                 mark("job_end", ident, ok=row["ok"])
+                # With the sentinel on nobody is there, so a switch then is the driver's own doing and counts.
+                if not row["ok"] and not stopped and not sentinel and repeats < 3 and disturbed(state, read()):
+                    again += 1
+                    queue.insert(0, (job, repeats + 1))
+                    continue
                 rows.append({**row, "run": number})
                 if options.verbose:
                     print("{:8} {:>7.0f} ms  {}".format(row["job"], row["ms"], row["reason"] or "ok"), flush=True)
@@ -489,6 +502,8 @@ def run(options):
             sentinel.terminate()  # it writes its closing line and leaves
             sentinel.wait(timeout=10)
             watched = quiet_report(analyzer, events, marks)
+        if again:
+            print("{} repeated, because the desktop was switched during it".format(again), file=sys.stderr)
         return summarize(rows, watched, driver)
 
 

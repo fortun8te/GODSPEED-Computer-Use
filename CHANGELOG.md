@@ -8,6 +8,8 @@
 - Choose from a named pop-up button again after its value changed in the meantime. It was refused as "another control".
 - Ask again when a busy Mac refuses the background focus for a moment, and say that nothing was sent when it keeps refusing.
 - Ask again when a busy app does not answer the check before a click on a link without actions.
+- Say so when a control needs a real click while its window is on another desktop.
+- Repeat a practice job when the person switched desktops during it. A switch hides the practice window, which looked like a driver failure.
 - Replace a screenshot that is identical to the last one of the same window with one line. Asking again, or `diff: false`, still returns it.
 - Say in the tool description that `press_menu` with only a menu name lists its items. Agents were guessing made-up item names to get that list.
 - Let a person turn on control names in the Codex recorder: shortcuts, clicked buttons and app names, never typed text or window text. `scripts/godspeed_habits.py` lists the result per app. See [Local observation capture](docs/observation-capture.md).

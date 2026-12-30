@@ -49,6 +49,7 @@ final class Practice: NSObject, NSApplicationDelegate, NSTableViewDataSource, NS
     private var detailsPresses = 0
     private let detailsNote = NSTextField(labelWithString: "Preview hidden")
     private var activations = 0
+    private var desktopSwitches = 0
     private var last: Data?
     private let started = ProcessInfo.processInfo.systemUptime
 
@@ -144,6 +145,8 @@ final class Practice: NSObject, NSApplicationDelegate, NSTableViewDataSource, NS
         clear()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activated(_:)),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(desktopSwitched),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         window.orderBack(nil)
         Timer.scheduledTimer(timeInterval: 0.02, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
     }
@@ -228,6 +231,8 @@ final class Practice: NSObject, NSApplicationDelegate, NSTableViewDataSource, NS
         if app?.processIdentifier == getpid() { activations += 1 }
     }
 
+    @objc private func desktopSwitched() { desktopSwitches += 1 }
+
     @objc private func tick() {
         if let data = try? Data(contentsOf: root.appendingPathComponent("command.json")),
            let command = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -249,6 +254,7 @@ final class Practice: NSObject, NSApplicationDelegate, NSTableViewDataSource, NS
             "confirms": confirms, "bookings": bookings, "refusals": refusals,
             "scroll": Double(records.contentView.bounds.origin.y), "page": Double(records.contentView.bounds.height),
             "link": linkOpens, "details": detailsPresses, "activations": activations,
+            "switches": desktopSwitches, "away": !window.isOnActiveSpace,
             // A driver may make the app believe it is active; what counts is who macOS has in front.
             "front": NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
         ]
