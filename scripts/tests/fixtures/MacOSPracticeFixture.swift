@@ -46,6 +46,8 @@ final class Practice: NSObject, NSApplicationDelegate, NSTableViewDataSource, NS
     private let records = NSScrollView()
     private let linkNote = NSTextField(labelWithString: "Details closed")
     private var linkOpens = 0
+    private var detailsPresses = 0
+    private let detailsNote = NSTextField(labelWithString: "Preview hidden")
     private var activations = 0
     private var last: Data?
     private let started = ProcessInfo.processInfo.systemUptime
@@ -134,6 +136,11 @@ final class Practice: NSObject, NSApplicationDelegate, NSTableViewDataSource, NS
         place(link, 380, 190, 120, 24)
         place(linkNote, 380, 164, 180, 18)
 
+        if ProcessInfo.processInfo.environment["GODSPEED_PRACTICE_COMMANDS"] == "1" {
+            place(button("Details", #selector(showDetails)), 380, 122, 120, 26)
+            place(detailsNote, 380, 98, 206, 18)
+        }
+
         clear()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activated(_:)),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -141,7 +148,15 @@ final class Practice: NSObject, NSApplicationDelegate, NSTableViewDataSource, NS
         Timer.scheduledTimer(timeInterval: 0.02, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
     }
 
+    @objc private func showDetails() {
+        detailsPresses += 1
+        detailsNote.stringValue = "Preview available"
+        publish()
+    }
+
     private func clear() {
+        detailsPresses = 0
+        detailsNote.stringValue = "Preview hidden"
         (input, left, answer, confirms, refusals, linkOpens) = ("", 0, -1, 0, 0, 0)
         result.stringValue = "Result: none"
         document.string = ""
@@ -233,7 +248,7 @@ final class Practice: NSObject, NSApplicationDelegate, NSTableViewDataSource, NS
             "level": level.doubleValue, "file": table.selectedRow >= 0 ? files[table.selectedRow] : "",
             "confirms": confirms, "bookings": bookings, "refusals": refusals,
             "scroll": Double(records.contentView.bounds.origin.y), "page": Double(records.contentView.bounds.height),
-            "link": linkOpens, "activations": activations, 
+            "link": linkOpens, "details": detailsPresses, "activations": activations,
             // A driver may make the app believe it is active; what counts is who macOS has in front.
             "front": NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
         ]

@@ -26,8 +26,8 @@ ROLES = frozenset({"button", "text", "text field", "text area", "secure text fie
 _KEYS = sorted(ROLES, key=len, reverse=True)
 _NODE = re.compile(r"^(\s*)\d+\s+(.*)$")
 _EDITABLE = re.compile(r"^(?:secure\s+)?(?:text field|text area|search field|combo box|editable text)\b", re.I)
-_SECURE = re.compile(r"\b(password|passcode|passphrase|wachtwoord|secure text|one.time.code|verification code|otp|totp|2fa|mfa|two.factor|authenticator|cvv|cvc|pin|iban|credit card|social security)\b", re.I)
-_SECRET = re.compile(r"(?i)(?:\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[a-z0-9_\-]{8,}|\b(?:bearer\s+)[a-z0-9._\-]+|\beyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN[^-]*PRIVATE KEY-----|\b(?:api[_ -]?key|access[_ -]?token|auth[_ -]?token|password|passwd|passcode|passphrase|secret|credential|private[_ -]?key|pin|cvv|cvc|otp|one-time code)\s*[:=]\s*\S+)")
+_SECURE = re.compile(r"\b(password|passcode|passphrase|wachtwoord|secure text|one.time.code|verification code|otp|totp|2fa|mfa|two.factor|authenticator|cvv|cvc|pin|iban|credit card|social security|access[ _-]?token|refresh[ _-]?token|auth[ _-]?token|api[ _-]?key|client[ _-]?secret|private[ _-]?key|verificatiecode)\b", re.I)
+_SECRET = re.compile(r"(?i)(?:\b[\w.+-]{1,128}@[\w.-]{1,160}\.[a-z]{2,24}\b|\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[a-z0-9_\-]{8,}|\b(?:bearer\s+)[a-z0-9._\-]+|\beyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN[^-]*PRIVATE KEY-----|\b(?:api[_ -]?key|access[_ -]?token|auth[_ -]?token|password|passwd|passcode|passphrase|secret|credential|private[_ -]?key|pin|cvv|cvc|otp|one-time code)\s*[:=]\s*\S+)")
 _METADATA_ENV = "GODSPEED_CAPTURE_METADATA_ONLY"
 _TEXT_OPT_IN = frozenset({"0", "false", "no", "off"})
 _DEFAULT_MAX_TRACKED_APPS = 128
@@ -51,6 +51,10 @@ MAX_STAGE_MS = 86_400_000
 TIMEOUT_ORIGINS = frozenset({"queue", "model", "action", "settle", "verify", "host"})
 HANDOFF_CATEGORIES = frozenset({"verified", "already_satisfied", "needs_host", "guard_refusal", "malformed_request", "stale_observation", "budget_exceeded", "helper_busy", "execution_error", "cancelled"})
 _BROWSER_TYPING_ACTIONS = frozenset({"paste", "type", "fill_field", "fill", "fill_form", "set_value", "input", "write", "insert_text", "send_keys"})
+# What a batch step may do without supplying text of its own, and every name its list of steps goes by.
+_QUIET_STEP_TOOLS = TOOLS - {"set_value", "type_text", "batch", "handoff", "parallel_batches", "browser_batch", "browser"}
+_STEP_LISTS = ("steps", "actions", "calls", "commands", "plan", "sequence", "tool_calls", "tasks", "operations", "batches")
+_ENVELOPES = ("args", "arguments", "params")
 _SYMBOL_REPLACEMENTS = (("⌘", "cmd+"), ("⌃", "ctrl+"), ("⌥", "alt+"), ("⇧", "shift+"))
 
 
@@ -148,10 +152,13 @@ class ObservationCapture:
         """Stop content recording after input so later echoes are not retained."""
         if not isinstance(args, dict):
             return
-        self._remember_args(tool, args, 0, [_MAX_INPUT_SCAN_ITEMS])
+        budget = [_MAX_INPUT_SCAN_ITEMS]
+        self._remember_args(tool, args, 0, budget)
+        if budget[0] <= 0:
+            self.content_suspended = True  # not everything was looked at
 
     def _remember_args(self, tool, args, depth, budget):
-        if depth > _MAX_INPUT_SCAN_DEPTH or budget[0] <= 0:
+        if self._too_much(depth, budget):
             return
         name = tool.lower() if isinstance(tool, str) else ""
         if name == "clipboard":
@@ -193,6 +200,13 @@ class ObservationCapture:
             return
         self._remember_containers(args, depth, budget)
 
+    def _too_much(self, depth, budget):
+        """Input that is too long or too deep to look through counts as typed text."""
+        if depth <= _MAX_INPUT_SCAN_DEPTH and budget[0] > 0:
+            return False
+        self.content_suspended = True
+        return True
+
     def _remember_named(self, args, keys, depth, budget):
         for key in keys:
             if key in args:
@@ -202,16 +216,40 @@ class ObservationCapture:
         for key in ("values", "fields"):
             if key in args:
                 self._scan_value(args[key], depth + 1, budget)
-        steps = args.get("steps")
-        if isinstance(steps, list):
-            for step in steps:
-                if budget[0] <= 0:
+        for key in _STEP_LISTS:
+            steps = args.get(key)
+            if isinstance(steps, str) and steps:
+                self.content_suspended = True  # the driver also reads a list written as text
+            for step in steps if isinstance(steps, list) else ():
+                if self._too_much(depth, budget):
                     return
                 budget[0] -= 1
                 if isinstance(step, dict):
-                    self._remember_args(step.get("tool", ""), step, depth + 1, budget)
+                    self._remember_step(step, depth + 1, budget)
                 elif isinstance(step, str) and step:
                     self.content_suspended = True
+
+    def _remember_step(self, step, depth, budget):
+        """The driver reads a step in many spellings. Only a plainly named tool that types nothing is let through."""
+        flat = dict(step)
+        for key in _ENVELOPES:
+            inner = flat.pop(key, None)
+            if isinstance(inner, dict):
+                flat.update(inner)
+            elif inner:
+                self.content_suspended = True
+                return
+        name = flat.get("tool")
+        if isinstance(name, str) and name in _QUIET_STEP_TOOLS:
+            # A click or a check with a value of its own is an odd one, so that value counts as typed.
+            self._remember_named(flat, ("value", "new_value", "newValue"), depth, budget)
+            if name == "press_key":
+                self._remember_keys(flat, depth, budget)
+            self._remember_containers(flat, depth, budget)
+        elif isinstance(name, str) and name in TOOLS:
+            self._remember_args(name, flat, depth, budget)
+        else:
+            self._scan_value({key: value for key, value in flat.items() if key not in ("app", "window_id")}, depth, budget)
 
     def _remember_keys(self, args, depth, budget):
         for key in _KEY_ARG_KEYS:
@@ -219,7 +257,7 @@ class ObservationCapture:
                 self._scan_keys(args[key], depth + 1, budget)
 
     def _scan_keys(self, value, depth, budget):
-        if budget[0] <= 0 or depth > _MAX_INPUT_SCAN_DEPTH:
+        if self._too_much(depth, budget):
             return
         if isinstance(value, str):
             if self._key_types_text(value):
@@ -227,14 +265,10 @@ class ObservationCapture:
         elif isinstance(value, dict):
             for item in value.values():
                 budget[0] -= 1
-                if budget[0] <= 0:
-                    return
                 self._scan_keys(item, depth + 1, budget)
         elif isinstance(value, (list, tuple, set, frozenset)):
             for item in value:
                 budget[0] -= 1
-                if budget[0] <= 0:
-                    return
                 self._scan_keys(item, depth + 1, budget)
 
     @staticmethod
@@ -256,7 +290,7 @@ class ObservationCapture:
         return len(last) == 1 and last.isprintable()
 
     def _scan_value(self, value, depth, budget):
-        if budget[0] <= 0 or depth > _MAX_INPUT_SCAN_DEPTH:
+        if self._too_much(depth, budget):
             return
         if isinstance(value, str):
             if value:
@@ -267,18 +301,11 @@ class ObservationCapture:
         elif isinstance(value, dict):
             for item in value.values():
                 budget[0] -= 1
-                if budget[0] <= 0:
-                    return
                 self._scan_value(item, depth + 1, budget)
         elif isinstance(value, (list, tuple, set, frozenset)):
             for item in value:
                 budget[0] -= 1
-                if budget[0] <= 0:
-                    return
                 self._scan_value(item, depth + 1, budget)
-
-    def _remember(self, value):
-        self._scan_value(value, 0, [_MAX_INPUT_SCAN_ITEMS])
 
     def filtered_state(self, state):
         # Secure windows may have values in unexpected descendants: omit all content.

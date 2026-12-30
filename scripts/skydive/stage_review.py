@@ -24,10 +24,11 @@ LIMIT = 400_000  # bytes per staged file; larger files are listed, not copied
 
 def content(fetch, repo, path, ref):
     data = fetch(f'repos/{repo}/contents/{path}?ref={ref}')
-    if not isinstance(data, dict) or data.get('encoding') != 'base64':
+    if not isinstance(data, dict) or data.get('encoding') not in ('base64', 'none'):
         return None
-    raw = base64.b64decode(data.get('content', ''))
-    return raw if len(raw) <= LIMIT else b'(file larger than staging limit)\n'
+    # GitHub answers 'none' with no content for a file over 1 MB.
+    raw = base64.b64decode(data.get('content') or '') if data['encoding'] == 'base64' else None
+    return raw if raw is not None and len(raw) <= LIMIT else b'(file larger than staging limit)\n'
 
 
 def safe(path):
@@ -56,8 +57,11 @@ def parse_upstream(text):
 def stage(out, fetch, upstream_text, manifest):
     out.mkdir(parents=True, exist_ok=True)
     summary = []
-    lines, changed, ok = vendor_check.check(manifest, fetch)
-    tip = vendor_check.head(fetch, manifest['repo'])
+    try:
+        lines, changed, ok = vendor_check.check(manifest, fetch)
+        tip = vendor_check.head(fetch, manifest['repo'])
+    except Exception as error:  # the other projects can still be staged
+        lines, changed, ok, tip = [f"{manifest['repo']} check failed: {type(error).__name__}"], [], False, None
     for recipe in manifest['recipes']:
         if recipe['name'] not in changed:
             continue
@@ -76,11 +80,15 @@ def stage(out, fetch, upstream_text, manifest):
     for project in projects:
         folder = out / 'projects' / safe(project['repo'])
         folder.mkdir(parents=True, exist_ok=True)
-        for path in project['paths']:
-            for tag in ('old', 'new'):
-                data = content(fetch, project['repo'], path, project[tag])
-                if data is not None:
-                    (folder / f'{tag}__{safe(path)}').write_bytes(data)
+        try:
+            for path in project['paths']:
+                for tag in ('old', 'new'):
+                    data = content(fetch, project['repo'], path, project[tag])
+                    if data is not None:
+                        (folder / f'{tag}__{safe(path)}').write_bytes(data)
+        except Exception as error:
+            ok = False
+            summary.append(f"{project['repo']} incomplete: {type(error).__name__}")
         (folder / 'INFO.json').write_text(json.dumps(project, indent=2))
         summary.append(f"{project['repo']} {project['license']} {project['old'][:12]}..{project['new'][:12]}")
     (out / 'SUMMARY.txt').write_text('\n'.join(summary) + '\n')
@@ -95,15 +103,15 @@ def main(argv=None):
     r = subprocess.run([sys.executable, '-I', str(HERE / 'check.py'), 'upstream'],
                        capture_output=True, text=True, timeout=600)
     if r.returncode == 1:
-        print('check.py upstream failed', file=sys.stderr)
-        return 1
+        # One project that could not be reached is no reason to skip the ones that answered.
+        print('check.py upstream was incomplete: ' + r.stderr.strip()[:300], file=sys.stderr)
     try:
         ok, moved = stage(out, vendor_check.github, r.stdout, vendor_check.load())
     except Exception as error:
         print(f'staging failed: {type(error).__name__}', file=sys.stderr)
         return 1
     print((out / 'SUMMARY.txt').read_text(), end='')
-    if not ok:
+    if not ok or r.returncode == 1:
         return 1
     return 2 if moved else 0
 

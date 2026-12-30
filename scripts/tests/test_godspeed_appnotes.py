@@ -22,6 +22,13 @@ class AppNotesTests(unittest.TestCase):
         self.assertIsNone(session.first("\u200eChat"))
         self.assertIn("Use Page_Down.", notes.AppNotes(self.root, enabled=True).first("Chat"))
 
+    def test_never_learn_a_credential_from_a_note(self):
+        (self.root / "secret.md").write_text("apps: Foo\nAPI key: fixture-demo-1234\n")
+        (self.root / "other.md").symlink_to(self.root / "chat.md")
+        self.assertIsNone(notes.AppNotes(self.root, enabled=True).first("Foo"))
+        with self.assertRaises(ValueError):
+            notes.parse(self.root / "other.md")
+
     def test_unknown_missing_and_disabled_are_silent(self):
         session = notes.AppNotes(self.root, enabled=True)
         for app in (None, "", 4, "Chat 2", "../chat"):

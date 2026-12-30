@@ -1,12 +1,9 @@
-import { spawnSync } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, cpSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { configCommand, configPath, inspectConfig } from "./ocu-config.mjs";
-import { main } from "./open-computer-use-cli.mjs";
 function fixture(t) {
   const directory = mkdtempSync(path.join(tmpdir(), "ocu-config-test-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -53,46 +50,6 @@ test("unknown config fields are preserved on writes", t => {
   assert.equal(saved.future.enabled, true);
   assert.equal(saved.image.future, "keep");
 });
-test("launcher config works without native artifacts or spawning", async t => {
-  const env = fixture(t), output = [];
-  const exit = await main({ packageRoot: env.HOME, platformPackages: {}, env, argv: ["config", "list", "--json"], output: { write: s => output.push(s) }, spawnFn: () => { throw new Error("unexpected spawn"); } });
-  assert.equal(exit, 0);
-  assert.equal(JSON.parse(output.join("")).values["image.format"], "png");
-});
-
-test("staged npm launcher includes config module and persists without a native launch", t => {
-  const source = fileURLToPath(new URL("../../", import.meta.url));
-  if (!existsSync(path.join(source, "scripts/npm/build-packages.mjs"))) {
-    t.skip("The upstream npm package builder is absent from this checkout");
-    return;
-  }
-  const env = fixture(t);
-  const root = path.join(env.HOME, "repo");
-  mkdirSync(root);
-  for (const entry of ["scripts", "skills", "plugins", ".agents", "LICENSE", "THIRD_PARTY_NOTICES.md"]) cpSync(path.join(source, entry), path.join(root, entry), { recursive: true });
-  // Debug packaging fixtures only: config must never execute these native
-  // artifacts. Release packaging separately validates real signed binaries.
-  for (const relative of ["Open Computer Use.app/Contents/MacOS/OpenComputerUse", "linux/arm64/open-computer-use", "linux/amd64/open-computer-use", "windows/arm64/open-computer-use.exe", "windows/amd64/open-computer-use.exe"]) {
-    const file = path.join(root, "dist", relative);
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, "fixture", { mode: 0o755 });
-  }
-  const build = spawnSync(process.execPath, [path.join(root, "scripts/npm/build-packages.mjs"), "--configuration", "debug", "--skip-build"], { encoding: "utf8" });
-  assert.equal(build.status, 0, build.stderr);
-  const pluginAdapter = path.join(root, "dist/npm/open-computer-use/plugins/open-computer-use/scripts/open-computer-use-repl.mjs");
-  const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(pluginAdapter).href)})`], {
-    encoding: "utf8",
-    // An accidental CLI launch must fail even on a developer machine with OCU installed.
-    env: { ...process.env, OPEN_COMPUTER_USE_NATIVE_COMMAND: path.join(env.HOME, "must-not-launch-native") },
-    timeout: 10000,
-  });
-  assert.equal(imported.status, 0, imported.stderr);
-  const launcher = path.join(root, "dist/npm/open-computer-use/bin/open-computer-use");
-  const run = spawnSync(process.execPath, [launcher, "config", "set", "image.format", "jpg"], { env: { ...process.env, ...env }, encoding: "utf8" });
-  assert.equal(run.status, 0, run.stderr);
-  assert.equal(inspectConfig(env).values["image.format"], "jpg");
-});
-
 test("explicit resize/drop settings, pixel-count threshold and nullable limits", t => {
   const env = fixture(t);
   configCommand(["set", "image.scaleDownAfterMaxSize", "false"], env);

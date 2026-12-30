@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Practice studio</title>
+<style>
+  * { box-sizing:border-box }
+  body { background:#edf0f1;color:#183039;margin:0;font:16px system-ui;display:grid;grid-template-columns:520px 420px;gap:32px;padding:44px }
+  section { background:#fff;border-radius:22px;padding:28px;box-shadow:0 6px 48px #182e3510 }
+  h1 { font-size:26px;letter-spacing:-.7px;margin:0 0 20px }
+  canvas,video { display:block;max-width:100%;border-radius:10px;background:#f8fafa }
+  small,output { display:block;margin:16px 0;color:#48636a;font-variant-numeric:tabular-nums }
+  button,input { font:inherit;border:1px solid #d2dada;border-radius:8px;padding:9px 12px }
+  button { background:#143b3d;color:white }
+  video { aspect-ratio:1;margin-top:18px }
+  #pages { height:300px;overflow:auto }
+  #pages button { border:0;background:transparent;color:#143b3d }
+</style>
+<section>
+  <h1>Sketchbook</h1>
+  <canvas id="paper" width="464" height="500" aria-label="Drawing area"></canvas>
+  <output id="progress">Ready to draw</output>
+  <button id="reset">Clear sketch</button>
+</section>
+<section>
+  <h1>Preview</h1>
+  <form><input aria-label="Search library" id="term" placeholder="Search library"><button>Search</button></form>
+  <output id="status">Waiting for search</output>
+  <video muted playsinline id="preview"></video>
+  <small id="playback">Paused</small>
+  <div id="pages"></div>
+</section>
+<script>
+  const paper=document.querySelector('#paper'), ctx=paper.getContext('2d',{willReadFrequently:true});
+  const tally={downs:0,moves:0,ups:0,cancels:0,overlaps:0,plays:0,pauses:0,searches:0};
+  let active=false;
+  ctx.lineWidth=2.8;ctx.lineCap=ctx.lineJoin="round";ctx.strokeStyle="#164951";
+  const xy=e=>[e.clientX-paper.getBoundingClientRect().x,e.clientY-paper.getBoundingClientRect().y];
+  paper.onpointerdown=e=>{
+    if(active)tally.overlaps++;
+    active=true;tally.downs++;ctx.beginPath();ctx.moveTo(...xy(e));
+  };
+  paper.onpointermove=e=>{
+    if(!active)return;tally.moves++;ctx.lineTo(...xy(e));ctx.stroke();
+  };
+  paper.onpointerup=()=>{if(!active)tally.overlaps++;active=false;tally.ups++;
+    document.querySelector('#progress').textContent=tally.ups+' strokes';};
+  paper.onpointercancel=()=>{active=false;tally.cancels++;};
+  document.querySelector('#reset').onclick=()=>{ctx.clearRect(0,0,paper.width,paper.height);};
+  const v=document.querySelector('#preview');
+  addEventListener('load',()=>{
+    if (!location.search) v.srcObject=paper.captureStream(8);
+  });
+  v.onplay=()=>{tally.plays++;document.querySelector('#playback').textContent='Playing';};
+  v.onpause=()=>{tally.pauses++;document.querySelector('#playback').textContent='Paused';};
+  document.querySelector('form').onsubmit=e=>{
+    e.preventDefault();tally.searches++;
+    document.querySelector('#status').textContent=document.querySelector('#term').value==='Orbit'?'Found Orbit':'No result';
+  };
+  for(let i=1;i<=90;i++){
+    const b=document.createElement('button');b.textContent='Practice clip '+i;
+    b.onclick=()=>b.textContent='Clip selected '+i;
+    document.querySelector('#pages').append(b);
+  }
+  window.measure=()=>{
+    const pixels=ctx.getImageData(0,0,paper.width,paper.height).data;
+    let count=0,lowX=999,lowY=999,highX=0,highY=0;
+    for(let i=3;i<pixels.length;i+=4)if(pixels[i]>110){
+      const x=(i>>2)%paper.width,y=Math.floor((i>>2)/paper.width);
+      count++;lowX=Math.min(lowX,x);lowY=Math.min(lowY,y);highX=Math.max(highX,x);highY=Math.max(highY,y);
+    }
+    function ink(x,y) {return ctx.getImageData(x-3,y-3,7,7).data.some((value,i)=>i%4===3&&value>110);}
+    return {...tally,active,ink:count,box:[lowX,lowY,highX,highY],
+      landmarks:[[232,50],[176,210],[287,210],[232,160],[123,375],[341,375],[232,456]].map(p=>ink(...p)),
+      paused:v.paused,found:document.querySelector('#status').textContent==='Found Orbit'};
+  };
+</script>
+</html>

@@ -4,7 +4,7 @@ The first integration point is native intent recognition. An adapter sees the go
 
 ## Check for changes
 
-Run `python3 -I scripts/skydive/check.py upstream` to compare twenty public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
+Run `python3 -I scripts/skydive/check.py upstream` to compare 22 public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
 
 | Source | What to review |
 | --- | --- |
@@ -28,6 +28,14 @@ For entries with a release, the checker compares stable vMAJOR.MINOR.PATCH tags 
 The December 17 review found no measured local planner in Freefall's [comparison](https://github.com/walidboulanouar/freefall/blob/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a/BENCHMARKS.md). Never substitute a hosted model for a missing local score. Retain the configured helper and compare new backends on the same local tasks before offering a different default. DiveSky's updated phrase handling informed the English and Dutch parser. ThinkFlowLab's confirmation messages and Open Skydive's input monitor assume an interactive foreground client. Godspeed keeps the existing background guard and accepts cancellation from the owning session. The Nexting benchmark separates judging from execution. The session tests observe the child cancellation and later browser dispatch independently.
 
 Run `swift test -j 4 --filter LocalCommandTests` for spoken navigation and evidence limits. Use `python3 -B -m unittest scripts.tests.test_workflow_session scripts.tests.test_installed_proxy_workflows` for interruption. The installed proxy tests require a compatible local launcher. These checks complement the switch bank below.
+
+## Using saved task history
+
+Run `python3 -IB scripts/skydive/workload.py --archive /path/to/private/snapshots --check` for a local count and a synthetic regression run. Existing backup names use `skydive-YYYY-MM-DD-HHMMSS.sqlite3` or the earlier minute-only form. A separate `--out` path creates one new owner-only file. It never overwrites. The history reader uses immutable SQLite, supports both task table names, and refuses pending journals, changed snapshots or malformed data. No keys or encrypted content are read.
+
+The report keeps typed requests, model-written spoken summaries and unknown sources separate. First verbs provide broad demand counts. Mixed and unrecognized inputs remain separate. Only the order of predefined synthetic checks varies. Every check runs even if its family is absent. The report contains no task text, names, identifiers, paths, or instructions. These are priorities for fixtures. Success still needs an independent target observation. The [local command guide](../../docs/local-commands.md) covers the operating path.
+
+[TerpPilot](https://github.com/OnlyTerp/TerpPilot/blob/a482748176e691bb727a7886c1974471ef922bd9/docs/DRAW.md) separates marks and diagrams. [OpenSkydive](https://github.com/Mars-CRM-Agent/OpenSkydive/blob/4d6dbb2b94a933638383bc9f14d51dbb67f5892a/src/agent/stopwait.js) distinguishes a stop request from completed cancellation. The two new pins mark the start of change tracking. No downloaded code runs in Godspeed.
 
 ## Offline comparison
 

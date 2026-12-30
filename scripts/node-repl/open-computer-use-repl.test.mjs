@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { JsonLinePeer, PersistentJavaScriptSession, WorkerJavaScriptSession, parseListApps, toolDefinitions, computerUseGuidance, virtualDisplayEnabled } from "./open-computer-use-repl.mjs";
 
 function textResult(text, isError = false, image) {
@@ -624,4 +629,111 @@ test("startup guidance stays brief and the full API remains available on demand"
   assert.ok(!again.content.some(item => item._meta?.id === "cua.core"));
   const requested = await session.run("await cua.rewriteDocumentation();");
   assert.equal(requested.content.find(item => item._meta?.id === "cua.core")?.text, computerUseGuidance());
+});
+
+for (const Session of [PersistentJavaScriptSession, WorkerJavaScriptSession]) {
+  test(`${Session.name} keeps its bindings when a script reports that something else timed out`, async t => {
+    const session = new Session({ native: mockNative() });
+    t.after(() => session.close?.());
+    await session.run("var kept = 7;", 5_000);
+    const failed = await session.run("throw new Error('waiting for the page timed out');", 5_000);
+    assert.equal(failed.isError, true);
+    const after = await session.run("nodeRepl.write(kept);", 5_000);
+    assert.equal(after.content.at(-1).text, "7");
+  });
+}
+
+for (const code of [0, 3]) {
+  test(`a script that ends its own kernel with code ${code} gets an answer and the next call works`, async t => {
+    const native = mockNative();
+    let ended = 0;
+    native.endSession = () => { ended += 1; };
+    const session = new WorkerJavaScriptSession({ native });
+    t.after(() => session.close());
+    const died = await session.run(`(await import("node:process")).default.exit(${code});`, 5_000);
+    assert.equal(died.isError, true);
+    assert.match(died.content.at(-1).text, new RegExp(`exited with code ${code}`));
+    assert.equal(ended, 1);
+    const next = await session.run("nodeRepl.write('back');", 5_000);
+    assert.equal(next.content.at(-1).text, "back");
+  });
+}
+
+// The whole server against a stand-in driver that writes every line it reads to a file.
+function startServer(t) {
+  const folder = mkdtempSync(path.join(tmpdir(), "ocu-repl-"));
+  const log = path.join(folder, "driver.log");
+  const driver = `
+    const fs = require("node:fs"); let buffer = "";
+    process.stdin.setEncoding("utf8"); process.stdin.on("data", chunk => { buffer += chunk;
+      for (;;) { const end = buffer.indexOf("\\n"); if (end < 0) break;
+        const request = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
+        fs.appendFileSync(process.argv[1], (request.params?.name ?? request.method) + "\\n");
+        if (request.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [{ type: "text", text: "ok" }] } }) + "\\n"); } });`;
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./open-computer-use-repl.mjs", import.meta.url)), "--", process.execPath, "-e", driver, log], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => { child.kill("SIGKILL"); rmSync(folder, { recursive: true, force: true }); });
+  const replies = [], watchers = new Set();
+  let buffer = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", chunk => {
+    buffer += chunk;
+    for (;;) {
+      const end = buffer.indexOf("\n"); if (end < 0) break;
+      replies.push(JSON.parse(buffer.slice(0, end))); buffer = buffer.slice(end + 1);
+      for (const watcher of [...watchers]) watcher();
+    }
+  });
+  return {
+    replies,
+    seen: () => readFileSync(log, "utf8").split("\n"),
+    send: message => child.stdin.write(`${typeof message === "string" ? message : JSON.stringify({ jsonrpc: "2.0", ...message })}\n`),
+    js: (id, code) => ({ id, method: "tools/call", params: { name: "js", arguments: { code, timeout_ms: 20_000 } } }),
+    answer: id => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no answer to ${id}`)), 6_000);
+      const look = () => {
+        const found = replies.find(reply => reply.id === id);
+        if (found) { clearTimeout(timer); watchers.delete(look); resolve(found); }
+      };
+      watchers.add(look); look();
+    }),
+  };
+}
+
+const LOOP = "var app = cua.app('Text'); for (;;) { await app.typeText('x'); await new Promise(resolve => setTimeout(resolve, 10)); }";
+
+test("the end of a turn stops the running script and drops the calls behind it", async t => {
+  const server = startServer(t);
+  server.send(server.js(1, "nodeRepl.write('ready');"));
+  await server.answer(1);
+  server.send(server.js(2, LOOP));
+  server.send(server.js(3, "await cua.app('Text').click(5);"));
+  while (!server.seen().includes("type_text")) await new Promise(resolve => setTimeout(resolve, 20));
+  server.send({ method: "notifications/turn-ended" });
+  assert.match((await server.answer(2)).result.content.at(-1).text, /The turn ended; session reset/);
+  assert.match((await server.answer(3)).result.content.at(-1).text, /before this call started/);
+  server.send(server.js(4, "nodeRepl.write('fresh');"));
+  assert.equal((await server.answer(4)).result.content.at(-1).text, "fresh");
+  assert.equal(server.seen().includes("click"), false);
+});
+
+test("a cancelled call stops, gets no answer, and leaves the next call working", async t => {
+  const server = startServer(t);
+  server.send(server.js(1, LOOP));
+  server.send(server.js(2, "await cua.app('Text').click(5);"));
+  server.send(server.js(3, "nodeRepl.write('fresh');"));
+  while (!server.replies.length && !server.started) {
+    try { server.started = server.seen().includes("type_text"); } catch {}
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  server.send({ method: "notifications/cancelled", params: { requestId: 2 } });
+  server.send({ method: "notifications/cancelled", params: { requestId: 1 } });
+  assert.equal((await server.answer(3)).result.content.at(-1).text, "fresh");
+  assert.deepEqual(server.replies.map(reply => reply.id), [3]);
+  assert.equal(server.seen().includes("click"), false);
+});
+
+test("the server answers a line that is not a request object", async t => {
+  const server = startServer(t);
+  server.send("null");
+  assert.equal((await server.answer(null)).error.code, -32600);
 });

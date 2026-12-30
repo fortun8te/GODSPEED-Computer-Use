@@ -1,5 +1,5 @@
 import re
-import json, subprocess, sys, threading, time, select, random
+import json, os, subprocess, sys, threading, time, select, random
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
@@ -97,7 +97,7 @@ def best(b):
     return bestd
 
 # --- MCP client over the installed proxy ---
-p=subprocess.Popen(['/usr/bin/python3','/Users/michael/bin/cua-bg-proxy.py','/Applications/GODSPEED.app/Contents/MacOS/OpenComputerUse','mcp'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,start_new_session=True)
+p=subprocess.Popen(['/usr/bin/python3',os.path.expanduser('~/bin/cua-bg-proxy.py'),'/Applications/GODSPEED.app/Contents/MacOS/OpenComputerUse','mcp'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,start_new_session=True)
 _id=0
 def send(o): p.stdin.write(json.dumps(o)+'\n'); p.stdin.flush()
 def call(method,params):

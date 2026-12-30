@@ -13,12 +13,16 @@ Off: GODSPEED_APP_NOTES=0.
 import collections
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
 DIRECTORY = Path.home() / ".godspeed/apps"
 LIMIT = 1400
+_PRIVATE = re.compile(r"(?i)\b(?:api[ _-]?key|access[ _-]?token|refresh[ _-]?token|private[ _-]?key|"
+                      r"client[ _-]?secret|bearer)\b|\b(?:password|passcode|wachtwoord)\s*(?:[:=]|\bis\b)|"
+                      r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{8,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}")
 
 
 def _name(value):
@@ -26,12 +30,16 @@ def _name(value):
 
 
 def parse(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
+        raise ValueError("unsafe note")
     first, _, body = path.read_text(encoding="utf-8").partition("\n")
     if not first.startswith("apps:"):
         raise ValueError("first line must be 'apps: name, bundle.id'")
     names = [_name(part) for part in first[5:].split(",") if _name(part)]
     if not names or not body.strip():
         raise ValueError("names or notes are missing")
+    if _PRIVATE.search(body) or _PRIVATE.search(first):
+        raise ValueError("private content or unsafe note")
     if len(body.strip()) > LIMIT:
         raise ValueError(f"notes are over {LIMIT} characters")
     return names, body.strip()
@@ -66,7 +74,7 @@ class AppNotes:
             hit = find(app, self.directory)
         except Exception:  # advice must never break a tool result
             return None
-        if not hit or hit[0] in self.told:
+        if not hit or hit[0] in self.told or _PRIVATE.search(hit[1]):
             return None
         self.told.add(hit[0])
         return (f"[Godspeed notes for {hit[0]}, learned in earlier runs, shown once. "

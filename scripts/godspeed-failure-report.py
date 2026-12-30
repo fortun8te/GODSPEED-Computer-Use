@@ -35,6 +35,8 @@ def main() -> None:
                     row = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(row, dict):
+                    continue
                 if row.get("event") != "tool_call" or row.get("timestamp", "") < args.since:
                     continue
                 total += 1
@@ -52,7 +54,7 @@ def main() -> None:
                     group["example"] = {"message": message[:400], "arguments": detail.get("arguments")}
 
     print(f"{failures} failures in {total} calls" + (f" since {args.since}" if args.since else ""))
-    ranked = sorted(groups.items(), key=lambda item: (-item[1]["count"], item[1]["last"]))
+    ranked = sorted(groups.items(), key=lambda item: (item[1]["count"], item[1]["last"]), reverse=True)
     for (tool, code, cause), group in ranked[: args.top]:
         print(f"\n{group['count']:>4}x  {tool}  [{code}]  last {group['last'][:16]}  slowest {group['slow_ms']:.0f} ms")
         if cause:

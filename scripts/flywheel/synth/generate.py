@@ -24,7 +24,6 @@ LABEL_VARIANTS = {
     "done": ("done",),
     "stuck": ("stuck",),
 }
-HELDOUT = {"export", "schedule", "library", "accessibility"}
 
 
 def make_row(family, variant, number):

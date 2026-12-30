@@ -1,5 +1,7 @@
 # Optional Ardia adapter
 
+Use [local commands and smaller observations](../../docs/local-commands.md) for checked repeat reads, drawing, playback, and offline SVG export. Keep the adjacent godspeed_surface.py file with godspeed_ardia.py. The adapter checks the legacy control file or a private Ardia socket and working CLI handshake. A disabled controller stays disabled. Grouped snapshots and pen commands use a bounded, request-scoped Ardia stdio channel. A standalone screenshot requires the same owned document and no detected sensitive form or uninspected visible frame before and after capture.
+
 The Mac proxy can import `godspeed_ardia` to run browser work in an owned Ardia background session. This module is separate from the app's built-in Chrome bridge. It requires the Ardia CLI and an open Ardia instance with local control enabled.
 
 The module exposes `handle(arguments)` for a single action, `handle_batch(arguments)` for an ordered browser stage, and `close_session()` for cleanup. `handle_batch(arguments, validate_only=True)` checks whether a stage can be planned before a mixed workflow starts. The module checks explicit tab IDs against session ownership before using them.

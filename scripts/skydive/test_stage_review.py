@@ -55,6 +55,22 @@ class StageReviewTests(unittest.TestCase):
             ok, moved = stage_review.stage(Path(tmp), fetch, 'z/w unchanged\n', manifest)
             self.assertEqual((ok, moved), (True, False))
 
+    def test_one_unreachable_project_does_not_stop_the_others(self):
+        def flaky(path):
+            if path.startswith('repos/o/r') or 'b.md' in path:
+                raise OSError('offline')
+            return fetch(path)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            ok, moved = stage_review.stage(out, flaky, UPSTREAM, {'repo': 'o/r', 'license': 'MIT', 'recipes': []})
+            self.assertEqual((ok, moved), (False, True))
+            self.assertTrue((out / 'projects/x__y/new__src__a.py').exists())
+            self.assertIn('check failed', (out / 'SUMMARY.txt').read_text())
+
+    def test_a_file_github_does_not_send_is_named_as_too_large(self):
+        data = stage_review.content(lambda _: {'encoding': 'none', 'content': ''}, 'x/y', 'big.bin', A)
+        self.assertIn(b'larger', data)
+
     def test_unsafe_names_are_flattened(self):
         self.assertEqual(stage_review.safe('../a b/c.rs'), '..__a__b__c.rs')
         self.assertNotIn('/', stage_review.safe('x/../../y'))

@@ -732,7 +732,7 @@ def learning_label(row):
         return "done"
     if row.get("done_when") == "unmet":
         return "look_again"
-    if row.get("done_when") is None and row.get("delivery_state") == "delivered":
+    if row.get("done_when") is None and row.get("delivery_state") in ("acknowledged", "verified"):
         return "act"
     return None
 
@@ -1006,7 +1006,7 @@ def mine_command(args):
     with destination.open("x", encoding="utf-8") as handle:
         handle.write(json.dumps(candidates, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     print(json.dumps({"candidates": len(candidates), "min_support": args.min_support, "dropped": dropped,
-                      "all_unverified": True}, indent=2, sort_keys=True))
+                      "verified": sum(item["verified"] for item in candidates)}, indent=2, sort_keys=True))
 
 
 def main():

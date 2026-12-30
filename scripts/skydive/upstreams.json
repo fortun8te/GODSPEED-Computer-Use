@@ -171,5 +171,24 @@
       "src/skydive_agent/context/memory.py",
       "src/skydive_agent/audio/asr.py"
     ]
+  },
+  "OnlyTerp/TerpPilot": {
+    "commit": "a482748176e691bb727a7886c1974471ef922bd9",
+    "license": "Apache-2.0",
+    "review": [
+      "docs/DRAW.md",
+      "src/draw.py",
+      "src/strokes.py",
+      "mac/Sources/TerpCore/Knacks/Shortcuts.swift"
+    ]
+  },
+  "Mars-CRM-Agent/OpenSkydive": {
+    "commit": "4d6dbb2b94a933638383bc9f14d51dbb67f5892a",
+    "license": "MIT",
+    "review": [
+      "src/point/screen-draw.js",
+      "src/agent/stopwait.js",
+      "app/Sources/OpenSkydive/BrowserControl.swift"
+    ]
   }
 }

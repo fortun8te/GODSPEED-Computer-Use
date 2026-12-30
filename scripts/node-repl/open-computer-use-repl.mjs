@@ -653,6 +653,8 @@ export function createCuaApi(native, activeOutput) {
   return Object.freeze(api);
 }
 
+const timeoutMessage = timeoutMs => `js execution timed out after ${timeoutMs} ms; session reset. Inspect the target before retrying any action that may have been sent.`;
+
 export class PersistentJavaScriptSession {
   constructor({ native }) {
     this.native = native;
@@ -743,6 +745,7 @@ export class PersistentJavaScriptSession {
     this.active = active;
     this.requestMeta = requestMeta;
     let timer;
+    let expired = false;
     const enforceTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0;
     try {
       const evaluation = new Promise((resolve, reject) => {
@@ -750,13 +753,14 @@ export class PersistentJavaScriptSession {
         evaluationOwner.run(active, () => this.repl.eval(code, this.repl.context, "open-computer-use-repl", (error, result) => error ? reject(error) : resolve(result)));
       });
       const value = enforceTimeout
-        ? await Promise.race([evaluation, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`js execution timed out after ${timeoutMs} ms; session reset. Inspect the target before retrying any action that may have been sent.`)), timeoutMs); })])
+        ? await Promise.race([evaluation, new Promise((_, reject) => { timer = setTimeout(() => { expired = true; reject(new Error(timeoutMessage(timeoutMs))); }, timeoutMs); })])
         : await evaluation;
       if (content.length === 0) content.push({ type: "text", text: "(no output)" });
       return { content, isError: false };
     } catch (error) {
       const message = asError(error).message;
-      if (message.includes("timed out")) this.reset();
+      // Only this call's own time limit ends the session. A script may well report that something else timed out.
+      if (expired) this.reset();
       content.push({ type: "text", text: `Error: ${message}` });
       return { content, isError: true };
     } finally {
@@ -784,14 +788,32 @@ export class WorkerJavaScriptSession {
     const worker = new Worker(new URL("./open-computer-use-kernel.mjs", import.meta.url));
     this.worker = worker;
     worker.on("message", message => void this.#onMessage(worker, message));
-    worker.on("error", error => {
-      if (this.worker === worker && !this.invalidatedWorkers.has(worker)) {
-        this.invalidatedWorkers.add(worker);
-        this.native.endSession?.();
-      }
-      this.#failWorker(worker, error);
-    });
-    worker.on("exit", code => { if (code !== 0) this.#failWorker(worker, new Error(`JavaScript kernel exited with code ${code}`)); });
+    worker.on("error", error => this.#lose(worker, error));
+    // A script can end its own kernel, also with code 0.
+    worker.on("exit", code => this.#lose(worker, new Error(`JavaScript kernel exited with code ${code}; session reset. Inspect the target before retrying any action that may have been sent.`)));
+  }
+
+  // The kernel died by itself. The next run starts a new one, so a kernel that cannot start does not loop.
+  #lose(worker, error) {
+    if (this.worker !== worker || this.invalidatedWorkers.has(worker)) return;
+    this.#invalidate(worker, error);
+    this.worker = null;
+  }
+
+  #invalidate(worker, error) {
+    this.invalidatedWorkers.add(worker);
+    this.native.endSession?.();
+    this.#failWorker(worker, error);
+  }
+
+  // Ends the running script at once and leaves a fresh kernel. False when nothing was running.
+  interrupt(reason) {
+    const worker = this.worker;
+    if (!worker || this.closed || ![...this.pending.values()].some(pending => pending.worker === worker)) return false;
+    this.worker = null;
+    this.#invalidate(worker, new Error(`${reason}; session reset. Inspect the target before retrying any action that may have been sent.`));
+    void worker.terminate();
+    return true;
   }
 
   async #onMessage(worker, message) {
@@ -851,18 +873,17 @@ export class WorkerJavaScriptSession {
 
   async reset() {
     const old = this.worker;
-    this.invalidatedWorkers.add(old);
-    this.native.endSession?.();
-    this.#failWorker(old, new Error("JavaScript session reset"));
+    if (!old) { this.native.endSession?.(); return; }
+    this.#invalidate(old, new Error("JavaScript session reset"));
     await old.terminate();
     if (this.worker === old) this.#start();
   }
 
   async close() {
     const old = this.worker;
-    this.invalidatedWorkers.add(old);
-    this.native.endSession?.();
-    this.#failWorker(old, new Error("JavaScript session closed"));
+    this.closed = true;
+    if (!old) { this.native.endSession?.(); return; }
+    this.#invalidate(old, new Error("JavaScript session closed"));
     await old.terminate();
   }
 
@@ -873,6 +894,8 @@ export class WorkerJavaScriptSession {
   }
 
   #run(code, timeoutMs, requestMeta) {
+    if (this.closed) return Promise.resolve({ content: [{ type: "text", text: "Error: JavaScript session closed" }], isError: true });
+    if (!this.worker) this.#start();
     const id = this.nextId++;
     return new Promise(resolve => {
       const worker = this.worker;
@@ -884,7 +907,7 @@ export class WorkerJavaScriptSession {
         this.native.endSession?.();
         await worker.terminate();
         if (this.worker === worker) this.#start();
-        resolve({ content: [{ type: "text", text: `Error: js execution timed out after ${timeoutMs} ms; session reset. Inspect the target before retrying any action that may have been sent.` }], isError: true });
+        resolve({ content: [{ type: "text", text: `Error: ${timeoutMessage(timeoutMs)}` }], isError: true });
       }, timeoutMs);
       this.pending.set(id, { resolve, timer, worker, deadline: performance.now() + timeoutMs });
       worker.postMessage({ type: "exec", id, code, timeoutMs, requestMeta });
@@ -927,29 +950,54 @@ export async function runServer({ command, args }) {
       if (newline < 0) break;
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
-      if (line) requestQueue = requestQueue.then(() => handle(line)).catch(error => console.error(asError(error).message));
+      if (line) receive(line);
     }
   });
-  async function handle(line) {
+  // Calls still waiting or running, by request id. A dropped call sends no more input.
+  const waiting = new Map();
+  // Requests run one at a time. Notifications are read at once: a stop that waits behind the script it should stop is no stop.
+  function receive(line) {
     let request;
-    try { request = JSON.parse(line); } catch { return send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid JSON-RPC payload" } }); }
-    const { id, method, params = {} } = request;
+    try { request = JSON.parse(line); } catch { return reply({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid JSON-RPC payload" } }); }
+    if (!isPlainObject(request)) return reply({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Expected one JSON-RPC request object" } });
+    const { id, method } = request;
+    const params = request.params ?? {};
     if (id === undefined) {
-      if (method === "notifications/turn-ended") { native.notify(method, params); native.endSession(); }
+      if (method === "notifications/turn-ended") {
+        for (const call of waiting.values()) call.dropped = "The turn ended";
+        native.notify(method, params);
+        if (!session.interrupt("The turn ended")) native.endSession();
+      } else if (method === "notifications/cancelled") {
+        const call = waiting.get(params.requestId);
+        if (!call) return;
+        call.dropped = "The call was cancelled";
+        call.silent = true; // MCP: a cancelled request gets no answer
+        if (call.running) session.interrupt(call.dropped);
+      }
       return;
     }
+    const call = {};
+    waiting.set(id, call);
+    requestQueue = requestQueue.then(() => handle(id, method, params, request._meta, call))
+      .catch(error => console.error(asError(error).message))
+      .finally(() => { if (waiting.get(id) === call) waiting.delete(id); });
+  }
+  async function handle(id, method, params, meta, call) {
+    const send = message => { if (!call.silent) reply(message); };
     try {
       if (method === "initialize") return send({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "open-computer-use-repl", version: "1" }, instructions: SERVER_INSTRUCTIONS } });
       if (method === "ping") return send({ jsonrpc: "2.0", id, result: {} });
       if (method === "tools/list") return send({ jsonrpc: "2.0", id, result: { tools: toolDefinitions() } });
       if (method === "tools/call") {
+        if (call.dropped) return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Error: ${call.dropped} before this call started. Nothing was sent.` }], isError: true } });
         if (params.name === "js_reset") { await session.reset(); return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Open Computer Use JavaScript session reset" }], isError: false } }); }
         if (params.name === "js") {
           const requestedTimeoutMs = params.arguments?.timeout_ms;
           const timeoutMs = Number.isInteger(requestedTimeoutMs) && requestedTimeoutMs > 0
             ? Math.min(requestedTimeoutMs, MAX_TIMEOUT_MS)
             : DEFAULT_TIMEOUT_MS;
-          const result = await session.run(params.arguments?.code, timeoutMs, request._meta ?? {});
+          call.running = true;
+          const result = await session.run(params.arguments?.code, timeoutMs, meta ?? {});
           return send({ jsonrpc: "2.0", id, result });
         }
         throw new Error(`Unsupported tool: ${params.name}`);
@@ -959,7 +1007,7 @@ export async function runServer({ command, args }) {
       send({ jsonrpc: "2.0", id, error: { code: -32603, message: asError(error).message } });
     }
   }
-  function send(message) { process.stdout.write(`${JSON.stringify(message)}\n`); }
+  function reply(message) { process.stdout.write(`${JSON.stringify(message)}\n`); }
   let shuttingDown;
   const shutdown = () => {
     if (!shuttingDown) shuttingDown = session.close().finally(() => native.close());

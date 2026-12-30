@@ -149,6 +149,26 @@ class CaptureTests(unittest.TestCase):
                     self.assertIn("Keeper", rows[0]["visible_state"])
                     self.assertTrue(rows[2]["content_omitted"])
 
+    def test_every_step_spelling_the_driver_reads_suspends_content(self):
+        typed = [
+            {"steps": [{"type_text": {"text": "x"}}]}, {"steps": [{"type_text": "x"}]}, {"steps": [{"type": "x"}]},
+            {"steps": [{"tool": "type_text", "args": {"text": "x"}}]},
+            {"steps": [{"name": "set_value", "arguments": {"label": "Name", "value": "x"}}]},
+            {"steps": [{"tool": "batch", "steps": [{"tool": "type_text", "text": "x"}]}]},
+            {"actions": [{"tool": "type_text", "text": "x"}]}, {"steps": '[{"tool":"type_text","text":"x"}]'},
+            {"steps": [{"tool": "click", "label": "Next"}] * 1200 + [{"tool": "type_text", "text": "x"}]},
+            {"steps": [{"tool": "press_key", "args": {"key": "a"}}]},
+        ]
+        for args in typed:
+            capture = module.ObservationCapture("/nonexistent", metadata_only=False)
+            capture.remember_inputs("batch", args)
+            self.assertTrue(capture.content_suspended, str(args)[:80])
+        capture = module.ObservationCapture("/nonexistent", metadata_only=False)
+        capture.remember_inputs("batch", {"steps": [
+            {"tool": "click", "label": "Next"}, {"tool": "press_key", "key": "enter"},
+            {"tool": "wait_for", "text": "Ready"}, {"tool": "scroll", "args": {"direction": "down"}}]})
+        self.assertFalse(capture.content_suspended)
+
     def test_browser_and_symbol_key_inputs_suspend_directly(self):
         with tempfile.TemporaryDirectory() as tmp:
             capture = module.ObservationCapture(tmp, metadata_only=False)
@@ -160,6 +180,13 @@ class CaptureTests(unittest.TestCase):
             capture = module.ObservationCapture(tmp, metadata_only=False)
             capture.remember_inputs("press_key", {"key": "enter"})
             self.assertFalse(capture.content_suspended)
+
+    def test_static_token_and_mail_never_enter_the_training_view(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = module.ObservationCapture(tmp, metadata_only=False)
+            self.assertIsNone(capture.filtered_state("App=x\nWindow: test\n1 text Access token fixture-demo-1234"))
+            masked = capture.filtered_state("App=x\nWindow: test\n1 text private@example.test")
+            self.assertNotIn("private@", str(masked))
 
     def test_static_jwt_and_passphrase_are_suppressed_without_input(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -18,6 +18,8 @@ class BrowserRuntime(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("adapter", ADAPTER)
         self.api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.api)
+        # These tests simulate the CLI and use no browser. The privacy probe has dedicated tests.
+        self.api._capture_guard = lambda origin, full: (origin, 1)
         self.api.ardia_ready = lambda: True
         self.api._owned_tabs = lambda: {"t2"}
         self.executions = []
@@ -53,6 +55,30 @@ class BrowserRuntime(unittest.TestCase):
         self.assertEqual(self.executions, [["read-urls", "https://example.test/items"]])
         self.api._session_tabs = lambda: self.api._owned_rows([owned])
         self.assertFalse(self.api.handle(peek)["isError"])
+
+    def test_a_batch_that_opens_its_own_tab_ends_the_lost_selection(self):
+        click = {"action":"click", "label":"Next"}
+        opening = {"steps":[{"action":"open", "url":"https://example.test"}, click]}
+        original = self.api._run
+
+        def run(argv, timeout=36, *, stdin=None):
+            if argv[0] != "batch":
+                return original(argv, timeout, stdin=stdin)
+            commands = [json.loads(line) for line in (argv[3:] if stdin is None else stdin.splitlines())]
+            return 0, json.dumps([{"success":True, "result":{"tabId":"t2", "openedBySession":True}
+                                   if command[:2] == ["tab", "new"] else {}} for command in commands])
+        self.api._run = run
+        self.api._opened["lost_selection"] = True
+        self.assertTrue(self.api.handle_batch({"steps":[click]})["isError"])
+        reply = self.api.handle_batch(opening)
+        self.assertFalse(reply["isError"], reply)
+        self.assertNotIn("lost_selection", self.api._opened)
+        self.assertFalse(self.api.handle_batch({"steps":[click]})["isError"])
+        # A plan that closes its tab leaves nothing chosen.
+        self.api._opened["lost_selection"] = True
+        self.api._selected_tab_id = lambda: 2
+        self.api.handle_batch({"steps":opening["steps"] + [{"action":"close_tab"}]})
+        self.assertIn("lost_selection", self.api._opened)
 
     def test_visibility_options_never_reach_single_or_batched_browser_commands(self):
         for bad in [{"action":"type","text":"--show"},
@@ -1226,6 +1252,7 @@ class BrowserRuntime(unittest.TestCase):
                         if argv[0] == "screenshot":
                             path = Path(argv[1])
                             paths.append(path)
+                            self.assertEqual((path.suffix,argv[argv.index("--screenshot-format")+1]),(".jpg","jpeg"))
                             path.write_bytes(b"\xff\xd8\xffsynthetic-container\xff\xd9")
                             selected[:] = after
                         return 0,"ok"

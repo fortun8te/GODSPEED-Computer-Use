@@ -15,7 +15,7 @@ spec.loader.exec_module(f)
 
 def step(tool, label, role="AXButton", n=None, done=None, run="run-a", app="Notes", **extra):
     row = {"kind": "step", "ts": "2026-11-20T09:00:00.000Z", "run_id": run, "app": app, "tool": tool,
-           "target_role": role, "delivery_state": "delivered", "done_when": done, **extra}
+           "target_role": role, "delivery_state": "acknowledged", "done_when": done, **extra}
     if label is not None:
         row["target_label"] = label
     if n is not None:
