@@ -37,9 +37,9 @@
     ]
   },
   "walidboulanouar/freefall": {
-    "commit": "8fc22dd0255aebf05d1aa777dd2920ebdcdd472a",
+    "commit": "fa158a33c32015ba89e0bc81e23e38678ca09824",
     "license": "MIT",
-    "release": "v0.3.0",
+    "release": "v0.6.0",
     "review": [
       "src/freefall/instant.py",
       "src/freefall/first_model.py",
@@ -61,8 +61,11 @@
     "commit": "2afa50dc61564ebc4ea2c7cdb273303c52044c7b",
     "license": "MIT",
     "review": [
-      "libs/python/agent/cua_agent/adapters/models/generic.py",
-      "libs/python/agent/benchmarks/models/base.py"
+      "libs/cua-driver/rust/crates/platform-macos/src/os/observe.rs",
+      "libs/cua-driver/rust/crates/platform-macos/src/element_effect.rs",
+      "libs/cua-driver/rust/crates/platform-macos/src/os/refuse.rs",
+      "libs/cua-driver/rust/crates/platform-macos/src/os/timing.rs",
+      "libs/cua-driver/rust/crates/platform-macos/src/permissions/gate.rs"
     ]
   },
   "mediar-ai/terminator": {
@@ -71,14 +74,6 @@
     "review": [
       "crates/terminator/src/locator.rs",
       "crates/terminator/src/selector.rs"
-    ]
-  },
-  "Valen-Team/open-skydive": {
-    "commit": "7766f6ec4388cb014bdf62088552ba099be21a4d",
-    "license": "Apache-2.0",
-    "review": [
-      "desktop/vision.mjs",
-      "desktop/dual-brain.mjs"
     ]
   },
   "nafisfaysal/OpenSkydive": {
@@ -189,6 +184,144 @@
       "src/point/screen-draw.js",
       "src/agent/stopwait.js",
       "app/Sources/OpenSkydive/BrowserControl.swift"
+    ]
+  },
+  "castor639/airglide": {
+    "commit": "bcf369ae420cce96260c71ec3f9ee6dd64bc7592",
+    "license": "MIT",
+    "review": [
+      "Sources/Airglide/Interruption.swift",
+      "Sources/Airglide/RecoveryPolicy.swift",
+      "Sources/Airglide/RequestReport.swift"
+    ]
+  },
+  "approximatelabs/OpenSkydive": {
+    "commit": "2f2d22dba34b67c223f39684430e4adb90030dfb",
+    "license": "Apache-2.0",
+    "review": [
+      "macos/Sources/SkydiveCore/Session.swift",
+      "macos/Sources/SkydiveMac/HumanInputMonitor.swift",
+      "openskydive/runner.py"
+    ]
+  },
+  "Nexting-ai/open-skydive": {
+    "commit": "a18c810c3d083f09224dac0765cf5818c19d8714",
+    "license": "MIT",
+    "review": [
+      "Runtime/observation-queue.ts",
+      "Runtime/action-journal.ts",
+      "Sources/AssistantCore/SpeechRevisions.swift"
+    ]
+  },
+  "ReallyFloppyPenguin/UltraDive": {
+    "commit": "5ee7cd4aef922a53fca04a4807b453a8cc050567",
+    "license": "MIT",
+    "review": [
+      "ultradive/capture.py",
+      "ultradive/guard.py"
+    ]
+  },
+  "omerdeb/skydive-linux": {
+    "commit": "7a87defcdddc06da2350c4d46c9427b9abeb6c39",
+    "license": "Apache-2.0",
+    "review": [
+      "src/fast.rs",
+      "src/decide.rs",
+      "src/voice.rs"
+    ]
+  },
+  "Open-Dev-Society/OpenSkydive": {
+    "commit": "2f16166f40aa7283bb6f7be32c90c234ffc49213",
+    "license": "AGPL-3.0",
+    "review": [
+      "Sources/Intent.swift",
+      "Sources/Planner.swift"
+    ]
+  },
+  "UllrAI/OpenSkydive": {
+    "commit": "09900683d34fb2913fc0a3d9b04d9d939b16a1c1",
+    "license": "Apache-2.0",
+    "review": [
+      "Sources/OpenSkydive/Intent.swift",
+      "Sources/OpenSkydive/Session.swift",
+      "Sources/OpenSkydive/SensitiveApps.swift"
+    ]
+  },
+  "aryamthecodebreaker/openskydive": {
+    "commit": "d0265a144d23eec256ed57cc7237dae50ae1f258",
+    "license": "MIT",
+    "review": [
+      "apps/desktop/electron/safety-guard.ts",
+      "apps/desktop/electron/input-controller.ts",
+      "apps/desktop/electron/providers/ollama-provider.ts"
+    ]
+  },
+  "Valen-Team/Valen-Skydive": {
+    "commit": "8a688622415578dbceab9693b37a0c119ae222e1",
+    "license": "Apache-2.0",
+    "review": [
+      "desktop/vision.mjs",
+      "src/fast.mjs",
+      "src/shortcuts.mjs"
+    ]
+  },
+  "GeekLuffy/ZeroDrag": {
+    "commit": "82e19266c83b38181d0fb6ddc69350f1ccbb1152",
+    "license": "MIT",
+    "review": [
+      "crates/zerodrag-core/src/fast_path.rs",
+      "crates/zerodrag-core/src/safety.rs",
+      "crates/zerodrag-app/src/planner.rs"
+    ]
+  },
+  "ml-rust/gliderun": {
+    "commit": "9cccb3065335f68561d3b1fd2ae171ebf7061179",
+    "license": "Apache-2.0",
+    "review": [
+      "crates/gliderun-core/src/router.rs",
+      "crates/gliderun-core/src/runner/observe.rs",
+      "crates/gliderun-policy/src/safety.rs"
+    ]
+  },
+  "nathanaelguitar/qwen-skydive": {
+    "commit": "8f9ca457586ead30d8644b6c356bbcc60cdbde05",
+    "license": "Apache-2.0",
+    "review": [
+      "Sources/QwenSkydive/ActionExecutor.swift",
+      "Sources/QwenSkydive/InterruptMonitor.swift",
+      "linux/crates/core/src/repeat_guard.rs"
+    ]
+  },
+  "marwanvx/highdive": {
+    "commit": "3024a53ae50b7228916c962797c827f421cc5663",
+    "license": "Apache-2.0",
+    "review": [
+      "crates/cli/src/router.rs",
+      "crates/core/src/desktop_session.rs",
+      "crates/voice/src/live/session.rs"
+    ]
+  },
+  "artur-safonov/skydive-mcp": {
+    "commit": "dfb06d5766641d014645dd33003e935964e33deb",
+    "license": "MIT",
+    "review": [
+      "controller.py",
+      "jobs.py",
+      "idle_client.py"
+    ]
+  },
+  "FluidInference/FluidUse": {
+    "commit": "b51f7adfbade197f0a9c802e34ba8a98cd4ecbc9",
+    "license": "Apache-2.0",
+    "review": [
+      "Benchmarks.md",
+      "Sources/FluidUse/AccessibilityFormDriver.swift",
+      "Sources/FluidUse/FormSchema.swift",
+      "Sources/FluidUse/Verdict/VerdictManager.swift",
+      "Sources/FluidUse/Laya/LayaManager.swift",
+      "Sources/FluidUse/Laya/LayaModelStore.swift",
+      "Sources/FluidUse/D1Omni/D1OmniManager.swift",
+      "Sources/FrontDoorDemo/Engine.swift"
     ]
   }
 }

@@ -90,8 +90,30 @@ def idle_seconds():
 
 
 def screen_locked():
-    out = subprocess.run(["ioreg", "-n", "Root", "-d1", "-a"], capture_output=True).stdout
-    return b"CGSSessionScreenIsLocked" in out
+    try:
+        result = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return (result.returncode != 0 or b"IOConsoleUsers" not in result.stdout
+            or b"CGSSessionScreenIsLocked" in result.stdout)
+
+
+def display_awake():
+    """Observe all online displays. An unattended test must never wake a display."""
+    try:
+        quartz = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        ids = (ctypes.c_uint32 * 32)()
+        count = ctypes.c_uint32()
+        if quartz.CGGetOnlineDisplayList(len(ids), ids, ctypes.byref(count)) != 0 or not 0 < count.value < len(ids):
+            return False
+        return all(i and quartz.CGDisplayIsAsleep(ctypes.c_uint32(i)) == 0 for i in ids[:count.value])
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        return False
+
+
+def require_active_display():
+    if screen_locked() or not display_awake():
+        raise Hold("HOLD: the session is locked or a display is asleep or unavailable")
 
 
 class Hold(SystemExit):
@@ -414,6 +436,9 @@ def quiet_report(analyzer, events, marks):
 
 
 def run(options):
+    check_display = options.sentinel or options.require_awake
+    if check_display:
+        require_active_display()
     bench = load_module("bench", HERE / "godspeed-native-four-task-bench.py")
     analyzer = load_module("godspeed_sentinel", HERE / "godspeed_sentinel.py")
     jobs = [job for job in JOBS if not options.jobs or job.name in options.jobs]
@@ -421,13 +446,12 @@ def run(options):
         root = Path(directory)
         identifier, binary = practice_app(root)
         watcher = compiled(ROOT / "apps/GodspeedSentinel/main.swift", "sentinel") if options.sentinel else None
+        if check_display:
+            require_active_display()
         if options.sentinel:
-            subprocess.run(["caffeinate", "-u", "-t", "2"])  # the screen may be off, that is not a lock
             reason = away(options.idle)
             if reason:
                 raise Hold("HOLD: " + reason)
-            awake = subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
-            stack.callback(awake.terminate)
 
         fixture = subprocess.Popen([str(binary), str(root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         stack.callback(bench.stop_process, fixture, 3)
@@ -455,6 +479,7 @@ def run(options):
 
         sentinel = None
         if watcher:
+            require_active_display()
             sentinel = subprocess.Popen([str(watcher), "--out", str(events), "--duration", "900"],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             stack.callback(lambda: sentinel.poll() is None and sentinel.terminate())
@@ -464,11 +489,15 @@ def run(options):
         rows, serial, stopped, began = [], 0, None, time.monotonic()
         again = 0
         for number in range(options.runs):
+            if check_display:
+                require_active_display()
             queue = [(job, 0) for job in jobs]
             while queue:
                 job, repeats = queue.pop(0)
                 serial += 1
                 # The sentinel holds the keyboard, so the moment a real hand touches the Mac it goes away.
+                if check_display and not display_awake():
+                    raise Hold("HOLD: a display is asleep or unavailable")
                 if sentinel and idle_seconds() < time.monotonic() - began:
                     raise Hold("HOLD: someone came back during the run")
                 (root / "command.new").write_text(json.dumps({"serial": serial}))
@@ -517,6 +546,8 @@ def main(argv=None):
     one.add_argument("--idle", type=float, default=120)
     one.add_argument("--jobs", type=lambda text: text.split(","), default=None)
     one.add_argument("--out", type=Path)
+    one.add_argument("--require-awake", action="store_true",
+                     help="Hold if the session locks or a display sleeps, including post-install smoke checks.")
     one.add_argument("--no-sentinel", dest="sentinel", action="store_false")
     one.add_argument("-v", "--verbose", action="store_true")
     two = commands.add_parser("compare")

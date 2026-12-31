@@ -10,6 +10,8 @@ python3 scripts/godspeed_taskset.py compare before.json after.json
 
 `--driver` takes a `GODSPEED.app` or a `CuaDriver.app`. It may be staged and does not have to be installed. The run uses a private socket, so the installed copy and other agents keep working. Each run gets a new practice app identity, so nothing learned earlier can help.
 
+Unattended measurements require an unlocked Mac and all online displays awake. No display assertions or user-activity signals are used. The updater passes `--require-awake` even for post-install smoke without the sentinel.
+
 ## Jobs
 
 | Job | What has to be true in the window |

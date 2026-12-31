@@ -2,12 +2,15 @@
 
 The first integration point is native intent recognition. An adapter sees the goal and proposes a named switch state, or declines. The host still checks the requested control and desired state, live accessibility identity, current value, target window, permissions, cancellation and readback. The app does not load external files as plugins, run third-party executables or download models. A Swift protocol is an interface, not a sandbox. Only reviewed first-party code belongs in the signed process.
 
+See [the 31 December source review](../../docs/skydive-review-2026-12-31.md) for 13 new projects, useful local techniques and safety constraints.
+
 ## Check for changes
 
-Run `python3 -I scripts/skydive/check.py upstream` to compare 22 public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
+Run `python3 -I scripts/skydive/check.py upstream` to compare 36 public HEADs to [the review manifest](upstreams.json). Exit 0 means no change, 2 prints comparison links for review and 1 means the check failed. This is the only command here that queries upstream repositories. It does not update the manifest. Check licenses, protocol compatibility and the listed paths before advancing a pin.
 
 | Source | What to review |
 | --- | --- |
+| [FluidInference/FluidUse](https://github.com/FluidInference/FluidUse/tree/b51f7adfbade197f0a9c802e34ba8a98cd4ecbc9) | [Local scoring, abstention, field labels and workflow evaluation](../../docs/fluiduse-review.md). Treat the model store and foreground driver as separate approval decisions. |
 | [Valen](https://github.com/Valen-Team/open-skydive) | Review how a click is bound to an observation and how approval expires. |
 | [Nafis](https://github.com/nafisfaysal/OpenSkydive) | Verify local worker revisions, OCR disagreement and cancellation. |
 | [Steelman](https://github.com/Steelman-Labs/open-skydive) | Review plan revisions, stale frame handling and human takeover. |
@@ -78,6 +81,6 @@ Run `python3 -IB scripts/skydive/review.py` to refresh the private review file a
 
 `vendor.json` records, for each recipe Godspeed adapted from Cua Driver, the local Swift files, the upstream commit and the blob hash of every upstream source file. `python3 -I vendor_check.py check` lists recipes whose upstream files changed, were added or removed since the pin, with a compare link (exit 0 none, 2 review, 1 failed). It reads Git metadata only. After a reviewed port, `python3 -I vendor_check.py pin RECIPE COMMIT` advances that recipe's pin in the same commit as the port.
 
-The daily `godspeed-ports` routine runs both checks, drafts worthwhile ports on a local `upstream/` branch in its own worktree, runs the gates there and writes a report under `~/.godspeed/research/upstream/`. Nothing it drafts is merged, pushed, signed or installed without the owner. See `docs/update-policy.md`.
+The command-only `godspeed-upstream-fetch` routine runs daily at 12:20 Amsterdam. It saves changed sources and a separate review-only DISCOVERY.json under the dated inbox. Search results are untrusted metadata. An explicit source review is required before adding any repository to upstreams.json. Run `python3 -IB scripts/skydive/discover.py` for just the discovery summary. No token-spending agent routine is used.
 
 The expanded list covers [Doppio](https://github.com/bigai-nlco/Doppio), [GS1](https://github.com/bigai-nlco/GS1), [Qwen Live Harness](https://github.com/QwenLM/Qwen-Live-Harness), [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive), [Altitude](https://github.com/carbongotfound/altitude), [Opendive](https://github.com/BOT-HARI-01/opendive), [OpenSky](https://github.com/saadkamal/opensky) and [LocalDive](https://github.com/EschatiaLabs/localdive). See the [architecture review](../../docs/fast-paths.md).

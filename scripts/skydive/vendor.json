@@ -24,7 +24,10 @@
       "upstream": {
         "libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs": "1ca42cc682ba77a3ed786ea172928f66ef1841ca",
         "libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs": "1de361d706363872d2e0a0d960f2e18896301415",
-        "libs/cua-driver/rust/crates/platform-macos/src/input/appkit_activation.rs": "8e646f8507596cb97e53d3b55de251664b6594b4"
+        "libs/cua-driver/rust/crates/platform-macos/src/input/appkit_activation.rs": "8e646f8507596cb97e53d3b55de251664b6594b4",
+        "libs/cua-driver/rust/crates/platform-macos/src/os/click.rs": null,
+        "libs/cua-driver/rust/crates/platform-macos/src/os/click/press.rs": null,
+        "libs/cua-driver/rust/crates/platform-macos/src/element_effect.rs": null
       }
     },
     {
@@ -38,7 +41,8 @@
         "libs/cua-driver/rust/crates/platform-macos/src/input/keyboard.rs": "9f9dfa4239008a0cb835231d585b4cdfa874844c",
         "libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs": "17732ff729bda40387a367090c9577d7480e29dc",
         "libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs": "0b32b767c936967a8f61b59f987fa2265024247c",
-        "libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs": "b25e84674419d543d7b96feba451c93db38ec0ac"
+        "libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs": "b25e84674419d543d7b96feba451c93db38ec0ac",
+        "libs/cua-driver/rust/crates/platform-macos/src/os/key.rs": null
       }
     },
     {
@@ -50,7 +54,8 @@
       "commit": "7850821ec859224702479bab8615ec05aa2927be",
       "upstream": {
         "libs/cua-driver/rust/crates/platform-macos/src/windows.rs": "1ab8b81f42374625869641b074ebf9180c7976a1",
-        "libs/cua-driver/rust/crates/platform-macos/src/tools/type_text.rs": "eea27746f84dc6e1a80785f18159451ac949eca8"
+        "libs/cua-driver/rust/crates/platform-macos/src/tools/type_text.rs": "eea27746f84dc6e1a80785f18159451ac949eca8",
+        "libs/cua-driver/rust/crates/platform-macos/src/os/text.rs": null
       }
     },
     {
@@ -59,7 +64,8 @@
       "local": [],
       "commit": "eb0f4453d094d24ab76b2794806592ebb4dbda41",
       "upstream": {
-        "libs/cua-driver/rust/crates/platform-macos/src/browser/electron_js.rs": "cd1a52c3e2a46f4848441212c664aebec84744a4"
+        "libs/cua-driver/rust/crates/platform-macos/src/browser/electron_js.rs": "cd1a52c3e2a46f4848441212c664aebec84744a4",
+        "libs/cua-driver/rust/crates/platform-macos/src/browser/electron.rs": null
       }
     }
   ]

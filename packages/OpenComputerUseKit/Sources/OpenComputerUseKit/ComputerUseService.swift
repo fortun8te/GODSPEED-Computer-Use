@@ -3213,6 +3213,29 @@ public final class ComputerUseService {
         }
     }
 
+    func handoffLinkedField(app: String, windowID: UInt32, name: String) throws
+        -> (index: Int, binding: TargetedAX.LinkedField, value: String)? {
+        guard let snapshot = snapshotsByApp[app.lowercased()], snapshot.observedWindowID == windowID,
+              snapshot.mode == .accessibility, let window = snapshot.windowElement else { return nil }
+        let observedLink = snapshot.elements.values.contains { record in
+            guard SnapshotBuilder.linkedFieldRoles.contains(record.role ?? ""), let field = record.element,
+                  let title = SnapshotBuilder.linkedTitle(of: field, window: window) else { return false }
+            guard HandoffTool.sameLabel(title.name, name) else { return false }
+            // A field with its own matching name already has a direct route.
+            let ownNames = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { stringValue(of: field, attribute: $0) }
+            return !ownNames.contains { HandoffTool.sameLabel($0, name) }
+        }
+        guard observedLink else { return nil }
+        guard DoneCheck.supportsAbsenceCheck(snapshot.treeLines.joined(separator: "\n")),
+              let context = try? SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: windowID, matchingRoot: window),
+              CFEqual(context.windowElement, window), let binding = SnapshotBuilder.linkedField(name, in: context),
+              let record = snapshot.elements.values.first(where: { $0.element.map { CFEqual($0, binding.field.element) } == true }),
+              let value = stringValue(of: binding.field.element, attribute: kAXValueAttribute) else {
+            throw ComputerUseError.notSent("The linked field could not be uniquely verified in the target window.")
+        }
+        return (record.index, binding, value)
+    }
+
     func handoffToggle(app: String, windowID: UInt32, intent: HandoffTool.ToggleIntent) throws
         -> (index: Int, control: NativeControlState) {
         guard let snapshot = snapshotsByApp[app.lowercased()], snapshot.observedWindowID == windowID,
@@ -3224,13 +3247,32 @@ public final class ComputerUseService {
         })
     }
 
+    func handoffSelectedTab(app: String, windowID: UInt32, name: String) throws
+        -> (index: Int, control: NativeControlState) {
+        let matches = handoffTabControls(app: app, windowID: windowID, name: name)
+        guard matches.count == 1, let tab = matches.first, !tab.disabled, tab.value != nil,
+              let control = snapshotsByApp[app.lowercased()]?.elements[tab.index]?.completionControl,
+              control.identity != nil, HandoffTool.sameLabel(control.label, tab.label) else {
+            throw ComputerUseError.notSent("No unique enabled tab with a readable selection state. Inspect the tab.")
+        }
+        return (tab.index, control)
+    }
+
     @TaskLocal static var expectedToggle: NativeControlState?
+    @TaskLocal static var requiresTabSelection = false
     @TaskLocal static var expectedSetValue: String?
+    @TaskLocal static var expectedLinkedField: TargetedAX.LinkedField?
 
     public func setValue(app query: String, elementIndex: String, value: String) throws -> ToolCallResult {
         let snapshot = try snapshotForAction(app: query, elementIndex: elementIndex, requireStableBounds: false)
         let record = try lookupElement(snapshot: snapshot, index: elementIndex)
 
+        if let linked = Self.expectedLinkedField {
+            guard snapshot.mode == .accessibility, SnapshotBuilder.linkedFieldRoles.contains(record.role ?? ""),
+                  let element = record.element, CFEqual(linked.field.element, element) else {
+                throw ComputerUseError.notSent("The linked field changed before delivery.")
+            }
+        }
         if let expected = Self.expectedToggle {
             guard let actual = record.completionControl, actual.identity != nil, expected.identity != nil,
                   actual.representsSameControl(as: expected), actual.label == expected.label,
@@ -3261,9 +3303,14 @@ public final class ComputerUseService {
             throw ComputerUseError.notSent("The person is focused in this field, so nothing was sent. Wait for them to pause, or write a different field.")
         }
 
-        if Self.isToggleRole(record.role) {
+        if Self.isToggleRole(record.role) || Self.requiresTabSelection {
             guard Self.expectedSetValue == nil, let window = snapshot.windowElement, let id = snapshot.targetWindowID else {
                 throw ComputerUseError.notSent("Cannot use a text-field precondition for a toggle or an unbound control.")
+            }
+            if Self.requiresTabSelection {
+                guard Self.expectedToggle != nil, value == "on", record.role == "AXTab" || record.role == "AXRadioButton" else {
+                    throw ComputerUseError.notSent("Tab selection needs a bound tab and selected state.")
+                }
             }
             let target = visualCursorTarget(for: record, snapshot: snapshot)
             let effect = try ToggleAssignment.apply(value, role: record.role, read: {
@@ -3271,6 +3318,8 @@ public final class ComputerUseService {
                 guard let live = try? SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: id, matchingRoot: window),
                       CFEqual(live.windowElement, window), SnapshotBuilder.belongsToWindow(element, window: window),
                       stringValue(of: element, attribute: kAXRoleAttribute) == record.role else { return nil }
+                if Self.requiresTabSelection, record.role == "AXRadioButton",
+                   stringValue(of: element, attribute: kAXSubroleAttribute) != "AXTabButton" { return nil }
                 if let expected = Self.expectedToggle {
                     guard [stringValue(of: element, attribute: kAXTitleAttribute),
                            stringValue(of: element, attribute: kAXDescriptionAttribute)]
@@ -3280,6 +3329,7 @@ public final class ComputerUseService {
                     var raw: CFTypeRef?
                     return AXUIElementCopyAttributeValue(element, attribute as CFString, &raw) == .success ? raw : nil
                 }
+                if Self.requiresTabSelection { return state.enabled == true ? state.selected : nil }
                 return state.checked ?? (record.role == "AXRadioButton" ? state.selected : nil)
             }, press: {
                 try refuseDisabledControl(record, elementIndex: elementIndex)
@@ -3325,7 +3375,16 @@ public final class ComputerUseService {
         var delivery: DeliveryState = .notSent
         do {
             try requireUsableComputerUseSession()
-            if let expected = Self.expectedSetValue {
+            if let expectedField = Self.expectedLinkedField {
+                guard CFEqual(expectedField.field.element, element), let window = snapshot.windowElement,
+                      let id = snapshot.targetWindowID,
+                      let context = try? SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: id, matchingRoot: window),
+                      CFEqual(context.windowElement, window), let expected = Self.expectedSetValue,
+                      LinkedFieldCheck.confirms(expectedField, observed: SnapshotBuilder.linkedField(expectedField.name, in: context),
+                                                value: expected, readValue: { stringValue(of: element, attribute: kAXValueAttribute) }) else {
+                    throw ComputerUseError.notSent("The linked field or its label changed before delivery.")
+                }
+            } else if let expected = Self.expectedSetValue {
                 guard !isSecureTextField(subrole: stringValue(of: element, attribute: kAXSubroleAttribute)),
                       stringValue(of: element, attribute: kAXValueAttribute) == expected else {
                     throw ComputerUseError.notSent("The field no longer matches the expected current value. Nothing was sent.")
@@ -3355,6 +3414,16 @@ public final class ComputerUseService {
                     try RequestCancellation.check(delivery: .acknowledged)
                     try requireUsableComputerUseSession()
                 })
+                if let expected = Self.expectedLinkedField {
+                    guard let window = snapshot.windowElement, let id = snapshot.targetWindowID,
+                          let context = try? SnapshotBuilder.resolveTargetWindow(for: snapshot.app, windowID: id, matchingRoot: window),
+                          CFEqual(context.windowElement, window),
+                          LinkedFieldCheck.confirms(expected, observed: SnapshotBuilder.linkedField(expected.name, in: context),
+                                                    value: value, readValue: { stringValue(of: element, attribute: kAXValueAttribute) }) else {
+                        throw ComputerUseError.acknowledged("The linked field changed after delivery. Inspect it before retrying.")
+                    }
+                    try RequestDeadline.check(.acknowledged)
+                }
                 delivery = .verified
             }
         } catch {
@@ -3365,7 +3434,8 @@ public final class ComputerUseService {
 
         settleVisualCursor(at: cursorTarget)
         return try Self.verifiedSetValueResult(verified: delivery == .verified) {
-            let result = try actionResult(for: query)
+            let result = Self.expectedLinkedField == nil ? try actionResult(for: query) :
+                try actionResult(for: query, recoveryPolicy: .readOnly)
             return result.replacingContent(result.content, deliveryState: delivery)
         }
     }

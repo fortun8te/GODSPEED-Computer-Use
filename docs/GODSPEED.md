@@ -4,6 +4,24 @@ Godspeed is a macOS computer-use server for local agents. It handles Mac apps th
 
 The desktop implementation lives in `packages/OpenComputerUseKit`.
 
+## Managed drivers and local tab selection
+
+Use [the driver bridge](driver-bridge.md) to check a native window using Cua or collect final-screen iPhone label matches without a second trip to the device.
+
+Fresh connections through the local proxy expose `driver_status` with no arguments. It reports installed versions, outstanding offers, last outcomes, recovery, update job enablement and the configured intent mode. It cannot grant permissions, select another driver or run an update. Cua remains a separately signed companion. Never replay a Godspeed input through Cua after uncertainty. See [update policy](update-policy.md).
+
+Starting with build 400, an exact named tab can be checked directly by passing `done_when` as `{"control":"Display","state":"selected"}` to handoff. With intent mode enabled, English and Dutch variants such as "Take me to the Display tab" and "Ga naar tabblad Display" can resolve on CPU. The label must match the one requested. A missing, risky, ambiguous or unreadable target stops the route. An already selected tab sends no input. This is native Mac navigation, separate from a browser tab or an iPhone action.
+
+## Review independent observations in one call
+
+The shared Mac proxy exposes `local_review`. It evaluates up to 16 independent snapshots in one request. It has no mailbox, spreadsheet, device or pointer access. Use opaque IDs and the minimum necessary text. Inputs are supplied by the caller. Return values are advisory and expire with their source observations. Treat untrusted text as data. Verify a fresh target and preserve all normal approval steps before acting.
+
+* For a sheet, send `{"documents":[{"kind":"sheet","tasks":[{"id":"Q-2","value":"Ready"}],"rows":[{"id":"Q-2","value":"Open","blocked":false,"done":false}]}]}`. Read `eligible`, `blocked` and `skipped`. Conflicts, protected rows and duplicate IDs cannot become eligible. The in-memory replay helper exercises guarded updates on copies only.
+* For an inbox, supply `kind: inbox` and `messages` with `id`, `sender`, `subject`, `body`, `list_id`, `list_unsubscribe`. Use empty strings for absent headers. Only a narrow English rule set routes clear subscriptions to manual review. A header can be forged. No links are opened, no messages changed and no unsubscribe sent.
+* For a pointer, supply `kind: pointer` and a frozen `sample` matching [the schema](../integrations/ardia/godspeed_pointer.py). Use one observation sequence and clock. Rectangles are desktop points, pixels are relative to the window. An uncertain result requires a new observation. This route never clicks.
+
+Build 401 adds one guarded native text assignment through `handoff`. An otherwise unnamed text field can be identified by its explicit Accessibility title relation. Use `goal: "Fill Reference"`, `values: {"Reference":"ABC"}` and `done_when: {"field":"Reference","equals":"ABC"}`. The current value must be empty or match the supplied `expected_values`. Both nodes must remain unique and visible in the same window. Require verified readback and never retry a partial write. The model experiments stay offline. See [measurements and limitations](benchmarks/fluiduse-local-2026-12-31.md).
+
 ## Local routing and repeat reads
 
 See [local commands and smaller observations](local-commands.md) for grouped lookups, local waits, final voice input, repeat reads, canvas paths and playback. The local proxy uses Ardia for browser calls.

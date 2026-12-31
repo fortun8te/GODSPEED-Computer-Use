@@ -2,30 +2,28 @@
 
 This page says what may update itself in this project, and what needs a person.
 
-The rule: a change that cannot click, type or widen permissions may be automated. An app that controls input may replace itself with a newer version only when that version proves on this Mac that it is not worse. Everything else that controls input needs a person.
+Read-only analysis and offline evaluation can run automatically. An app that controls input may replace itself with a newer version only when that version proves on this Mac that it is not worse. Everything else that controls input needs a person.
 
 Input control means anything that moves the pointer, presses keys, types text, or changes what a driver is allowed to do. Read-only checks, reports and offline evaluation are not input control.
 
 ## May install itself, when it proves itself
 
-The owner asked for this on 26 Dec 2026. It covers two apps, Cua Driver and Godspeed, and one door: `scripts/godspeed_autoupdate.py run`. A routine tries it every three hours, because the screen is usually locked at any one fixed time. No model is called, nothing polls and nothing keeps running.
+The existing Cua Driver and reviewed Godspeed builds are the only products managed here. Ask first before installing or running new third-party software, creating credentials or expanding access. Discovery is never permission to install.
 
-All of these must hold, in this order:
+The token-free command routine checks every 30 minutes. The command is `~/bin/cua-driver-autoupdate run --ready-only --product godspeed --product cua`. It prioritizes unfinished recovery, then tests Godspeed before checking for Cua downloads. The live task set requires ten minutes without human input or recent agent control, an unlocked session, awake displays and enough idle CPU. If the screen locks or a display sleeps the run can defer. Never wake a display or relax these checks to get an update through.
 
-1. The version is newer. Cua Driver comes from its GitHub release and matches the published checksum. Godspeed comes only from a build someone put forward with `scripts/install-godspeed-local.sh --offer`. Code on a branch is never built or offered by itself.
-2. The signature meets the same requirement as the installed copy, so macOS keeps its permissions. Cua Driver must also pass Apple's notarization check.
-3. Nobody has touched the Mac for ten minutes, no agent has controlled an app for ten minutes, and the Mac is calm enough to measure.
-4. The [task set](task-set.md) runs three times on the installed copy and three times on the new one. No job may pass less often, nothing may be disturbed, and the time may grow by at most 10%.
-5. The installed copy is kept, and its signature is checked again before anything is replaced.
+1. Godspeed only accepts a newer local offer under the installed signing requirement. Use `scripts/install-godspeed-local.sh --offer` for a new build or the updater's `offer` command for an already signed stage. A Git branch cannot promote itself. The Godspeed MCP proxy, native app and Cua Driver are separate components.
+2. Cua checks the installed signer and notarization first. Only fresh stable metadata for the installed version and the matching release archive and architecture are eligible. The updater checks the release checksum and archive members, verifies the same bundle ID and Developer ID team and requires Apple notarization. The check compares signed rights for each executable architecture. New rights and new privacy usage declarations are refused. The updater rechecks both measured bundles and the idle window before replacing the app.
+3. Before testing Cua the updater requires a permission baseline attributed to its own signed identity. A dormant instance may supply the baseline. After installation a running daemon must confirm that Accessibility, Screen Recording and Input Monitoring all match. No permission prompts or access grants are part of the update policy.
+4. The [practice task set](task-set.md) runs three rounds each on installed and candidate versions. A candidate may not regress on a job, disturb the session or slow aggregate execution by more than 10%. A timing-only failure gets one reversed-order retest. Godspeed's signing check and Accessibility smoke click do not verify a real screen capture.
+5. The updater rechecks identity, keeps a signed backup and writes recovery state before any swap. Version, signature, permissions and a live click are checked after installation. A broken or interrupted install is restored. An unusable app can have its files restored while locked, with activation and smoke deferred. Pending recovery blocks a second swap. A permanent refusal takes effect immediately. Ordinary failed evaluations count on three distinct calendar days.
 
-After the install it checks the version, the signature, the permissions and one real click. If any of these fails, the old copy goes back, is checked the same way, and the owner hears it once. The failed version is not tried again. What is about to be replaced is written down first. If the run is stopped in between, by its time limit or a power cut, the next run puts the old copy back, checks it and says so; when the app is missing it does not wait for a quiet moment. No install starts later than 15 minutes into the run. A version that only measured worse gets two more days, because one bad measurement can be bad luck.
-
-If the moment is not right, it says `HOLD`, changes nothing and tries again the next day. `scripts/godspeed_autoupdate.py status` shows what is installed, waiting and refused.
+Use `~/bin/cua-driver-autoupdate status --json` for the installed version, waiting or stale local offer, last per-product outcome and unfinished rollback. Fresh Godspeed MCP connections also expose the read-only `driver_status` tool. A HOLD is a deferral. It says nothing about a speed gain or a successful replacement.
 
 ## May update automatically
 
 - Read-only upstream checks. `python3 -I scripts/skydive/check.py upstream` compares the tracked projects' revisions, and `python3 -I scripts/skydive/vendor_check.py check` compares the exact upstream files each vendored recipe came from (manifest `scripts/skydive/vendor.json`). Neither installs anything. On 20 Dec 2026 the owner asked for these to run on a schedule (this replaces the 17 Dec request to keep them manual).
-- Drafting ports on a branch. The scheduled `godspeed-ports` routine may review upstream changes, port the worthwhile ones in its own worktree on a local `upstream/` branch, and run the gates and filtered Swift tests there. A drafted branch is not live: it is never merged, pushed, signed or installed automatically. Advancing a pin in `vendor.json` happens only on that branch, in the same commit as the reviewed port.
+- Daily public source discovery and revision staging run in the command-only `godspeed-upstream-fetch` routine. The inbox contains untrusted text for manual review. There is no scheduled AI porting job. No downloaded project is built, run, signed or installed by discovery.
 - Rebuilding the local evidence index and report: `scripts/observation_index.py` and `scripts/observation_report.py`.
 - A staged candidate model, evaluated read-only in shadow mode. It may log agreement and latency, for example through `packages/OpenComputerUseKit/Sources/OpenComputerUseKit/ShadowEvaluation.swift` and `integrations/local/provider_eval.py`. It can never dispatch an action.
 - Rules that only restrict behavior: more secret patterns to redact (see `_SECRET` in `scripts/godspeed_observation_capture.py`), and stricter refusals.

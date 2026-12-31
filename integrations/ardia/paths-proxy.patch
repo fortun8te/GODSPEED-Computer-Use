@@ -1,0 +1,80 @@
+--- cua-bg-proxy.py
++++ cua-bg-proxy.py
+@@ -33,6 +33,11 @@
+ # Keep the routing module and the adapter from the same installation.
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ import godspeed_workflow as workflow
++try:
++    import godspeed_paths
++    import godspeed_metrics
++except ImportError:
++    godspeed_paths = None
+ try:  # Ardia's own `ardia browse` route for the browser tool (29 Nov 2026); never breaks the proxy
+     import godspeed_ardia
+ except Exception:
+@@ -726,6 +731,8 @@
+         emit = replies
+
+     def start_job(job):
++        if job.tool in ("iphone_batch","driver_status","local_review","cua_verify"):
++            return  # Keep private inputs out of Mac activity and observation logs.
+         if godspeed_live and "inspect_plan" not in job.args:
+             with suppress(Exception):
+                 if job.tool == "browser_batch":
+@@ -748,6 +755,11 @@
+         guard.start(job.ident, call_target(job.tool, job.args))
+
+     def end_job(job, reply):
++        if observations and godspeed_paths:
++            with suppress(Exception):
++                godspeed_metrics.record(job, reply.get("result") or {})
++        if job.tool in ("iphone_batch","driver_status","local_review","cua_verify"):
++            return
+         result = reply.get("result")
+         mixed = job.tool == "batch" and workflow.uses_browser(job.args)
+         browser = mixed or job.tool in ("browser", "browser_batch")
+@@ -788,6 +800,13 @@
+                                 turn_invalidation=os.environ.get("GODSPEED_TURN_INVALIDATION") == "1")
+                if is_godspeed else None)
+
++    if session and godspeed_paths:
++        session.iphone_handler = godspeed_paths.handle
++        session.driver_status = godspeed_paths.driver_status
++        session.local_review = godspeed_paths.local_review
++        verifier = godspeed_paths.godspeed_cua.Verifier()
++        session.cua_verify = lambda job: verifier.check(job, godspeed_paths.reply)
++
+     def child_messages():
+         def stop_native_reader():
+             # Earlier launcher bundles expose only disconnect.
+@@ -847,6 +866,8 @@
+                     for tool in tools:
+                         if tool.get("name") == "batch":
+                             tool["description"] = tool.get("description", "") + " Browser steps ({\"tool\": \"browser\", \"action\": ...}) run in Ardia; a batch may mix them with native steps, in order, stopping at the first failure."
++                    if godspeed_paths and session:
++                        tools.extend(godspeed_paths.definitions())
+                     if godspeed_ardia:
+                         tools.append(godspeed_ardia.tool_definition())
+                         tools.append(godspeed_ardia.batch_tool_definition())
+@@ -934,6 +955,12 @@
+                                 or not isinstance(params.get("arguments", {}), dict)):
+                     emit({"jsonrpc":"2.0","id":None,"error":{"code":-32600,"message":"Invalid tool request."}})
+                     continue
++                if session and godspeed_paths and params.get("name") == "navigate":
++                    try:
++                        params = {**params, **godspeed_paths.native(params.get("arguments", {}))}
++                    except ValueError as error:
++                        emit({"jsonrpc":"2.0","id":msg.get("id"),"result":workflow.refused(str(error))})
++                        continue
+                 forms = is_godspeed and params.get("name") in ("batch", "parallel_batches")
+                 if is_godspeed and chrome_target(params, forms):
+                     emit({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"isError": True, "content": [
+@@ -977,6 +1004,8 @@
+             signal.signal(signal.SIGHUP, signal.SIG_IGN)
+         if session:
+             session.close()
++            if godspeed_paths:
++                verifier.close()
+         with suppress(OSError,ValueError):
+             child.stdin.close()
+         try:

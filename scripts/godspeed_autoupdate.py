@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Installs a newer Cua Driver or Godspeed by itself, and only when the newer one proves it is not worse.
 
-  godspeed_autoupdate.py run [--product cua|godspeed]   one careful attempt; says HOLD when now is not the moment
+  godspeed_autoupdate.py run [--product cua|godspeed] [--ready-only]  one careful attempt
   godspeed_autoupdate.py offer GODSPEED.app             put a signed Godspeed build forward for the next run
-  godspeed_autoupdate.py status                         what is installed, offered and refused
+  godspeed_autoupdate.py status [--json]                what is installed, offered and last checked
 
 In order: newer version, same signature requirement, nobody at the Mac and nothing being controlled, the task set
 on the installed copy and on the new one (no job worse, zero disturbances, at most 10% slower), keep the old copy,
@@ -15,6 +15,7 @@ For tests: run --dest DIR --state DIR --candidate APP works on another folder an
 """
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -26,8 +27,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -46,7 +49,11 @@ BEGAN = time.monotonic()
 
 
 class Hold(Exception):
-    """Not now. Nothing was changed; the next run tries again."""
+    """Not now. The next run can try again or finish recovery."""
+
+    def __init__(self, reason, candidate=None):
+        super().__init__(reason)
+        self.candidate = candidate
 
 
 class Refused(Exception):
@@ -55,16 +62,26 @@ class Refused(Exception):
         self.final = final
 
 
+class Check(NamedTuple):
+    outcome: str
+    message: str
+    candidate: dict = None
+
+
 def sh(*command, **options):
     return subprocess.run([str(part) for part in command], capture_output=True, text=True, **options)
 
 
+def app_info(app):
+    return plistlib.loads((Path(app) / "Contents/Info.plist").read_bytes())
+
+
 def version(app):
     """(2, 2, 3, 383): the marketing version, then the build number."""
-    info = plistlib.loads((Path(app) / "Contents/Info.plist").read_bytes())
+    info = app_info(app)
     short, build = str(info.get("CFBundleShortVersionString", "0")), str(info.get("CFBundleVersion", "0"))
     # 2.2.3-beta sorts before 2.2.3 and is never offered by either source, so it simply does not count.
-    if not re.fullmatch(r"\d+(\.\d+)*", short):
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+){0,2}", short):
         raise Refused("version {} is not a release".format(short), final=True)
     numbers = [int(part) for part in short.split(".")]
     return tuple(numbers + [0] * (3 - len(numbers))) + ((int(build),) if build.isdigit() else (0,))
@@ -75,9 +92,26 @@ def spoken(app):
     return ".".join(map(str, short_and_build[:3])) + (" ({})".format(short_and_build[3]) if short_and_build[3] else "")
 
 
+def version_info(parts):
+    return {"version": ".".join(map(str, parts[:3])), "build": parts[3]} if parts else None
+
+
 def fingerprint(app):
     seal = Path(app) / "Contents/_CodeSignature/CodeResources"
     return hashlib.sha256(seal.read_bytes() + (Path(app) / "Contents/Info.plist").read_bytes()).hexdigest()[:24]
+
+
+def artifact_identity(app):
+    """The resource seal does not cover the main executable's code."""
+    executable = app_info(app).get("CFBundleExecutable")
+    digest = hashlib.sha256()
+    if executable:
+        if Path(executable).name != executable:
+            raise ValueError("invalid bundle executable name")
+        with (app / "Contents/MacOS" / executable).open("rb") as binary:
+            for block in iter(lambda: binary.read(1 << 20), b""):
+                digest.update(block)
+    return fingerprint(app), digest.digest()
 
 
 def clone(source, target):
@@ -101,6 +135,53 @@ def trash(path):
         shutil.move(str(path), str(Path.home() / ".Trash" / "{} old {}.app".format(Path(path).stem, stamp)))
 
 
+def safe_archive(archive):
+    """Inspect the entire archive before letting tar write into the private staging directory."""
+    paths = set()
+    try:
+        with tarfile.open(archive, "r:gz") as entries:
+            for member in entries:
+                path = Path(member.name)
+                if (path.is_absolute() or ".." in path.parts or path in paths or
+                        not (member.isfile() or member.isdir()) or (not path.parts and not member.isdir())):
+                    return False
+                paths.add(path)
+    except (OSError, EOFError, tarfile.TarError):
+        return False
+    return bool(paths)
+
+
+def app_entitlements(app):
+    """Read signed rights from the app and its executable Mach-O files without running them."""
+    entitlements = {}
+    executable = ("Contents/MacOS/" + app_info(app)["CFBundleExecutable"])
+    mach_o = {bytes.fromhex(magic) for magic in (
+        "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
+    for file in (app / "Contents").rglob("*"):
+        if file.is_symlink() or not file.is_file() or not file.stat().st_mode & 0o111:
+            continue
+        with file.open("rb") as stream:
+            if stream.read(4) not in mach_o:
+                continue
+        relative = file.relative_to(app).as_posix()
+        arches = sh("/usr/bin/lipo", "-archs", file, timeout=20)
+        if arches.returncode or not arches.stdout.split():
+            raise ValueError("could not read architectures for " + relative)
+        entitlements[relative] = {}
+        for arch in arches.stdout.split():
+            result = sh("codesign", "--display", "--xml", "--entitlements", "-", "--arch", arch,
+                        app if relative == executable else file, timeout=20)
+            if result.returncode:
+                raise ValueError("could not read the signature of " + relative + " (" + arch + ")")
+            values = plistlib.loads(result.stdout.encode()) if result.stdout.strip() else {}
+            if not isinstance(values, dict):
+                raise ValueError("invalid entitlements in " + relative + " (" + arch + ")")
+            entitlements[relative][arch] = values
+    if executable not in entitlements:
+        raise ValueError("the app's executable is missing")
+    return entitlements
+
+
 class Product:
     bundle = requirement = key = title = None
 
@@ -116,12 +197,28 @@ class Product:
     def fetch(self, work, offered):
         raise NotImplementedError
 
+    def candidate_policy(self, app):
+        return ""
+
     def install(self, app):
         raise NotImplementedError
+
+    def activate(self):
+        pass
+
+    def require_active_session(self):
+        if self.live and (taskset.screen_locked() or not taskset.display_awake()):
+            raise Hold("the session is locked or a display is asleep")
 
     def permissions(self):
         """Empty when macOS still grants what the app needs."""
         raise NotImplementedError
+
+    def permission_snapshot(self):
+        return None
+
+    def permission_parity(self, before):
+        return self.permissions()
 
 
 class Cua(Product):
@@ -136,14 +233,30 @@ class Cua(Product):
         return self.app / "Contents/MacOS/cua-driver"
 
     def fetch(self, work, offered):
-        found = json.loads(sh(self.binary, "check-update", "--json", "--no-cache").stdout or "{}")
-        if found.get("error") or "update_available" not in found:
-            raise Hold("could not ask for a newer Cua Driver")
+        wrong = self.signed(self.app)
+        if wrong:
+            raise Refused("the installed Cua Driver cannot be trusted: " + wrong, final=True)
+        try:
+            result = sh(self.binary, "check-update", "--json", "--no-cache", timeout=60)
+            found = json.loads(result.stdout)
+            if result.returncode or not isinstance(found, dict) or found.get("error"):
+                raise ValueError("no release response")
+            checked_at = datetime.fromisoformat(found["checked_at"].replace("Z", "+00:00"))
+            age = (datetime.now(timezone.utc) - checked_at).total_seconds()
+        except (AttributeError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+            raise Hold("could not get a fresh Cua Driver release check") from error
+        installed = app_info(self.app)["CFBundleShortVersionString"]
+        if (type(found.get("update_available")) is not bool or found.get("cache_hit") is not False
+                or not -5 <= age <= 120 or found.get("selected_channel") != "stable"
+                or found.get("current_version") != installed):
+            raise Hold("Cua Driver did not confirm a fresh stable release check for " + installed)
         if not found["update_available"]:
             return None
-        latest = found["latest_version"]
-        if not re.fullmatch(r"\d+\.\d+\.\d+", latest):
-            raise Refused("the newest version is called {!r}, which is not a release".format(latest[:40]))
+        latest = found.get("latest_version")
+        if not isinstance(latest, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", latest):
+            raise Refused("the update check did not give a release version")
+        if tuple(map(int, latest.split("."))) <= version(self.app)[:3]:
+            raise Hold("Cua Driver reported an update that is already installed or older")
         base = "https://github.com/trycua/cua/releases/download/cua-driver-rs-v{0}/".format(latest)
         name = "cua-driver-rs-{}-darwin-{}.tar.gz".format(latest, os.uname().machine)
         for item in ("checksums.txt", name):
@@ -158,44 +271,111 @@ class Cua(Product):
             raise Refused("the download does not match its published checksum")
         box = work / "unpacked"
         box.mkdir()
-        if sh("tar", "-xzf", work / name, "-C", box).returncode:
+        if not safe_archive(work / name):
+            raise Refused("the archive contains unsafe or invalid entries")
+        if sh("tar", "-xzf", work / name, "-C", box, "--no-same-owner", "--no-same-permissions").returncode:
             raise Refused("the download could not be unpacked")
         apps = [path for path in box.glob("**/" + self.bundle) if path.is_dir() and not path.is_symlink()]
         if len(apps) != 1:
             raise Refused("the download holds no single " + self.bundle)
+        if app_info(apps[0]).get("CFBundleShortVersionString") != latest:
+            raise Refused("the app's version does not match the requested release " + latest)
         return apps[0]
 
     def signed(self, app):
         wrong = super().signed(app)
         if not wrong:  # also notarized and not revoked
-            checked = sh("spctl", "--assess", "--type", "execute", app)
-            wrong = "" if checked.returncode == 0 else "Apple's check says no: " + checked.stderr.strip()[:120]
+            checked = sh("spctl", "--assess", "--type", "execute", "--verbose=2", app, timeout=30)
+            if checked.returncode or "source=Notarized Developer ID" not in (checked.stdout + checked.stderr).splitlines():
+                wrong = "Apple's check did not confirm Notarized Developer ID"
         return wrong
+
+    def candidate_policy(self, app):
+        try:
+            old, new = app_entitlements(self.app), app_entitlements(app)
+            for binary, arches in new.items():
+                previous = old.get(binary, {})
+                for arch, rights in arches.items():
+                    # A new slice may carry existing rights, but no rights the old app lacked.
+                    comparable = [previous[arch]] if arch in previous else list(previous.values()) or [{}]
+                    if any(key not in allowed or allowed[key] != value
+                           for allowed in comparable for key, value in rights.items()):
+                        return "the candidate adds or changes signed entitlements for " + binary + " (" + arch + ")"
+            old_info, new_info = app_info(self.app), app_info(app)
+            extra = [key for key in new_info if key.endswith("UsageDescription") and key not in old_info]
+            if extra:
+                return "the candidate declares new permissions: " + ", ".join(sorted(extra))
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+            return "could not compare permissions: " + str(error)[:100]
+        return ""
 
     def install(self, app):
         taskset.terminate(taskset.processes(str(self.binary) + " serve"))
         trash(self.app)
         clone(app, self.app)
+        if self.live:
+            sh(LSREGISTER, "-f", self.app)
+
+    def activate(self):
         if not self.live:
             return
-        sh(LSREGISTER, "-f", self.app)
+        self.require_active_session()
         sh(self.binary, "telemetry", "disable", timeout=20)
-        # Started even when it was off: the permission check below asks the running helper.
-        sh("open", "-g", "-a", self.app, "--args", "serve")
+        self.require_active_session()
+        sh("open", "-g", "-a", self.app, "--args", "serve", "--permission-mode", "standard", "--no-automation-prompts")
 
-    def permissions(self):
+    def read_permissions(self, timeout, *, baseline=False):
+        result = sh(self.binary, "permissions", "status", "--json", timeout=timeout)
+        now = json.loads(result.stdout)
+        if not isinstance(now, dict):
+            return None
+        keys = ("accessibility", "screen_recording", "input_monitoring")
+        # A dormant service can return an OS grant snapshot through the signed
+        # app's own responsible process. Never accept the invoking terminal's
+        # grants. After the swap a live service is still mandatory.
+        source = now.get("source")
+        if not isinstance(source, dict) or not (
+            source.get("attribution") == "driver-daemon"
+            and source.get("bundle_id") == source.get("responsible_bundle_id") == "com.trycua.driver"
+            and source.get("executable") == source.get("responsible_executable") == str(self.binary)
+        ):
+            return None
+        live = now.get("daemon_running")
+        if not result.returncode and (live is True or (baseline and live is False)) and all(type(now.get(k)) is bool for k in keys):
+            return {key: now[key] for key in keys}
+        return None
+
+    def permission_snapshot(self):
+        if not self.live:
+            return None
+        try:
+            granted = self.read_permissions(10, baseline=True)
+        except (ValueError, subprocess.TimeoutExpired):
+            granted = None
+        if granted is None or not granted["accessibility"] or not granted["screen_recording"]:
+            raise Hold("could not confirm the installed Cua Driver's permissions")
+        return granted
+
+    def permission_parity(self, before):
         if not self.live:
             return ""  # the smoke task clicks through Accessibility, which is the real proof
-        for _ in range(30):
+        deadline = time.monotonic() + 20
+        while (remaining := deadline - time.monotonic()) > 0:
+            self.require_active_session()
             try:
-                now = json.loads(sh(self.binary, "permissions", "status", "--json", timeout=20).stdout)
-                missing = [name for name in ("accessibility", "screen_recording") if now.get(name) is not True]
-                if now.get("daemon_running") and not missing:
-                    return ""
+                now = self.read_permissions(remaining)
             except (ValueError, subprocess.TimeoutExpired):
-                missing = ["an answer about permissions"]
-            time.sleep(0.5)
-        return "missing: " + (", ".join(missing) or "its background helper")
+                now = None
+            if now is not None:
+                if before is None:  # legacy recovery from before snapshots were recorded
+                    return "" if now["accessibility"] and now["screen_recording"] else "missing required permissions"
+                changed = [key for key in before if now[key] != before[key]]
+                return "changed permissions: " + ", ".join(changed) if changed else ""
+            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+        return "the background helper did not report its permissions"
+
+    def permissions(self):
+        return self.permission_parity(None)
 
 
 class Godspeed(Product):
@@ -260,6 +440,8 @@ def idle_cpu():
 
 def right_moment():
     reason = taskset.away(AWAY_S) or controlled()
+    if not reason and not taskset.display_awake():
+        reason = "the display is asleep"
     if not reason and idle_cpu() < 20:
         reason = "the Mac is too busy to measure anything"
     if reason:
@@ -284,7 +466,7 @@ def run_and_stop_politely(command, seconds, grace=10):
         raise
 
 
-def measure(app, *, runs=RUNS, sentinel=True, jobs=None):
+def measure(app, *, runs=RUNS, sentinel=True, jobs=None, require_awake=False):
     """The task set in a process of its own, so nothing of it can stay behind here."""
     with tempfile.TemporaryDirectory(prefix="gs-update-") as directory:
         out = Path(directory) / "report.json"
@@ -292,6 +474,8 @@ def measure(app, *, runs=RUNS, sentinel=True, jobs=None):
                    "--runs", str(runs), "--out", str(out)]
         command += ["--jobs", ",".join(jobs)] if jobs else []
         command += [] if sentinel else ["--no-sentinel"]
+        if require_awake:
+            command.append("--require-awake")
         try:
             errors = run_and_stop_politely(command, 180 if jobs else 900)
         except subprocess.TimeoutExpired:
@@ -331,14 +515,18 @@ class Book:
         self.path = Path(folder) / "state.json"
         try:
             self.data = json.loads(self.path.read_text())
-        except (OSError, ValueError):
+        except FileNotFoundError:
             self.data = {}
         self.refused = self.data.setdefault("refused", {})
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         new = self.path.with_suffix(".new")
-        new.write_text(json.dumps(self.data, indent=1) + "\n")
+        with new.open("w") as output:
+            json.dump(self.data, output, indent=1)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
         new.replace(self.path)
 
     def closed(self, mark):
@@ -346,10 +534,22 @@ class Book:
 
     def strike(self, mark, name, reason, final):
         entry = self.refused.setdefault(mark, {"strikes": 0})
-        entry.update(name=name, reason=reason, day=time.strftime("%Y-%m-%d"),
-                     strikes=STRIKES if final else entry["strikes"] + 1)
+        today = time.strftime("%Y-%m-%d")
+        days = set(entry.get("days", [entry["day"]] if "day" in entry else []))
+        days.add(today)
+        entry.update(name=name, reason=reason, day=today, days=sorted(days),
+                     strikes=STRIKES if final or self.closed(mark) else len(days))
         self.save()
         return entry["strikes"] >= STRIKES
+
+    def record(self, key, check):
+        self.data.setdefault("checks", {})[key] = {
+            "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "outcome": check.outcome,
+            "message": check.message,
+            "candidate": check.candidate,
+        }
+        self.save()
 
 
 @contextmanager
@@ -363,14 +563,20 @@ def alone(folder):
         yield
 
 
-def verify_installed(product, wanted, measure):
+def verify_installed(product, wanted, measure, permissions=None):
     """Empty when the installed copy is the wanted one and works."""
     if version(product.app) != wanted:
         return "it says it is version " + spoken(product.app)
-    wrong = product.signed(product.app) or product.permissions()
+    wrong = product.signed(product.app)
     if wrong:
         return wrong
-    smoke = measure(product.app, runs=1, sentinel=False, jobs=["tick"])
+    product.require_active_session()
+    product.activate()
+    wrong = product.permission_parity(permissions)
+    if wrong:
+        return wrong
+    product.require_active_session()
+    smoke = measure(product.app, runs=1, sentinel=False, jobs=["tick"], require_awake=product.live)
     return "" if smoke["solved"] else "it could not do one simple click"
 
 
@@ -384,7 +590,7 @@ def whole(product):
 
 
 def recover(product, folder, *, moment=right_moment, measure=measure, tell=lambda *_: None):
-    """An earlier run was stopped between taking the old copy away and proving the new one. Returns a line, or None."""
+    """Recover the previous installed copy or retain its journal until it can be verified."""
     book = Book(folder)
     entry = book.data.get("replacing")
     if not entry or entry["key"] != product.key:
@@ -397,90 +603,136 @@ def recover(product, folder, *, moment=right_moment, measure=measure, tell=lambd
         moment()  # it opens, so it can wait until nobody is here
     wrong = "the kept copy is missing" if not kept.exists() else product.signed(kept)
     if not wrong:
-        if not usable or fingerprint(product.app) != fingerprint(kept):
+        if not usable or artifact_identity(product.app) != artifact_identity(kept):
             product.install(kept)
-        wrong = verify_installed(product, wanted, measure)
+        wrong = verify_installed(product, wanted, measure, entry.get("permissions"))
     line = "The update to {} was stopped halfway. {}".format(
         entry["name"], "{} is back and works.".format(entry["from"]) if not wrong
         else "Putting {} back did not work: {}.".format(entry["from"], wrong))
     if not wrong:
         del book.data["replacing"]
-        book.strike(entry["mark"], entry["name"], "it was stopped before it was proven", False)
+        if book.closed(entry["mark"]):
+            book.save()
+        else:
+            book.strike(entry["mark"], entry["name"], "it was stopped before it was proven", False)
     tell(product.title + " update undone", line, entry["mark"])
-    return line
+    return Check("recovery_failed" if wrong else "recovered", line, entry.get("candidate"))
 
 
-def attempt(product, folder, *, candidate=None, moment=right_moment, measure=measure, sentinel=True, tell=lambda *_: None):
-    """One product, once. Returns the line to print."""
+def attempt(product, folder, *, candidate=None, moment=right_moment, measure=measure, sentinel=True,
+            tell=lambda *_: None, ready_only=False):
+    """One product, once. Never start a replacement while an earlier one is unproven."""
     book, offered = Book(folder), folder / "candidate" / product.bundle
+    pending = book.data.get("replacing")
+    if pending:
+        raise Hold("the earlier update to {} still needs recovery".format(pending["name"]))
     installed = version(product.app)
+    if ready_only and product.key == "cua":
+        moment()
+    installed_artifact = artifact_identity(product.app)
     with tempfile.TemporaryDirectory(prefix="gs-candidate-") as directory:
         try:
             found = Path(candidate) if candidate else product.fetch(Path(directory), offered)
         except Refused as refusal:
-            return "{}: refused. {}.".format(product.title, refusal)
+            return Check("refused", "{}: refused. {}.".format(product.title, refusal))
         if found is None:
-            return "{} {} is current.".format(product.title, spoken(product.app))
+            label = "No local build is offered for {} {}." if product.key == "godspeed" else "{} {} is current."
+            return Check("no_candidate" if product.key == "godspeed" else "current",
+                         label.format(product.title, spoken(product.app)))
         mark, name = "{}:{}".format(product.key, fingerprint(found)), found.name
+        offered_version = None
         try:
+            wanted = version(found)
+            offered_version = version_info(wanted)
             name = "{} {}".format(product.title, spoken(found))
             if book.closed(mark):
-                return "{} was refused before: {}. {} stays.".format(name, book.refused[mark]["reason"], spoken(product.app))
-            if version(found) <= installed:
-                return "{} is not newer than the installed {}.".format(name, spoken(product.app))
+                return Check("refused", "{} was refused before: {}. {} stays.".format(
+                    name, book.refused[mark]["reason"], spoken(product.app)), offered_version)
+            if wanted <= installed:
+                return Check("stale", "{} is not newer than the installed {}.".format(
+                    name, spoken(product.app)), offered_version)
             wrong = product.signed(found)
             if wrong:
                 raise Refused("its signature is not the one macOS trusts here: " + wrong, final=True)
+            wrong = product.candidate_policy(found)
+            if wrong:
+                raise Refused(wrong, final=True)
+            measured_artifact = artifact_identity(found)
             moment()
+            permissions = product.permission_snapshot()
             # LaunchServices must keep knowing one copy only, or a permission can land on the wrong one.
             try:
                 before, after = judge(product, found, measure=measure, sentinel=sentinel)
             finally:
                 sh(LSREGISTER, "-u", found)
-            moment()
+            if product.signed(found) or product.candidate_policy(found):
+                raise Refused("the candidate no longer meets the trust or permission checks", final=True)
+        except Hold as reason:
+            reason.candidate = offered_version
+            raise
         except Refused as refusal:
             if book.strike(mark, name, str(refusal), refusal.final) and refusal.final:
                 tell(product.title + " update refused", "{} was not installed: {}".format(name, refusal), mark)
-            return "{} refused: {}. {} stays.".format(name, refusal, spoken(product.app))
+            return Check("refused", "{} refused: {}. {} stays.".format(
+                name, refusal, spoken(product.app)), offered_version)
 
-        if time.monotonic() - BEGAN > LATEST_S:
-            raise Hold("measuring took too long to still install tonight")
-        kept, wanted, old = folder / "previous" / product.bundle, version(found), spoken(product.app)
+        if not product.app.exists() or artifact_identity(product.app) != installed_artifact:
+            raise Hold("the installed app changed during the measurements", offered_version)
+        kept, old = folder / "previous" / product.bundle, spoken(product.app)
         clone(product.app, kept)
-        if product.signed(kept):
+        if artifact_identity(kept) != installed_artifact or product.signed(kept):
             raise RuntimeError("the copy of the installed version is damaged, so nothing was replaced")
+        if artifact_identity(found) != measured_artifact:
+            raise Hold("the candidate changed during the measurements", offered_version)
+        if not product.app.exists() or artifact_identity(product.app) != installed_artifact:
+            raise Hold("the installed app changed during the measurements", offered_version)
+        try:
+            moment()
+            product.require_active_session()
+        except Hold as reason:
+            reason.candidate = offered_version
+            raise
+        if time.monotonic() - BEGAN > LATEST_S:
+            raise Hold("measuring took too long to still install tonight", offered_version)
         book.data["replacing"] = {"key": product.key, "mark": mark, "name": name, "from": old, "was": installed,
-                                  "kept": str(kept), "requirement": product.requirement}
+                                  "kept": str(kept), "requirement": product.requirement, "permissions": permissions,
+                                  "candidate": offered_version}
         book.save()
         try:
             product.install(found)
-            wrong = verify_installed(product, wanted, measure)
+            wrong = verify_installed(product, wanted, measure, permissions)
+        except Hold as reason:
+            product.install(kept)  # restore the files now; prove the rollback when the session is ready
+            reason.candidate = offered_version
+            raise
         except Exception as error:  # whatever went wrong, the old copy goes back
             wrong = str(error)[:200] or type(error).__name__
         except BaseException:  # stopped from outside: seconds are left, so only the copy; the next run checks it
             product.install(kept)
             raise
         if wrong:
+            book.strike(mark, name, "worked before the install, then " + wrong, True)
             product.install(kept)
-            still = verify_installed(product, installed, measure)
+            still = verify_installed(product, installed, measure, permissions)
             if not still:
                 del book.data["replacing"]
-            book.strike(mark, name, "worked before the install, then " + wrong, True)
+                book.save()
             line = "{} did not work after the install ({}). {}".format(
                 name, wrong, "{} is back and works.".format(old) if not still
                 else "{} was put back but also fails: {}".format(old, still))
             tell(product.title + " update undone", line, mark)
-            return line
-        if offered.exists():
-            shutil.rmtree(offered)
+            return Check("rollback_failed" if still else "rolled_back", line, offered_version)
         del book.data["replacing"]
         book.data["last"] = {"name": name, "from": old, "day": time.strftime("%Y-%m-%d %H:%M"), "kept": str(kept)}
         book.save()
+        if found == offered:
+            shutil.rmtree(offered)
         total = lambda report: sum(job["median_ms"] for job in report["jobs"].values())
         good = lambda report: sum(job["passed"] == job["runs"] for job in report["jobs"].values())
-        return "{} installed, replacing {}. Jobs solved {} (was {}), {:.0f} ms (was {:.0f} ms), {}.".format(
+        line = "{} installed, replacing {}. Jobs solved {} (was {}), {:.0f} ms (was {:.0f} ms), {}.".format(
             name, old, good(after), good(before), total(after), total(before),
             "nothing disturbed" if sentinel else "disturbances not watched")
+        return Check("installed", line, offered_version)
 
 
 def offer(app, folder):
@@ -491,10 +743,14 @@ def offer(app, folder):
     if version(app) <= version(product.app):
         raise SystemExit("Not newer than the installed {}. Raise the build number.".format(spoken(product.app)))
     waiting = folder / "candidate" / product.bundle
-    clone(app, waiting)
-    if product.signed(waiting):
-        shutil.rmtree(waiting)
-        raise SystemExit("Not accepted: the copy is damaged. Offer it again.")
+    if waiting.exists() and not product.signed(waiting) and version(app) <= version(waiting):
+        raise SystemExit("Not newer than the offered {}. Raise the build number.".format(spoken(waiting)))
+    with tempfile.TemporaryDirectory(prefix="offer-", dir=folder) as directory:
+        checked = Path(directory) / product.bundle
+        clone(app, checked)
+        if product.signed(checked):
+            raise SystemExit("Not accepted: the copy is damaged. Offer it again.")
+        clone(checked, waiting)
     print("Godspeed {} is waiting for a quiet moment.".format(spoken(app)))
 
 
@@ -502,6 +758,50 @@ def notify(title, body, tag):
     door = Path.home() / "bin/notify"
     if door.exists():
         sh(door, title, body, "--priority", "high", "--tag", "update-" + tag)
+
+
+def status(folder, dest, *, as_json=False):
+    book = Book(folder)
+    pending = book.data.get("replacing")
+    products = {}
+
+    def app_version(app):
+        if app.exists():
+            try:
+                return version(app), False
+            except (OSError, ValueError, Refused):
+                return None, True
+        return None, False
+
+    for key, product in PRODUCTS.items():
+        installed, invalid_install = app_version(dest / product.bundle)
+        offered, invalid_offer = app_version(folder / "candidate" / product.bundle)
+        offer_state = "invalid" if invalid_offer else "none"
+        if offered:
+            offer_state = "stale" if installed and offered <= installed else "waiting"
+        products[key] = {
+            "name": product.title,
+            "installed": version_info(installed),
+            "installed_state": "invalid" if invalid_install else "installed" if installed else "missing",
+            "offer": version_info(offered),
+            "offer_state": offer_state,
+            "last_check": book.data.get("checks", {}).get(key),
+            "recovery_pending": bool(pending and pending["key"] == key),
+        }
+    if as_json:
+        print(json.dumps({"schema_version": 1, "products": products, "refused": book.refused}, sort_keys=True))
+        return
+    for row in products.values():
+        installed = row["installed"]
+        label = "{version} ({build})".format(**installed) if installed else row["installed_state"]
+        offered = row["offer"]
+        offer_label = "{version} ({build})".format(**offered) if offered else ""
+        checked = row["last_check"]
+        print("{} {}{}{}".format(row["name"], label,
+                                 ", {}: {}".format(row["offer_state"], offer_label) if offered else "",
+                                 " | " + checked["message"] if checked else ""))
+    for entry in book.refused.values():
+        print("refused {name}: {reason} ({day}, {strikes} of {limit})".format(limit=STRIKES, **entry))
 
 
 def main(argv=None):
@@ -512,9 +812,10 @@ def main(argv=None):
     one.add_argument("--dest", type=Path, default=APPLICATIONS)
     one.add_argument("--state", type=Path, default=STATE)
     one.add_argument("--candidate", type=Path)
+    one.add_argument("--ready-only", action="store_true", help="skip Cua discovery if the Mac cannot run the tests")
     one.add_argument("--unwatched", action="store_true", help="with --dest only: skip the away check and the sentinel")
     commands.add_parser("offer").add_argument("app", type=Path)
-    commands.add_parser("status")
+    commands.add_parser("status").add_argument("--json", action="store_true")
     options = parser.parse_args(argv)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
@@ -522,42 +823,51 @@ def main(argv=None):
         with alone(STATE):
             return offer(options.app, STATE)
     if options.command == "status":
-        book = Book(STATE)
-        for kind in PRODUCTS.values():
-            product, waiting = kind(APPLICATIONS), STATE / "candidate" / kind.bundle
-            print("{} {}{}".format(product.title, spoken(product.app) if product.app.exists() else "not installed",
-                                   ", waiting: " + spoken(waiting) if waiting.exists() else ""))
-        for entry in book.refused.values():
-            print("refused {name}: {reason} ({day}, {strikes} of {limit})".format(limit=STRIKES, **entry))
+        status(STATE, APPLICATIONS, as_json=options.json)
         return 0
 
-    trial = options.dest != APPLICATIONS
+    options.dest = options.dest.resolve()
+    options.state = options.state.resolve()
+    trial = options.dest != APPLICATIONS.resolve()
     if (options.unwatched or options.candidate) and not trial:
         parser.error("--unwatched and --candidate only work on a test folder (--dest)")
-    if trial and options.state == STATE:
+    live_state = options.state == STATE.resolve()
+    if trial and live_state:
         parser.error("a test folder needs its own --state")
+    if not trial and not live_state:
+        parser.error("use the live state for an update to /Applications")
     undone = broken = False
     try:
         with alone(options.state):
-            for key in options.product or ["cua", "godspeed"]:
+            products = list(dict.fromkeys(options.product or PRODUCTS))
+            pending = Book(options.state).data.get("replacing")
+            if pending and pending["key"] in products:
+                products.remove(pending["key"])
+                products.insert(0, pending["key"])
+            for key in products:
                 ways = {"moment": (lambda: None) if options.unwatched else right_moment,
                         "tell": (lambda *_: None) if trial else notify}
-                product = PRODUCTS[key]
+                kind = PRODUCTS[key]
                 try:
-                    product = product(options.dest)
-                    line = recover(product, options.state, **ways)
-                    if not line and not product.app.exists():
-                        print("{} is not installed.".format(product.title))
-                        continue
-                    line = line or attempt(product, options.state, candidate=options.candidate,
-                                           sentinel=not options.unwatched, **ways)
-                    undone = undone or "after the install" in line or "stopped halfway" in line
-                    print(line)
+                    product = kind(options.dest)
+                    check = recover(product, options.state, **ways)
+                    if not check:
+                        if product.app.exists():
+                            check = attempt(product, options.state, candidate=options.candidate,
+                                            sentinel=not options.unwatched, ready_only=options.ready_only, **ways)
+                        else:
+                            check = Check("missing", "{} is not installed.".format(product.title))
                 except Hold as reason:
-                    print("{}: HOLD, {}. Nothing changed.".format(product.title, reason))
+                    entry = Book(options.state).data.get("replacing", {})
+                    candidate = entry.get("candidate") if entry.get("key") == key else None
+                    check = Check("hold", "{}: HOLD, {}.".format(kind.title, reason), reason.candidate or candidate)
                 except Exception as error:  # trouble with one app is no reason to skip the other
-                    broken = True
-                    print("{}: stopped by an error, {}: {}.".format(product.title, type(error).__name__, str(error)[:200]))
+                    check = Check("error", "{}: stopped by an error, {}: {}.".format(
+                        kind.title, type(error).__name__, str(error)[:200]))
+                broken = broken or check.outcome in ("error", "recovery_failed", "rollback_failed")
+                undone = undone or check.outcome in ("rolled_back", "recovered")
+                Book(options.state).record(key, check)
+                print(check.message)
     except Hold as reason:
         print("HOLD, {}. Nothing changed.".format(reason))
     return 1 if broken or (undone and trial) else 0

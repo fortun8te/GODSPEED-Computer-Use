@@ -52,6 +52,19 @@ add_gate "scripts/skydive/test_check.py" \
   "scripts/skydive/test_check.py" \
   "$PY" -IB scripts/skydive/test_check.py
 
+add_gate "scripts/skydive/test_discover.py" \
+  "scripts/skydive/test_discover.py" \
+  "$PY" -IB scripts/skydive/test_discover.py
+
+add_gate "scripts/tests test_godspeed_paths.py" \
+  "scripts/tests/test_godspeed_paths.py" \
+  "$PY" -IB scripts/tests/test_godspeed_paths.py
+
+add_gate "Driver bridge" "scripts/tests/test_driver_bridge.py" "$PY" -IB scripts/tests/test_driver_bridge.py
+add_gate "Godspeed local review" "scripts/tests/test_local_review.py" "$PY" -IB scripts/tests/test_local_review.py
+add_gate "Frozen pointer" "scripts/tests/test_pointer_reference.py" "$PY" -IB scripts/tests/test_pointer_reference.py
+add_gate "Sheet and inbox" "scripts/worklist_bench.py" "$PY" -IB scripts/worklist_bench.py --repeats 2
+
 add_gate "scripts/skydive/test_workload.py" \
   "scripts/skydive/test_workload.py" \
   "$PY" -IB scripts/skydive/test_workload.py

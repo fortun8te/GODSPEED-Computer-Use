@@ -2803,6 +2803,12 @@ func renderedCoordinate(_ value: CGFloat) -> String {
 }
 
 enum TargetedAX {
+    struct LinkedField: Equatable, Sendable {
+        let field: NativeControlState.Identity
+        let title: NativeControlState.Identity
+        let name: String
+    }
+
     struct Criteria {
         var text: String?
         var exact: Bool
@@ -2832,6 +2838,53 @@ enum TargetedAX {
 }
 
 extension SnapshotBuilder {
+    static let linkedFieldRoles: Set<String> = ["AXTextField", "AXTextArea"]
+
+    static func linkedTitle(of field: AXUIElement, window: AXUIElement) -> (element: AXUIElement, name: String)? {
+        guard let title = copyElement(field, attribute: kAXTitleUIElementAttribute), !CFEqual(title, field),
+              belongsToWindow(title, window: window),
+              stringValue(of: title, attribute: kAXRoleAttribute) == "AXStaticText",
+              let name = stringValue(of: title, attribute: kAXValueAttribute) else { return nil }
+        return (title, name)
+    }
+
+    static func linkedField(_ name: String, in context: TargetedAX.WindowContext) -> TargetedAX.LinkedField? {
+        let criteria = TargetedAX.Criteria(text: nil, exact: true, role: nil, limit: 2, maxNodes: 1_200)
+        guard let result = try? targetedSearch(criteria, in: context, timeout: 0.8, linkedFieldName: name),
+              !result.truncated, result.records.count == 1, let record = result.records.first,
+              let field = record.element, let bounds = context.windowBounds,
+              linkedFieldRoles.contains(record.role ?? ""), let title = linkedTitle(of: field, window: context.windowElement),
+              LinkedFieldCheck.matches(requested: name, linked: title.name,
+                                       title: stringValue(of: field, attribute: kAXTitleAttribute),
+                                       description: stringValue(of: field, attribute: kAXDescriptionAttribute)),
+              [field, title.element].allSatisfy({ linkedFieldVisible($0, window: context.windowElement, bounds: bounds) }),
+              !RequestCancellation.requested else { return nil }
+        var subrole: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+        guard AXSnapshotReadCache.permitsTextRead(subroleError: status, subrole: subrole),
+              (attributeValue(of: field, attribute: kAXEnabledAttribute) as? Bool) == true else { return nil }
+        return .init(field: .init(element: field), title: .init(element: title.element), name: title.name)
+    }
+
+    private static func linkedFieldVisible(_ element: AXUIElement, window: AXUIElement, bounds: CGRect) -> Bool {
+        guard let frame = resolveLocalFrame(of: element, windowBounds: nil), !frame.isEmpty, bounds.intersects(frame) else { return false }
+        var current = element
+        var visible = bounds.intersection(frame)
+        for _ in 0..<32 {
+            guard !RequestCancellation.requested, RequestDeadline.remaining.map({ $0 > 0 }) ?? true,
+                  (attributeValue(of: current, attribute: "AXHidden") as? Bool) != true else { return false }
+            if CFEqual(current, window) { return true }
+            if stringValue(of: current, attribute: kAXRoleAttribute) == "AXScrollArea" {
+                guard let viewport = resolveLocalFrame(of: current, windowBounds: nil) else { return false }
+                visible = visible.intersection(viewport)
+                if visible.isEmpty { return false }
+            }
+            guard let parent = copyElement(current, attribute: kAXParentAttribute), !CFEqual(parent, current) else { return false }
+            current = parent
+        }
+        return false
+    }
+
     /// Resolve a target window read-only: no activation, no raise, no screenshot.
     /// Mirrors the window-finding prologue of `build` without the tree walk or
     /// capture, so it never redirects input or steals focus. `windowID` selects a
@@ -3054,7 +3107,7 @@ extension SnapshotBuilder {
     /// Use one bounded traversal so every app has the same visibility and match rules.
     static func targetedSearch(
         _ criteria: TargetedAX.Criteria, in context: TargetedAX.WindowContext, timeout: TimeInterval = 2,
-        completionFieldName: String? = nil, texts: [String]? = nil
+        completionFieldName: String? = nil, texts: [String]? = nil, linkedFieldName: String? = nil
     ) throws -> TargetedAX.SearchResult {
         let deadline = TimingLog.now() + min(timeout, BrowserCallBudget.activeRemaining ?? timeout)
         let expired = { ProcessInfo.processInfo.systemUptime >= deadline }
@@ -3075,7 +3128,12 @@ extension SnapshotBuilder {
             if node == root { clip = scan.globalFrame }
             let visible = scan.globalFrame.map { frame in frame.isEmpty || clip.map { frame.intersects($0) } ?? true } ?? true
             let matches: Bool
-            if let completionFieldName {
+            if let linkedFieldName {
+                let names = [scan.title, scan.description, scan.identifier, linkedFieldRoles.contains(scan.role ?? "")
+                    ? linkedTitle(of: node.element, window: context.windowElement)?.name : nil].compactMap { $0 }
+                matches = ComputerUseService.typingRoles.contains(SmartSteps.roleKey(scan.role))
+                    && names.contains { HandoffTool.sameLabel($0, linkedFieldName) }
+            } else if let completionFieldName {
                 let title = DoneCheck.normalizedFieldLabel(scan.title ?? "")
                 let name = title.isEmpty ? DoneCheck.normalizedFieldLabel(scan.description ?? "") : title
                 matches = ComputerUseService.typingRoles.contains(SmartSteps.roleKey(scan.role))
@@ -3097,18 +3155,18 @@ extension SnapshotBuilder {
                 textTruncated = true
             }
             if matches {
-                if completionFieldName != nil, !visible {
+                if (completionFieldName != nil || linkedFieldName != nil), !visible {
                     // An offscreen duplicate can disqualify a claim, not supply evidence.
                     hiddenCompletionMatch = true
                 } else {
                     records[node] = makeRecord(node.element, scan: scan, windowBounds: context.windowBounds)
                 }
             }
-            return (matches, completionFieldName != nil || visible)
+            return (matches, completionFieldName != nil || linkedFieldName != nil || visible)
         }, children: { node, remaining in
             guard !expired() else { return ([], true) }
             let role = scans[node]?.role
-            let attributes = completionFieldName == nil && role.map { largeContainerRoles.contains($0) } == true
+            let attributes = completionFieldName == nil && linkedFieldName == nil && role.map { largeContainerRoles.contains($0) } == true
                 ? [axVisibleChildrenAttribute, kAXChildrenAttribute as String]
                 : [kAXChildrenAttribute as String, "AXContents"]
             for attribute in attributes {

@@ -18,6 +18,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import vendor_check  # noqa: E402
+import discover  # noqa: E402
 
 LIMIT = 400_000  # bytes per staged file; larger files are listed, not copied
 
@@ -58,8 +59,8 @@ def stage(out, fetch, upstream_text, manifest):
     out.mkdir(parents=True, exist_ok=True)
     summary = []
     try:
-        lines, changed, ok = vendor_check.check(manifest, fetch)
         tip = vendor_check.head(fetch, manifest['repo'])
+        lines, changed, ok = vendor_check.check(manifest, fetch, tip=tip)
     except Exception as error:  # the other projects can still be staged
         lines, changed, ok, tip = [f"{manifest['repo']} check failed: {type(error).__name__}"], [], False, None
     for recipe in manifest['recipes']:
@@ -110,8 +111,13 @@ def main(argv=None):
     except Exception as error:
         print(f'staging failed: {type(error).__name__}', file=sys.stderr)
         return 1
+    # Keep discovery separate from the manually verified revision list.
+    report = discover.run()
+    (out / "DISCOVERY.json").write_text(json.dumps(report,indent=2)+"\n")
+    print("Public candidates for manual review:", len(report["candidates"]),
+          "| partial searches:",report["partial_searches"])
     print((out / 'SUMMARY.txt').read_text(), end='')
-    if not ok or r.returncode == 1:
+    if not ok or r.returncode not in (0,2):
         return 1
     return 2 if moved else 0
 

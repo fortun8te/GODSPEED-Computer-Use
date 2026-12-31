@@ -2,6 +2,7 @@ import copy
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch, Mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "godspeed_taskset.py"
 spec = importlib.util.spec_from_file_location("godspeed_taskset", SCRIPT)
@@ -12,6 +13,35 @@ EMPTY = {"serial": 1, "window": 7, "answer": -1, "notes": "", "nickname": "", "w
          "level": 20.0, "file": "", "confirms": 0, "bookings": [], "refusals": 0, "scroll": 0.0, "page": 160.0,
          "link": 0, "activations": 0, "front": False}
 TARGET = {"app": "x", "pid": 1, "window": 7, "activations": 0}
+
+
+class DisplaySafety(unittest.TestCase):
+    def test_fail_closed(self):
+        for locked, awake in ((True, True), (False, False), (True, False)):
+            with patch.object(taskset, "screen_locked", return_value=locked), patch.object(taskset, "display_awake", return_value=awake):
+                with self.assertRaises(taskset.Hold):
+                    taskset.require_active_display()
+        self.assertNotIn("caffeinate", SCRIPT.read_text())
+
+    def test_postflight_holds_before_starting_the_fixture(self):
+        with patch.object(taskset,"display_awake",return_value=False), patch.object(taskset,"screen_locked",return_value=False), patch.object(taskset,"practice_app") as start:
+            with self.assertRaises(taskset.Hold):
+                taskset.run(Mock(sentinel=False,require_awake=True))
+            start.assert_not_called()
+
+    def test_all_online_displays_must_be_awake(self):
+        def fill(limit, displays, count):
+            count._obj.value = 2
+            displays[0], displays[1] = 1, 2
+            return 0
+        api = Mock()
+        api.CGGetOnlineDisplayList.side_effect = fill
+        with patch.object(taskset.ctypes,"CDLL",return_value=api):
+            api.CGDisplayIsAsleep.side_effect = [0, 1, 0, 0]
+            self.assertFalse(taskset.display_awake())
+            self.assertTrue(taskset.display_awake())
+        with patch.object(taskset.ctypes,"CDLL",side_effect=OSError()):
+            self.assertFalse(taskset.display_awake())
 
 
 class Disturbed(unittest.TestCase):

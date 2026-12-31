@@ -50,6 +50,7 @@ enum HandoffTool {
         var namedButton: String? = nil
         var keyChord: String? = nil
         var inference: HandoffInference = .auto
+        var selectedTab: String? = nil
     }
 
     struct ToggleIntent: Equatable {
@@ -126,10 +127,20 @@ enum HandoffTool {
         }
         var doneWhen = try DoneCheck.parse(arguments["done_when"])
         var toggle = try ToggleIntent.parse(goal: goal, checks: doneWhen)
+        var selectedTab: String?
+        if doneWhen.count == 1, case .control(let label, .selected) = doneWhen[0], safeTabLabel(label) {
+            if let explicit = tabIntent(goal), safeTabLabel(explicit), sameLabel(explicit, label) {
+                selectedTab = label
+            } else if tabIntent(goal) == nil, command == nil, mode != .off,
+                      TabSelectionClassifier.propose(goal, checks: doneWhen) != nil {
+                ToolTelemetry.current?.add(mode == .enabled ? "tab_classifier" : "tab_classifier_shadow")
+                if mode == .enabled { selectedTab = label }
+            }
+        }
         if commandsOnly {
             guard try validatedQueryWindowID(arguments["window_id"]) != nil,
                   ["values", "expected_values", "document_path", "line_ending"].allSatisfy({ arguments[$0] == nil }),
-                  toggle != nil || tabIntent(goal) != nil || namedButton != nil || direction != nil else {
+                  toggle != nil || tabIntent(goal) != nil || selectedTab != nil || namedButton != nil || direction != nil else {
                 throw ComputerUseError.notSent("Use one final, named button, tab, scroll or switch command and a pinned window.")
             }
         }
@@ -138,11 +149,11 @@ enum HandoffTool {
             ToolTelemetry.current?.add(mode == .enabled ? "switch_classifier" : "switch_classifier_shadow")
             if mode == .enabled { toggle = try ToggleIntent.validate(prediction, checks: doneWhen) }
         }
-        if toggle != nil && ["values", "expected_values", "document_path", "line_ending"].contains(where: { arguments[$0] != nil }) {
-            throw ComputerUseError.notSent("A switch request cannot include text edits.")
+        if (toggle != nil || selectedTab != nil) && ["values", "expected_values", "document_path", "line_ending"].contains(where: { arguments[$0] != nil }) {
+            throw ComputerUseError.notSent("A control state request cannot include text edits.")
         }
         guard !doneWhen.contains(where: { condition in
-            if case .control = condition { return toggle == nil }
+            if case .control = condition { return toggle == nil && selectedTab == nil }
             return condition.requiresBaseline
         }) else {
             throw ComputerUseError.invalidArguments("Use batch for a change-aware done_when check.")
@@ -213,7 +224,7 @@ enum HandoffTool {
         return Request(app: app, goal: goal, doneWhen: doneWhen, values: values, maxSteps: steps, timeBudget: budget,
                        windowID: try validatedQueryWindowID(arguments["window_id"]), expectedValues: expectedValues, documentPath: documentPath, toggle: toggle,
                        scrollDirection: direction, halfPage: halfPage, namedButton: namedButton,
-                       keyChord: keyChord, inference: inference)
+                       keyChord: keyChord, inference: inference, selectedTab: selectedTab)
     }
 
     /// Pinned handoffs need positive evidence of the requested window on every observation.
@@ -495,6 +506,17 @@ enum HandoffTool {
         return nil
     }
 
+    static func linkedFieldAssignment(_ request: Request) -> (label: String, current: String, desired: String)? {
+        let verbs = ["fill", "set", "write", "type", "vul", "schrijf", "typ", "zet"]
+        guard request.values.count == 1, let field = request.values.first, !field.value.isEmpty,
+              request.doneWhen.count == 1, case .field(let label, let desired) = request.doneWhen[0],
+              desired == field.value, sameLabel(field.key, label), request.expectedValues.count <= 1,
+              let current = request.expectedValues.isEmpty ? "" : request.expectedValues.first?.value,
+              !RecipeLocator.looksSecret(label), !isRisky(label: label), !isRisky(label: request.goal),
+              verbs.contains(where: { sameLabel(request.goal, $0 + " " + field.key) }) else { return nil }
+        return (field.key, current, desired)
+    }
+
     private static let explicitClickVerbs = ["click ", "press ", "select ", "tap "]
 
     static func explicitClickLabel(_ goal: String) -> String? {
@@ -520,6 +542,13 @@ enum HandoffTool {
     /// A recognized intent with an unusable target must stop before recipe/model fallback.
     static func tabIntent(_ goal: String) -> String? {
         CoreIntentProvider().propose(goal.trimmingCharacters(in: .whitespacesAndNewlines))?.tabLabel
+    }
+
+    static func safeTabLabel(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 120 && !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            && !RecipeLocator.looksSecret(name) && !isRisky(label: name)
+            && Set(words(name)).isDisjoint(with: ["then", "and", "or", "except", "unless", "if", "not", "never",
+                "en", "of", "dan", "als", "niet", "nooit", "behalve", "daarna"])
     }
 
     private static func tabAction(_ name: String, request: Request, controls: [Control],
@@ -1342,12 +1371,6 @@ extension ComputerUseToolDispatcher {
         let app = request.app
         let clock = ProcessInfo.processInfo
         let deadline = clock.systemUptime + min(request.timeBudget, BrowserCallBudget.activeRemaining ?? .infinity)
-        // Only a handoff that can reach the ranker warms it: a switch, a tab, a scroll and a named click
-        // are resolved without a model.
-        if request.toggle == nil, request.inference != .rules, request.scrollDirection == nil, request.keyChord == nil,
-           HandoffTool.tabIntent(request.goal) == nil, HandoffTool.explicitClickLabel(request.goal) == nil {
-            Referee.prewarmRanker()
-        }
         var refusal: ToolCallResult?
         func captureRefusal(_ result: ToolCallResult) -> Bool {
             guard (result.batchReceipt?.failureCode ?? result.failureCode)?.isActionRefusal == true else { return false }
@@ -1428,36 +1451,92 @@ extension ComputerUseToolDispatcher {
             rememberSettleWatch(watch, state: text)
             return text
         }
-        if let toggle = request.toggle {
+        if request.toggle != nil || request.selectedTab != nil {
             guard readFixtureState == nil, captureState(settleMs: LeanDefaults.batchSettleMs) != nil,
                   let id = targetWindow else {
                 if let refusal { return refusal }
-                throw ComputerUseError.notSent("Cannot bind this switch to a live window.")
+                throw ComputerUseError.notSent("Cannot bind this control to a live window.")
             }
-            let binding = try service.handoffToggle(app: app, windowID: id, intent: toggle)
-            guard clock.systemUptime < deadline else { throw ComputerUseError.notSent("Switch request timed out.") }
+            let binding: (index: Int, control: NativeControlState)
+            let desired: Bool
+            if let toggle = request.toggle {
+                binding = try service.handoffToggle(app: app, windowID: id, intent: toggle)
+                desired = toggle.enabled
+            } else if let tab = request.selectedTab {
+                binding = try service.handoffSelectedTab(app: app, windowID: id, name: tab)
+                desired = true
+            } else {
+                throw ComputerUseError.notSent("No control state was requested.")
+            }
+            guard clock.systemUptime < deadline else { throw ComputerUseError.notSent("Control state request timed out.") }
             try RequestCancellation.check(delivery: .notSent)
             let result = StrictBackground.$requested.withValue(true) {
                 ComputerUseService.$expectedToggle.withValue(binding.control) {
-                    BrowserCallBudget.withDeadline(deadline) {
-                        callStepAsResult(name: "set_value", arguments: [
-                            "app": app, "window_id": id, "element_index": String(binding.index),
-                            "value": toggle.enabled ? "on" : "off"
-                        ], log: SmartLog(), notesInResult: false)
+                    ComputerUseService.$requiresTabSelection.withValue(request.selectedTab != nil) {
+                        BrowserCallBudget.withDeadline(deadline) {
+                            callStepAsResult(name: "set_value", arguments: [
+                                "app": app, "window_id": id, "element_index": String(binding.index),
+                                "value": desired ? "on" : "off"
+                            ], log: SmartLog(), notesInResult: false)
+                        }
                     }
                 }
             }
             guard !result.isError, result.deliveryState == .verified || result.deliveryState == .notSent else { return result }
             let changed = result.deliveryState == .verified
             ToolTelemetry.current?.noteHandoff(changed ? .verified : .alreadySatisfied)
-            return ToolCallResult(content: [.text(changed ? "Verified switch state after one local action." :
+            let confirmation = request.selectedTab == nil ? "Verified switch state after one local action." :
+                "Verified tab selection after one local action."
+            return ToolCallResult(content: [.text(changed ? confirmation :
                 "Already in the requested state. No input sent.")], isError: false, deliveryState: result.deliveryState,
                 handoffMetrics: ["rules": changed ? 1 : 0, "model": 0, "chooser": 0, "recipe": 0,
                                  "verified": changed ? 1 : 0, "already_satisfied": changed ? 0 : 1])
         }
+        var firstState: String?
+        if readFixtureState == nil, let assignment = HandoffTool.linkedFieldAssignment(request) {
+            let state = captureState(settleMs: LeanDefaults.batchSettleMs)
+            if let refusal { return refusal }
+            guard let state, let id = targetWindow else {
+                throw ComputerUseError.notSent("Cannot bind this field to a live window.")
+            }
+            firstState = state
+            if let field = try BrowserCallBudget.withDeadline(deadline, {
+                try service.handoffLinkedField(app: app, windowID: id, name: assignment.label)
+            }) {
+                try RequestDeadline.withDeadline(deadline) { try RequestDeadline.check() }
+                if ExactWriteCheck.matches(assignment.desired, field.value, tolerance: .exact).matched {
+                    return .text("The linked field already has the requested value. No input sent.", deliveryState: .notSent)
+                }
+                guard ExactWriteCheck.matches(assignment.current, field.value, tolerance: .exact).matched else {
+                    throw ComputerUseError.notSent("The linked field does not match the expected current value.")
+                }
+                let result = StrictBackground.$requested.withValue(true) {
+                    ComputerUseService.$expectedLinkedField.withValue(field.binding) {
+                        ComputerUseService.$expectedSetValue.withValue(assignment.current) {
+                            BrowserCallBudget.withDeadline(deadline) {
+                                callStepAsResult(name: "set_value", arguments: ["app": app, "window_id": id,
+                                    "element_index": String(field.index), "value": assignment.desired], log: SmartLog(), notesInResult: false)
+                            }
+                        }
+                    }
+                }
+                guard !result.isError, result.deliveryState == .verified else { return result }
+                ToolTelemetry.current?.add("linked_field_verified")
+                ToolTelemetry.current?.noteHandoff(.verified)
+                return ToolCallResult(content: [.text("Verified the linked field after one local write.")], isError: false,
+                                      deliveryState: .verified, handoffMetrics: ["rules": 1, "model": 0, "chooser": 0, "verified": 1])
+            }
+        }
+        if request.inference != .rules, request.scrollDirection == nil, request.keyChord == nil,
+           HandoffTool.tabIntent(request.goal) == nil, HandoffTool.explicitClickLabel(request.goal) == nil {
+            Referee.prewarmRanker()
+        }
         var ranked: RankedObservation?
         let deps = HandoffTool.Dependencies(
-            readState: { captureState(settleMs: LeanDefaults.batchSettleMs) },
+            readState: {
+                if let state = firstState { firstState = nil; return state }
+                return captureState(settleMs: LeanDefaults.batchSettleMs)
+            },
             act: { [self] candidate, state in
                 guard let window = request.windowID ?? HandoffTool.observedWindowID(in: state) else {
                     return HandoffTool.ActResult(ok: false, message: "the target window could not be confirmed", delivery: .notSent)

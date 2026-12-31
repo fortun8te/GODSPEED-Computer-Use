@@ -576,6 +576,8 @@ def succeeded(tool, result, *, needs_check=False):
 
 def timeout_for(name, arguments):
     """Cover sequential browser waits, CLI overhead and isolated session cleanup."""
+    if name == "iphone_batch" and isinstance(arguments.get("steps"), list):
+        return min(300, max(120, 20 + len(arguments["steps"]) * 6))
     if name != "browser_batch":
         return 120
     extended = arguments.get("extended") is True
@@ -2234,6 +2236,16 @@ class Session:
         return self._dispatch(job, mixed)
 
     def _dispatch(self, job, mixed):
+        if job.tool in ("driver_status", "local_review", "cua_verify"):
+            handler = getattr(self, job.tool, None)
+            if handler is None:
+                return refused("Local observation is unavailable.")
+            return handler(job)
+        if job.tool == "iphone_batch":
+            handler = getattr(self, "iphone_handler", None)
+            if handler is None:
+                return refused("The iPhone adapter is unavailable.")
+            return handler(job)
         if mixed or job.tool in ("browser", "browser_batch"):
             # Older adapters do not have it.
             tidy = getattr(self.adapter, "reap_dead_sessions_once", None)
@@ -2262,6 +2274,10 @@ class Session:
 
     @staticmethod
     def _observation_only(job):
+        if job.tool in ("driver_status", "local_review", "cua_verify"):
+            return True
+        if job.tool == "iphone_batch":
+            return job.args.get("mode") in ("read", "query", "status", "inspect")
         if job.tool in ("query", "get_app_state", "list_apps", "wait_for"):
             return True
         if job.tool == "browser":

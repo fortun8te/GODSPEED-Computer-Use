@@ -193,7 +193,7 @@ public enum ToolDefinitions {
                     "window_id": observedWindowIDProperty(),
                     "inference": ["type": "string", "enum": ["command", "rules", "text", "auto"], "description": "command: one checked English/Dutch shortcut in window_id. rules: no models. text: local scorer. auto: local vision too."],
                     "goal": stringProperty(description: "One bounded subtask, one sentence"),
-                    "done_when": ["type": ["object", "array"], "items": ["type": "object"], "description": "Check text, field, absence or file. Turn on/off needs one matching control and state checked/unchecked."],
+                    "done_when": ["type": ["object", "array"], "items": ["type": "object"], "description": "Check text, field, absence or file. Turn on/off needs one matching control and state checked/unchecked. For a named tab, use one matching control with state selected to verify the actual selection."],
                     "values": ["type": "object", "description": "Text to type, field name to text: {\"Name\": \"Ann\"}", "additionalProperties": ["type": "string"]],
                     "line_ending": stringProperty(description: "Optional lf or crlf. Include this ending in guarded values and exact checks when omitted."),
                     "document_path": stringProperty(description: "Optional absolute document path that the guarded window must show."),

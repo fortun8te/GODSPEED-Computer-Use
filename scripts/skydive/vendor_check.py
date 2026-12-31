@@ -76,10 +76,10 @@ def load(path=MANIFEST):
     return manifest
 
 
-def check(manifest, fetch):
+def check(manifest, fetch, *, tip=None):
     """Return (report lines, changed recipe names, ok)."""
     repo = manifest['repo']
-    tip = head(fetch, repo)
+    tip = tip or head(fetch, repo)
     lines, changed, ok = [], [], True
     for recipe in manifest['recipes']:
         moved = []
